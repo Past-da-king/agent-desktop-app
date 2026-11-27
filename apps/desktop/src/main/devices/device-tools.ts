@@ -1,4 +1,5 @@
 import { DeviceQuestions } from './device-questions'
+import type { TransferSender } from './transfer-sender'
 import { parseRequestSource, type RequestSource } from '../../shared/request-source'
 import { requestById, requestFor } from '../runtime/request-source'
 import { compareDeviceOrder } from '@agent/core'
@@ -15,9 +16,9 @@ import { compareDeviceOrder } from '@agent/core'
  * The agent waits up to the deadline (120 s, browser 600 s). A result that comes later is posted to the chat.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 
 import {
   MAIN_CHAT,
@@ -163,6 +164,7 @@ export interface ToolOutcome {
 }
 
 export interface DeviceToolHubDeps {
+  transfers?: () => TransferSender | null
   store: DataStore & { onChange(listener: (change: DataChange) => void): () => void }
   selfId: () => string
   /** This node's own tools that others may use (already filtered by its share switches), run in place for "self". */
@@ -196,6 +198,7 @@ interface Waiter {
 
 export class DeviceToolHub {
   private host: DevicesHost | null = null
+  private readonly ephemeral = new Map<string, { target: string; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly waiters = new Map<string, Waiter>()
   /**
    * Late results already handed on, by command id. Marked before the first await: two change events for the same
@@ -251,6 +254,11 @@ export class DeviceToolHub {
   }
 
   stop(): void {
+    for (const pending of this.ephemeral.values()) {
+      clearTimeout(pending.timer)
+      pending.reject(new Error('Devices stopped'))
+    }
+    this.ephemeral.clear()
     this.questions.clear()
     if (this.timer !== null) clearInterval(this.timer)
     this.timer = null
@@ -377,8 +385,44 @@ export class DeviceToolHub {
     return [...able].sort((a, b) => (heavy ? Number(phone(a)) - Number(phone(b)) : 0) || compareDeviceOrder(a, b))[0] ?? null
   }
 
+  /** Transfer chunks stay on the wire, not in the replicated command history. */
+  async callEphemeral(target: string, tool: string, args: JsonObject): Promise<unknown> {
+    if (tool !== 'receive_file') throw new Error('This channel is only for file reception')
+    const host = this.host
+    if (host === null || !host.isConnected(target)) throw new Error('Device connection unavailable')
+    const facts = host.factsOf(target)
+    if (!cleanTools(facts?.tools).some((item) => item.name === tool)) throw new Error('Device does not offer receive_file')
+    const id = `file_${randomUUID()}`
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.ephemeral.delete(id)
+        reject(new Error('Device did not confirm the chunk'))
+      }, this.deps.waitMs ?? DEFAULT_DEADLINE_MS)
+      timer.unref?.()
+      this.ephemeral.set(id, { target, resolve, reject, timer })
+      host.emit(target, 'device.command', { id, kind: 'tool', tool, args, chatId: MAIN_CHAT, deadlineMs: DEFAULT_DEADLINE_MS })
+    })
+  }
+
   /** Call one tool on one device and wait for its answer (up to the deadline). */
   async call(ref: string, tool: string, args: JsonObject, chat: string = MAIN_CHAT, ctx?: ToolContext): Promise<ToolOutcome> {
+    if (tool === 'send_file' && this.deps.transfers !== undefined) {
+      const transfers = this.deps.transfers()
+      if (transfers === null) return { ok: false, state: 'failed', text: 'Transfers are unavailable while Devices is off.', device: '' }
+      const path = typeof args['path'] === 'string' ? args['path'].trim() : ''
+      if (path === '' || !isAbsolute(path) || !existsSync(path) || !statSync(path).isFile()) return { ok: false, state: 'failed', text: 'send_file needs the full path of an existing file on this computer.', device: '' }
+      const target = await this.resolveFileTarget(ref, chat)
+      if ('error' in target) return { ok: false, state: 'failed', text: target.error, device: '' }
+      if (target.id === this.deps.selfId()) return { ok: true, state: 'done', text: `The file is already on this computer: ${path}`, device: target.name }
+      const name = (typeof args['name'] === 'string' && args['name'].trim() !== '' ? args['name'].trim() : basename(path)).slice(0, 200)
+      try {
+        const row = await transfers.enqueue(path, target.id, name)
+        void transfers.tick().catch(() => undefined)
+        return { ok: true, state: 'waiting', text: `Transfer ${row.id}: queued for ${target.name}. Use transfer_status to check progress.`, device: target.name }
+      } catch (error) {
+        return { ok: false, state: 'failed', text: `Could not queue the file: ${error instanceof Error ? error.message : String(error)}`, device: target.name }
+      }
+    }
     // What connected devices offer right now (a phone that just said hello).
     await this.refresh().catch(() => undefined)
     const found = await this.resolve(ref, tool, chat)
@@ -436,8 +480,32 @@ export class DeviceToolHub {
     return this.outcome(done, row.name)
   }
 
+  async resolveFileTarget(ref: string, chat: string): Promise<{ id: string; name: string } | { error: string }> {
+    if (ref.toLowerCase() === 'best') {
+      const origin = await latestOrigin(this.deps.store, chat)
+      if (origin !== null && origin.deviceId !== this.deps.selfId()) {
+        const row = await this.deps.store.get('device', origin.deviceId)
+        if (row !== null && !row.revoked) return { id: row.id, name: row.name }
+      }
+      const rows = (await this.deps.store.list('device')).filter((row) => !row.revoked && (row.kind === 'phone' || row.kind === 'tablet')).sort(compareDeviceOrder)
+      if (rows[0] !== undefined) return { id: rows[0].id, name: rows[0].name }
+      return { error: 'No linked phone was found.' }
+    }
+    const result = await this.resolve(ref, 'receive_file', chat)
+    return 'error' in result ? result : { id: result.row.id, name: result.row.name }
+  }
+
   /** A device's answer over RPC. Only the target may answer its command. */
   async result(deviceId: string, id: string, ok: boolean, value: unknown): Promise<boolean> {
+    const pending = this.ephemeral.get(id)
+    if (pending !== undefined) {
+      if (pending.target !== deviceId) return false
+      this.ephemeral.delete(id)
+      clearTimeout(pending.timer)
+      if (ok) pending.resolve(value)
+      else pending.reject(new Error(typeof value === 'string' ? value : 'Device rejected the chunk'))
+      return true
+    }
     const row = await this.deps.store.get('device_command', id)
     if (row === null || row.target !== deviceId) return false
     if (row.status === 'done' || row.status === 'failed' || row.status === 'expired') return true
@@ -746,6 +814,7 @@ export function withDeviceArg(tools: Tool[], hub: () => DeviceToolHub | null): T
   return tools.map((tool) => {
     const name = tool.spec.name
     const browser = name.startsWith('browser_')
+    if (name === 'send_file' && (tool.spec.schema['properties'] as Record<string, unknown> | undefined)?.['device'] !== undefined) return tool
     if (!browser && !DEVICE_ARG_TOOLS.has(name)) return tool
     const props = (tool.spec.schema['properties'] ?? {}) as JsonObject
     return {
