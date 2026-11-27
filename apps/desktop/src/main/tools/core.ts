@@ -89,16 +89,19 @@ function requestApprovalTool(): Tool {
     spec: {
       name: 'request_approval',
       description:
-        'Ask the user to approve something that changes the outside world (sending, buying, deleting, running a command) and wait for their decision. Pass the exact content they are approving.',
+        'Ask for approval and wait for the decision. For a person-send request, pass the exact recipient in recipient and the exact outgoing text in details. The main agent reviews the card; the user decides unless their verified request explicitly authorizes the same send.',
       schema: schema(['summary'], {
         summary: str('One line saying exactly what will happen'),
         details: str('The exact content, command or list that will go out'),
+        recipient: str('For a person-send approval: the exact recipient'),
       }),
     },
     run: async (input, ctx) => {
       const summary = text(input['summary']).trim()
       if (summary === '') return 'Describe what you are asking to do in summary.'
-      const approved = await ctx.approve(summary, text(input['details']).trim() || undefined)
+      const recipient = text(input['recipient']).trim()
+      const details = text(input['details']).trim()
+      const approved = await ctx.approve(summary, [recipient === '' ? '' : `Recipient: ${recipient}`, details].filter(Boolean).join('\n') || undefined)
       return approved ? 'The user approved.' : 'The user declined.'
     },
   }
