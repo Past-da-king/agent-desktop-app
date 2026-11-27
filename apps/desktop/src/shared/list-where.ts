@@ -33,6 +33,15 @@ export function filterRows<R>(input: readonly R[], where: ListWhere): R[] {
     const except = new Set(where.exceptKinds)
     rows = rows.filter((row) => !except.has(String(row['kind'])))
   }
+  if (where.withoutHelperSteps === true) rows = rows.filter((row) => {
+    if (row['kind'] === 'helper') return false
+    if (row['kind'] !== 'activity') return true
+    try {
+      const meta: unknown = JSON.parse(String(row['meta'] ?? ''))
+      const helper = typeof meta === 'object' && meta !== null && !Array.isArray(meta) ? (meta as Record<string, unknown>)['helper'] : undefined
+      return typeof helper !== 'string' || helper === ''
+    } catch { return true }
+  })
   if (where.statuses !== undefined) {
     const statuses = new Set(where.statuses)
     rows = rows.filter((row) => statuses.has(String(row['status'])))
@@ -51,6 +60,8 @@ export function filterRows<R>(input: readonly R[], where: ListWhere): R[] {
   if (where.since !== undefined && where.since > 0) rows = rows.filter((row) => Number(row['createdAt']) > (where.since ?? 0))
   if (where.before !== undefined && where.before > 0) rows = rows.filter((row) => Number(row['createdAt']) < (where.before ?? 0))
   if (where.newestFirst === true) rows = [...rows].reverse()
-  if (where.limit !== undefined && where.limit > 0) rows = rows.slice(0, Math.floor(where.limit))
+  const offset = Math.max(0, Math.floor(where.offset ?? 0))
+  if (where.limit !== undefined && where.limit > 0) rows = rows.slice(offset, offset + Math.floor(where.limit))
+  else if (offset > 0) rows = rows.slice(offset)
   return rows as unknown as R[]
 }
