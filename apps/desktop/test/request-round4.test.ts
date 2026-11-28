@@ -24,7 +24,7 @@ it('HelperDetail displays request and recommendation from real helper and approv
  expect(html).toContain(source.text)
  expect(html).toContain('Unique recommendation for the requested read')
 })
-it('a real connected-app named-recipient send retains its actual arguments and can reach main review',async()=>{
+it('a real connected-app named-recipient send retains its actual arguments and stays his: the main agent cannot approve it',async()=>{
  const store=new Store(':memory:');cleanup.push(()=>store.close())
  const settings=settingsView();let runner:Runner
  const acts=new ActsForMe({store,settings,decide:async(id,d,by)=>runner.decide(id,d,by),answerQuestion:async(id,a,by)=>runner.answer(id,a,by),postToMain:async()=>undefined,hasWaiter:()=>true,liveHelpers:()=>new Set(),chatRunning:()=>true,needsYou:()=>undefined,changed:()=>undefined})
@@ -42,7 +42,10 @@ it('a real connected-app named-recipient send retains its actual arguments and c
  const decision=await acts.answer({id:card.id,action:'approve',reason:'The app-recorded request explicitly names the send and recipient'})
  if(!decision.ok)stop.abort()
  await task;stop.abort()
- expect({approved:decision.ok,executions}).toEqual({approved:true,executions:1})
+ // Explicit send card (0.2.153): only an exact request_approval card can be approved by the main agent.
+ expect({approved:decision.ok,executions}).toEqual({approved:false,executions:0})
+ expect(card.meta).toContain('ben@example.org')
+ expect(card.meta).toContain('Requested report')
 })
 it('an unbound helper-result turn cannot borrow the last unrelated accepted user request',async()=>{
  const store=new Store(':memory:');cleanup.push(()=>store.close())
@@ -56,12 +59,17 @@ it('an unbound helper-result turn cannot borrow the last unrelated accepted user
  // deliver is the real helper completion entry point and takes no request reference from its producer.
  await runner.deliver('A different earlier helper finished its own job','main')
  expect(internal.line('main').requestId).toBe('')
+ // let the Runner's own background reads settle before the store closes
+ await new Promise(r=>setTimeout(r,100))
 })
-it('stamping keeps the recipient evidence needed to approve a valid nested-address send',()=>{
- const request={id:'stored-user',at:1795605660000,text:'Send the update to ben@example.org'}
- const meta={request,...stampCard({kind:'approval',asker:'helper',summary:'Send update',request,origin:{tool:'webapp_run',input:{tool:'send_email',args:{to:[{emailAddress:{address:'ben@example.org'}}],body:'Requested update'}}},actsForMe:true,now:1795605660000})}
+it('stamping keeps the recipient evidence needed to approve an exact requested send card',()=>{
+ const request={id:'stored-user',at:1795605660000,text:'Send "The meeting is at ten." to ben@example.org'}
+ const meta={request,summary:'Send email',...stampCard({kind:'approval',asker:'helper',summary:'Send email',request,origin:{tool:'request_approval',input:{summary:'Send email',recipient:'ben@example.org',details:'The meeting is at ten.'}},actsForMe:true,now:1795605660000})}
  expect(meta.lane).toBe('agent')
- expect(verdictOfRow({kind:'approval',meta:JSON.stringify(meta)}).lane).toBe('agent')
+ expect(verdictOfRow({kind:'approval',text:'Send email',meta:JSON.stringify(meta)}).lane).toBe('agent')
+ // A raw tool send with a nested address is no longer the main agent's to approve.
+ const raw={request,...stampCard({kind:'approval',asker:'helper',summary:'Send update',request,origin:{tool:'webapp_run',input:{tool:'send_email',args:{to:[{emailAddress:{address:'ben@example.org'}}],body:'Requested update'}}},actsForMe:true,now:1795605660000})}
+ expect(raw.lane).toBe('him')
 })
 it.each(['ben@example.orgévil.com','ében@example.org'])('never authorizes an address found only inside the different Unicode mailbox %s',named=>{
  expect(classifyCard({kind:'approval',asker:'helper',summary:'Send update',request:{id:'stored-user',at:1795605660000,text:`Send the update to ${named}`},origin:{tool:'webapp_run',input:{tool:'send_email',args:{to:'ben@example.org',body:'Report'}}}}).lane).toBe('him')

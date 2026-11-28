@@ -397,6 +397,21 @@ export interface DeskSpec {
   profile: string
   /** The desk's helper id from an earlier run, '' for none yet. */
   deskId: string
+  /**
+   * The batch's key (its routine and its event ids, workers/router.ts deskBatchKey). The same batch offered again
+   * (a retry after a limit, a re-queue while the desk is paused or waiting for a slot, a catch-up after a restart)
+   * reuses the one pending delivery instead of adding another copy. Absent or '': no dedupe (a manual check-in).
+   */
+  batchKey?: string
+}
+
+/** An identical batch already finished by the desk this recently is not delivered again. */
+export const DESK_BATCH_WINDOW_MS = 30 * 60_000
+const DESK_DELIVERED_MAX = 20
+
+/** What a desk is sent instead of the same batch again: the batch is already in its conversation. */
+export function deskRetryLine(key: string): string {
+  return `[The same batch as before (${key}), offered again after it could not finish. Its events are already in your conversation above: finish them now. Nothing new arrived with this message.]`
 }
 
 export interface DeskOutcome {
@@ -572,6 +587,8 @@ export class HelperManager implements HelperHost {
   private readonly stepRows = new Map<string, string>()
   /** The last few steps of each helper running here, for helpers_status. */
   private readonly recentSteps = new Map<string, string[]>()
+  /** One pending delivery per desk batch, by routine id: a retry of the same batch waits on this one. */
+  private readonly deskBatches = new Map<string, { key: string; done: Promise<DeskOutcome> }>()
   /** Desk runs the router is waiting on (runDesk), by helper id. */
   private readonly deskWaiters = new Map<string, (outcome: DeskOutcome) => void>()
   private deskToolset: Tool[] | null = null
@@ -1108,6 +1125,54 @@ export class HelperManager implements HelperHost {
    * remembers. A first run makes the desk. Resolves when this run ends (the router waits on it).
    */
   async runDesk(spec: DeskSpec, message: string): Promise<DeskOutcome> {
+    const key = spec.batchKey ?? ''
+    if (key === '') return this.runDeskOnce(spec, message)
+    // The same batch already handed over and not finished yet (queued, paused for memory, waiting for a slot): one
+    // delivery, whoever asks again. One PR event reached a paused desk 234 times between 18 and 28 Nov 2026.
+    const pending = this.deskBatches.get(spec.routineId)
+    if (pending !== undefined && pending.key === key) return pending.done
+    const known = pending?.done.then((outcome) => outcome.deskId).catch(() => '')
+    const deskId = spec.deskId !== '' ? spec.deskId : known === undefined ? '' : await known
+    const row = deskId === '' ? null : await this.store.get('chat_item', deskId)
+    const meta = row !== null && row.kind === 'helper' ? parseMeta(row.meta) : {}
+    const delivered = Array.isArray(meta['deskDelivered']) ? (meta['deskDelivered'] as Array<{ key?: unknown; at?: unknown }>) : []
+    const recent = delivered.find((each) => each.key === key && this.now() - numberField(each.at) < DESK_BATCH_WINDOW_MS)
+    if (row !== null && recent !== undefined) return { deskId: row.id, state: 'done', result: 'This batch already reached the desk; not delivered again.' }
+    const handed = meta['deskBatch'] as { key?: unknown } | undefined
+    const again = row !== null && handed?.key === key
+    // A run of this desk still holds it (a restored run after a restart): it is waited on, never told twice.
+    if (again && this.runs.has(row.id)) return this.waitDesk(row.id)
+    const done = (async (): Promise<DeskOutcome> => {
+      // Marked on the desk before it is handed over, so a catch-up after a restart finds it already there.
+      if (row !== null && !again) await this.updateMeta(row.id, { deskBatch: { key, at: this.now() } }).catch(() => undefined)
+      const outcome = await this.runDeskOnce({ ...spec, deskId }, again ? deskRetryLine(key) : message)
+      if (outcome.deskId !== '') {
+        const fresh = await this.store.get('chat_item', outcome.deskId).catch(() => null)
+        const now = parseMeta(fresh?.meta ?? '{}')
+        if (outcome.state === 'done') {
+          const list = (Array.isArray(now['deskDelivered']) ? (now['deskDelivered'] as Array<{ key?: unknown; at?: unknown }>) : [])
+            .filter((each) => each.key !== key && this.now() - numberField(each.at) < DESK_BATCH_WINDOW_MS)
+            .concat([{ key, at: this.now() }])
+            .slice(-DESK_DELIVERED_MAX)
+          await this.updateMeta(outcome.deskId, { deskBatch: null, deskDelivered: list }).catch(() => undefined)
+        } else {
+          // Not finished (a limit, a failure, a stop): the batch stays with the desk, and a retry reminds it instead
+          // of sending the same events again.
+          await this.updateMeta(outcome.deskId, { deskBatch: { key, at: this.now() } }).catch(() => undefined)
+        }
+      }
+      return outcome
+    })()
+    const entry = { key, done }
+    this.deskBatches.set(spec.routineId, entry)
+    try {
+      return await done
+    } finally {
+      if (this.deskBatches.get(spec.routineId) === entry) this.deskBatches.delete(spec.routineId)
+    }
+  }
+
+  private async runDeskOnce(spec: DeskSpec, message: string): Promise<DeskOutcome> {
     const existing = spec.deskId === '' ? null : await this.store.get('chat_item', spec.deskId)
     if (existing !== null && existing.kind === 'helper') {
       const id = existing.id

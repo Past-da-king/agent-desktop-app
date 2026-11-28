@@ -147,12 +147,14 @@ describe('running saved tools', () => {
     expect(fake.opened).toEqual([])
   })
 
-  it('an ordinary change runs without asking; with Ask before every change on, it asks and a no means it never runs', async () => {
+  it('a send always asks (explicit send card); a no means it never runs', async () => {
     const posted: string[] = []
     const { list } = tools({ posted })
     await saveExample(list, [writeTool])
     const run = toolNamed(list, 'webapp_run')
-    expect(await run.run({ app: 'News Site', tool: 'post_comment', args: { text: 'hi' } }, testContext({ approve: async () => false }))).toBe('posted')
+    expect(await run.run({ app: 'News Site', tool: 'post_comment', args: { text: 'hi' } }, testContext({ approve: async () => false }))).toContain('DECLINED')
+    expect(posted).toEqual([])
+    expect(await run.run({ app: 'News Site', tool: 'post_comment', args: { text: 'hi' } }, testContext({ approve: async () => true }))).toBe('posted')
     expect(posted).toEqual(['hi'])
     store.setAskFirst('news_site', true)
     const no = await run.run({ app: 'News Site', tool: 'post_comment', args: { text: 'again' } }, testContext({ approve: async () => false }))
@@ -163,14 +165,15 @@ describe('running saved tools', () => {
     expect(posted).toEqual(['hi', 'again'])
   })
 
-  it('a trusted app runs its changes without asking; missing inputs are caught first', async () => {
+  it('a trusted app still asks before a send; missing inputs are caught first', async () => {
     const posted: string[] = []
     const { list } = tools({ posted })
     await saveExample(list, [writeTool])
     store.setTrusted('news_site', true)
     const run = toolNamed(list, 'webapp_test')
     expect(await run.run({ app: 'News Site', tool: 'post_comment', args: '{}' }, testContext())).toBe('Missing input: text.')
-    expect(await run.run({ app: 'News Site', tool: 'post_comment', args: '{"text":"ok"}' }, testContext({ approve: async () => false }))).toBe('posted')
+    expect(await run.run({ app: 'News Site', tool: 'post_comment', args: '{"text":"ok"}' }, testContext({ approve: async () => false }))).toContain('DECLINED')
+    expect(await run.run({ app: 'News Site', tool: 'post_comment', args: '{"text":"ok"}' }, testContext({ approve: async () => true }))).toBe('posted')
   })
 
   it('a page error comes back as a plain error, and webapp_list says what each tool does', async () => {

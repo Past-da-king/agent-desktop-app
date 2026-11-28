@@ -6,6 +6,8 @@
  * Nothing is lost: an event stays `new` until a desk run that took it has finished, so a run cut short by the app
  * closing is offered again on the next start.
  */
+import { createHash } from 'node:crypto'
+
 import { limitOf, matchesEvent, parseEventFilter, type TriggerRow, type WorkerEvent } from '@agent/core'
 
 import type { DataStore } from '../runtime/data'
@@ -228,7 +230,7 @@ export class EventRouter {
       this.workers.setStatus(ids, 'new', trigger.id, 'With its desk')
       this.onChange()
       outcome = await this.desk.runDesk(
-        { routineId: trigger.id, name: trigger.name, brief: trigger.prompt, profile: trigger.profile ?? '', deskId: trigger.deskId ?? '' },
+        { routineId: trigger.id, name: trigger.name, brief: trigger.prompt, profile: trigger.profile ?? '', deskId: trigger.deskId ?? '', batchKey: deskBatchKey(trigger.id, ids) },
         deskMessage(trigger, batch, manual, this.workerName),
       )
     } catch (error) {
@@ -301,6 +303,13 @@ export class EventRouter {
       void this.flush(id)
     }
   }
+}
+
+/** One batch's key: its routine and its event ids in any order. An empty batch (a manual check-in) has none. */
+export function deskBatchKey(routineId: string, eventIds: string[]): string {
+  if (eventIds.length === 0) return ''
+  const sorted = [...new Set(eventIds)].sort()
+  return `batch-${createHash('sha256').update(`${routineId}\n${sorted.join('\n')}`).digest('hex').slice(0, 16)}`
 }
 
 /** What the desk reads for one batch. Other people's words are fenced and marked as data. */
