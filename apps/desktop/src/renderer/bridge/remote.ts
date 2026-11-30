@@ -605,6 +605,12 @@ export async function createRemoteAgent(): Promise<AgentApi> {
       importFile: () => notHere('Importing passwords'),
       prefs: () => wire.call('vault.prefs', []) as never,
       setPrefs: () => notHere('Changing when the Vault asks'),
+      cardPhones: async () => [],
+      cardEnrol: () => notHere('Setting up phone confirmation'),
+      cardEnrolConfirm: () => notHere('Setting up phone confirmation'),
+      cardForget: () => notHere('Changing phone confirmation'),
+      lock: () => notHere('Locking a vault item'),
+      unlock: () => notHere('Removing a lock'),
       onChange: (callback) => wire.on(VAULT_EVENTS.changed, () => callback()),
     },
   }

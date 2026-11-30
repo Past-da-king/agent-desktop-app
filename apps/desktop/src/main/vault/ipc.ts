@@ -7,6 +7,8 @@ import type { VaultItemInput, VaultPrefs } from '@agent/core'
 
 import { VAULT_CHANNELS } from '../../shared/vault-channels'
 import type { IpcMainLike } from '../ipc'
+import type { CardEnrolment } from './card-enrol'
+import { confirmUnlock, type GatePhone } from './card-gate'
 import { importFile, importText } from './import'
 import type { VaultStore } from './store'
 
@@ -16,6 +18,10 @@ export interface VaultIpcDeps {
   clipboard?: { write(text: string): void; read(): string | Promise<string> }
   /** How long a copied value stays on the clipboard. */
   clearAfterMs?: number
+  /** Setting up a phone for card confirmation (absent where there is no window). */
+  cardEnrol?: () => CardEnrolment | null
+  /** His phone, for the remove-lock fingerprint (absent where there is no window). */
+  phone?: () => GatePhone | null
 }
 
 export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void {
@@ -30,7 +36,7 @@ export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void
       vault.remove(idOf(id), 'person')
     },
     [VAULT_CHANNELS.reveal]: (id, field) => {
-      const hit = vault.resolve(idOf(id), typeof field === 'string' && field !== '' ? field : undefined)
+      const hit = vault.resolve(idOf(id), typeof field === 'string' && field !== '' ? field : undefined, undefined, { person: true })
       if ('error' in hit) throw new Error(hit.error)
       vault.log(hit.item.id, 'reveal', 'person')
       return hit.value
@@ -38,7 +44,7 @@ export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void
     [VAULT_CHANNELS.copy]: (id, field) => {
       const clipboard = deps.clipboard
       if (clipboard === undefined) throw new Error('There is no clipboard here.')
-      const hit = vault.resolve(idOf(id), typeof field === 'string' && field !== '' ? field : undefined)
+      const hit = vault.resolve(idOf(id), typeof field === 'string' && field !== '' ? field : undefined, undefined, { person: true })
       if ('error' in hit) throw new Error(hit.error)
       clipboard.write(hit.value)
       vault.log(hit.item.id, 'copy', 'person')
@@ -58,6 +64,31 @@ export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void
     [VAULT_CHANNELS.setPrefs]: (patch) => {
       if (typeof patch !== 'object' || patch === null) throw new Error('That is not a Vault setting.')
       return vault.setPrefs(patch as Partial<VaultPrefs>, 'person')
+    },
+    [VAULT_CHANNELS.cardPhones]: () => vault.cardPhones(),
+    [VAULT_CHANNELS.cardEnrol]: async (deviceId) => {
+      const enrol = deps.cardEnrol?.() ?? null
+      if (enrol === null) throw new Error('Phones cannot be set up here.')
+      if (typeof deviceId !== 'string' || deviceId === '') throw new Error('Pick a phone.')
+      return enrol.start(deviceId)
+    },
+    [VAULT_CHANNELS.cardEnrolConfirm]: (pendingId) => {
+      const enrol = deps.cardEnrol?.() ?? null
+      if (enrol === null) throw new Error('Phones cannot be set up here.')
+      return enrol.confirm(typeof pendingId === 'string' ? pendingId : '')
+    },
+    // The lock: on is a plain switch; off needs his remove-lock fingerprint on his phone, and is reachable only here,
+    // from his own window (not an app action, a device RPC or a tool).
+    [VAULT_CHANNELS.lock]: (id) => vault.lock(idOf(id), 'person'),
+    [VAULT_CHANNELS.unlock]: async (id) => {
+      const itemId = idOf(id)
+      const item = vault.get(itemId)
+      if (item === null) throw new Error('There is no such vault item.')
+      const proof = await confirmUnlock({ vault, phone: () => deps.phone?.() ?? null }, { id: itemId, name: item.name })
+      return vault.unlock(itemId, proof)
+    },
+    [VAULT_CHANNELS.cardForget]: (deviceId) => {
+      vault.removeCardKey(typeof deviceId === 'string' ? deviceId : '', 'person')
     },
     [VAULT_CHANNELS.importText]: (text, fileName) => importText(vault, typeof text === 'string' ? text : '', typeof fileName === 'string' ? fileName : '', 'person'),
     [VAULT_CHANNELS.importFile]: (path) => importFile(vault, typeof path === 'string' ? path : '', 'person'),

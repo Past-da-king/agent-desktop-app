@@ -15,6 +15,7 @@ import type { Settings } from '@agent/core'
 import { refuseRealInput } from '../agent-cursor/real-input-guard'
 import { expandHome, insideFolder } from '../tools/files'
 import { engineAccess } from './engine-policy'
+import { SECRET_STORE_REFUSAL, touchesSecretStore } from '../vault/card-gate'
 import type { ApprovalOrigin } from '@agent/core'
 
 export type Permission = { allow: true } | { allow: false; message: string }
@@ -53,6 +54,8 @@ export function sdkPermission(deps: PermissionDeps): (name: string, input: Recor
   }
 
   return async (name, input) => {
+    // The Vault's own file and key are never an agent's to read or edit, whatever the shell setting (vault-card-gate.md).
+    if ((COMMANDS.has(name) || CHANGES.has(name) || READS.has(name)) && touchesSecretStore(JSON.stringify(input))) return { allow: false, message: SECRET_STORE_REFUSAL }
     // "Run without asking": the person lets the agent act anywhere on this computer.
     const free = engineAccess(deps.settings().shell) === 'free'
     if (COMMANDS.has(name)) {

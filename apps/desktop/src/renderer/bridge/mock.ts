@@ -2066,6 +2066,22 @@ function mockVault(): AgentApi['vault'] {
       audit.push({ at: Date.now(), itemId: id, name: item.name, action: 'copy', who: 'person' })
     },
     audit: async () => [...audit].reverse(),
+    cardPhones: async () => [],
+    cardEnrol: async () => ({ pendingId: 'mock', deviceName: 'Phone', code: '123 456' }),
+    cardEnrolConfirm: async () => ({ deviceId: 'mock-phone', deviceName: 'Phone', code: '123 456', enrolledAt: Date.now() }),
+    cardForget: async () => undefined,
+    lock: async (id) => {
+      const item = find(id)
+      item.biometric = true
+      changed()
+      return meta(item)
+    },
+    unlock: async (id) => {
+      const item = find(id)
+      item.biometric = false
+      changed()
+      return meta(item)
+    },
     // The preview reads a simple CSV (name,url,username,password); the computer reads every supported format.
     importText: async (text) => {
       const rows = text.replace(/^﻿/, '').split(/\r?\n/).filter((line) => line.trim() !== '').slice(1)

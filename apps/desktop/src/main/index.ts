@@ -133,6 +133,8 @@ import { VaultStore } from './vault/store'
 import { BrowserVault } from './vault/browser-vault'
 import { setVaultRedactor } from './vault/redact'
 import { registerVaultIpc } from './vault/ipc'
+import { CardEnrolment } from './vault/card-enrol'
+import { phoneFromHub } from './tools/vault-card'
 import { VAULT_EVENTS } from '../shared/vault-channels'
 import { killLeftover, killTree, spawnWorker } from './workers/spawn'
 import { WorkerStore } from './workers/store'
@@ -1860,7 +1862,19 @@ async function startServices(win: BrowserWindow): Promise<void> {
   // Workers come back on every start; each one catches up from its cursor on what it missed while closed.
   supervisor.start()
   registerWorkersIpc(ipcMain, { store: workers, supervisor, openPath: (path) => shell.openPath(path) })
-  registerVaultIpc(ipcMain, { vault, clipboard: { write: (text) => clipboard.writeText(text), read: () => clipboard.readText() } })
+  // Card gate (docs/vault-card-gate.md): the person sets up the phone that confirms each card use, from this window only.
+  const cardEnrolment = new CardEnrolment(vault, () => {
+    const hub = devicesState.sync?.tools ?? null
+    if (hub === null) return null
+    return {
+      ...phoneFromHub(hub),
+      nameOf: async (id: string) => (await hub.list()).find((row) => row.id === id)?.name ?? 'Phone',
+    }
+  })
+  registerVaultIpc(ipcMain, { vault, clipboard: { write: (text) => clipboard.writeText(text), read: () => clipboard.readText() }, cardEnrol: () => cardEnrolment, phone: () => {
+    const hub = devicesState.sync?.tools ?? null
+    return hub === null ? null : phoneFromHub(hub)
+  } })
 
   const paths = quickAskPaths(__dirname)
   quickAsk = new QuickAskWindow({

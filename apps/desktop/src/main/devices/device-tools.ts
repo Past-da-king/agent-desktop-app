@@ -311,6 +311,12 @@ export class DeviceToolHub {
     return this.deps.selfId()
   }
 
+  /** Another device connected right now (never this node itself): the card gate asks only a phone that is there. */
+  isDeviceOnline(deviceId: string): boolean {
+    if (deviceId === '' || deviceId === this.deps.selfId()) return false
+    return this.host?.isConnected(deviceId) === true || this.deps.reachable?.(deviceId) === true
+  }
+
   isOnline(row: DeviceRow): boolean {
     if (row.id === this.deps.selfId()) return true
     if (this.host?.isConnected(row.id) === true) return true

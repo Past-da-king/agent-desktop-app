@@ -308,6 +308,14 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'vault.prefs': free('When the Vault asks (Settings > Vault)'),
   'vault.setPrefs': ask('Change when the Vault asks (Settings > Vault switches)', 'patch'),
   'vault.importText': ask('Import passwords from the text of an export (Settings > Vault > Import)', 'text, fileName?', [0]),
+  // The biometric lock (docs/vault-card-gate.md): on through vault_lock; off, and setting up the phone that confirms,
+  // are his own hands in Settings > Vault and never an agent's, with or without a card.
+  'vault.lock': tool('Turn on the biometric lock for an item (Settings > Vault)', 'vault_lock'),
+  'vault.unlock': no('Remove the biometric lock from an item (Settings > Vault)', 'only Ayanda removes a lock, in Settings > Vault, with his fingerprint on his phone; open Settings for him and do nothing else'),
+  'vault.cardPhones': free('Which phones confirm locked uses (Settings > Vault > Phone confirmation)'),
+  'vault.cardEnrol': no('Set up a phone to confirm locked uses', 'setting up the phone that confirms is his own hands; open Settings > Vault for him'),
+  'vault.cardEnrolConfirm': no('Keep a phone after comparing codes', 'only he compares the codes on his phone and screen'),
+  'vault.cardForget': no('Stop a phone confirming locked uses', 'only he changes which phone confirms'),
   'vault.importFile': free('Import a password export on this computer: Chrome or Edge CSV, Bitwarden CSV or JSON, 1Password CSV, or JSON of names and values (Settings > Vault > Import)', 'path'),
   // Show me how: the guided ring on whatever window he is on (the quick chat bar's "how do I...").
   'showme.start': tool('Show him how on his own screen, step by step (Quick chat: "how do I...")', 'screen_guide'),
