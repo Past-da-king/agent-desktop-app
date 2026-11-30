@@ -340,5 +340,9 @@ describe('mini-apps reach learned apps like small apps', () => {
     expect(await host.handle(session, { op: 'call', id: 5, tool: 'webapp_run', args: { app: 'Site', tool: 'delete' } })).toMatchObject({ ok: false })
     expect(await host.handle(session, { op: 'call', id: 6, tool: 'apps_run', args: { slug: 'GMAIL_DELETE_MESSAGE' } })).toMatchObject({ ok: false })
     expect(ran).toEqual(['webapp_run:read', 'apps_run:GMAIL_FETCH_EMAILS', 'webapp_run:post', 'apps_run:GMAIL_SEND_EMAIL'])
+    // openSession records openedAt asynchronously; let it finish before closing the test store.
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && (await store.get('miniapp', made.app.id))!.openedAt === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+    expect((await store.get('miniapp', made.app.id))!.openedAt).toBeGreaterThan(0)
   })
 })

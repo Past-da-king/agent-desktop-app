@@ -102,6 +102,8 @@ describe('agent-node instant send', () => {
     await call(first, CHANNELS.chat.send, 'half heard', [], MAIN_CHAT, { dictation: { id: 'take-c', pending: true, caption: 'half heard' } })
     await call(first, CHANNELS.voice.takeAudio, { id: 'take-c', chat: MAIN_CHAT, caption: 'half heard', audio: pcm() })
     expect(readdirSync(join(dir, 'voice-notes', 'pending-takes')).sort()).toEqual(['take-c.json', 'take-c.pcm'])
+    // The first runtime must finish persisting its running state before it is stopped and a second resumes it.
+    await waitFor(() => readFileSync(join(dir, 'voice-notes', 'pending-takes', 'take-c.json'), 'utf8').includes('"state":"running"'), 5_000)
     await closers.pop()!()
     vi.restoreAllMocks()
     vi.spyOn(VoiceService.prototype, 'transcribe').mockResolvedValue({ ok: true, text: 'Half heard, now whole.' })
