@@ -49,7 +49,7 @@ app.whenReady().then(async () => {
   await new Promise((r) => outer.listen(0, '127.0.0.1', r))
   outerPort = outer.address().port
   for (const name of (process.env.CASES || 'off,desktop,phone').split(',')) {
-    const host = new BrowserWindow({ show: true, width: 900, height: 700, webPreferences: { webviewTag: true } })
+    const host = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { webviewTag: true, backgroundThrottling: false } })
     await host.loadURL(`http://127.0.0.1:${outerPort}/host`)
     const guestReady = new Promise((r) => host.webContents.once('did-attach-webview', (_e, wc) => r(wc)))
     await host.webContents.executeJavaScript(`(() => { const w = document.createElement('webview'); w.setAttribute('src', 'about:blank'); w.style.cssText = 'width:800px;height:600px'; document.body.appendChild(w); })()`)
