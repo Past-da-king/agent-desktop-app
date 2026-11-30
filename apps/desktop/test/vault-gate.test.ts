@@ -22,6 +22,7 @@ import { shellTools } from '../src/main/tools/shell'
 import { vaultTools } from '../src/main/tools/vault'
 import { vaultCardTool } from '../src/main/tools/vault-card'
 import { sdkPermission } from '../src/main/runtime/sdk-permissions'
+import { deviceAgentTools } from '../src/main/devices/device-tools'
 import { CardEnrolment } from '../src/main/vault/card-enrol'
 import {
   GATE_PREFIX,
@@ -312,6 +313,11 @@ describe('no code path resolves a locked item without a fresh fingerprint', () =
     const offline = await toolNamed(tools, 'browser_fetch').run({ url: 'https://shop.example', body: '{{vault:locked-key}}' }, testContext({ approve: async () => true, notify: async (t, b) => void notes.push(`${t}: ${b}`) }))
     expect(offline).toMatch(/offline/i)
     expect(notes.join('')).toMatch(/offline/i)
+    // An agent cannot ask his phone to sign by itself either: device_tool refuses the gate's own phone tools.
+    let phoneCalled = false
+    const deviceTool = toolNamed(deviceAgentTools({ hub: () => ({ call: async () => ((phoneCalled = true), { ok: true, state: 'done', text: 'x', device: 'p' }) }) as never }), 'device_tool')
+    for (const tool of ['vault_confirm', 'vault_enrol']) expect(await deviceTool.run({ device: 'phone', tool, args: { payload: 'x' } }, yesToEverything)).toMatch(/asked only by the Vault/)
+    expect(phoneCalled).toBe(false)
     // Agent-answerable approval paths cannot take it: the policy keeps a card use in his lane.
     expect(classifyCard({ kind: 'approval', asker: 'helper', origin: { tool: 'vault_use_card', input: {} }, summary: 'approved already' }).lane).toBe('him')
   })

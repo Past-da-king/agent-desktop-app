@@ -56,6 +56,9 @@ export const DEFAULT_SHARE: Readonly<Record<DeviceToolGroup, boolean>> = {
   other: false,
 }
 
+/** The phone tools only the Vault's biometric lock may call (docs/vault-card-gate.md). */
+export const PHONE_GATE_TOOLS: ReadonlySet<string> = new Set(['vault_confirm', 'vault_enrol'])
+
 export const DEFAULT_DEADLINE_MS = 120_000
 export const BROWSER_DEADLINE_MS = 600_000
 /** A question, approval or hand-over waits on a person: as long as the phone itself waits for them (RemoteAsk, 10 min). */
@@ -796,6 +799,8 @@ function deviceToolTool(deps: DeviceAgentToolDeps): Tool {
       if (hub === null) return 'Devices is off on this computer: there are no linked devices.'
       const tool = typeof input['tool'] === 'string' ? input['tool'].trim() : ''
       if (tool === '') return 'Name the tool to run (see devices_list).'
+      // His phone's Vault confirmations are asked only by the Vault itself (vault/card-gate.ts), never by an agent.
+      if (PHONE_GATE_TOOLS.has(tool)) return `${tool} is asked only by the Vault itself. Use the item with a {{vault:...}} placeholder, vault_use_card or vault_lock.`
       const args = typeof input['args'] === 'object' && input['args'] !== null && !Array.isArray(input['args']) ? (input['args'] as JsonObject) : {}
       const outcome = await hub.call(typeof input['device'] === 'string' ? input['device'] : 'best', tool, args, ctx.chat ?? MAIN_CHAT, ctx)
       return outcome.state === 'done' ? `On ${outcome.device}: ${outcome.text}` : outcome.text
