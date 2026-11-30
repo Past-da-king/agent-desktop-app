@@ -193,6 +193,16 @@ export class Store implements SyncStore {
   /** The newest chat row's createdAt (any device's), read once and then kept as rows land; null until read. */
   private newestChatAt: number | null = null
 
+  /** Claim one completed project turn on this node, surviving restart. */
+  async claimProjectTurnForward(chat: string, turn: string, rowId: string): Promise<boolean> {
+    const result = this.db.prepare('INSERT OR IGNORE INTO project_turn_forwards(chat_id, turn_id, row_id) VALUES (?, ?, ?)').run(chat, turn, rowId)
+    return Number(result.changes) === 1
+  }
+
+  async releaseProjectTurnForward(chat: string, turn: string): Promise<void> {
+    this.db.prepare('DELETE FROM project_turn_forwards WHERE chat_id = ? AND turn_id = ?').run(chat, turn)
+  }
+
   constructor(file: string, clock: () => number = Date.now) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true })
     this.now = clock
@@ -208,6 +218,7 @@ export class Store implements SyncStore {
     this.file = file
     const hadLog = this.db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'change_log'").get() !== undefined
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS project_turn_forwards(chat_id TEXT NOT NULL, turn_id TEXT NOT NULL, row_id TEXT NOT NULL, PRIMARY KEY(chat_id, turn_id));
       CREATE TABLE IF NOT EXISTS rows(
         entity TEXT NOT NULL,
         cid TEXT NOT NULL,
@@ -267,6 +278,8 @@ export class Store implements SyncStore {
     } else {
       this.deviceId = existing
     }
+    // A process that died between claiming and writing its deterministic message can retry on recovery.
+    this.db.exec("DELETE FROM project_turn_forwards WHERE NOT EXISTS (SELECT 1 FROM rows WHERE entity = 'chat_item' AND cid = project_turn_forwards.row_id AND deleted = 0)")
     this.hlc = new Hlc(this.deviceId, clock)
   }
 

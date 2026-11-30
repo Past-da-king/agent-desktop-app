@@ -12,6 +12,7 @@ import { needsHim, isRoutedPending } from '../../shared/card-state'
  * left running becomes "Interrupted", and a card answered later starts a fresh turn with the answer.
  */
 import { sendScope } from './send-once'
+import { createHash, randomUUID } from 'node:crypto'
 import { liveCallSection } from './live-calls'
 import {
   AgentLoop,
@@ -93,6 +94,7 @@ import { MAIN_IDLE_MS, runEnded } from '../browser/run-tabs'
 import { promptRulesFor } from './prompt-rules'
 import { isInterruptible } from './read-only'
 import { withNoteTools } from './note-tools'
+import { forwardProjectTurnEnd, type ProjectEndState } from './project-turn-forward'
 
 /** The browser owner of a main-agent run: the main thread, a chat of its own, or the routine run. */
 export function browserOwnerOf(role: 'main' | 'routine', chat: string): string {
@@ -307,6 +309,7 @@ interface ChatLine {
   lastTurnId: string
   /** What the agent last said in this chat's running turn, for the notification when the turn ends. */
   lastSaid: string
+  sentToMain: string[]
 }
 
 /** A joined message the run has not read after this long is started alongside instead, so it is never stuck. */
@@ -513,6 +516,7 @@ export class Runner {
         taken: [],
         lastTurnId: '',
         lastSaid: '',
+        sentToMain: [],
       }
       this.lines.set(chat, line)
     }
@@ -739,7 +743,8 @@ export class Runner {
     const clean = text.trim()
     if (clean === '') return
     const line = this.line(chat)
-    const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject })
+    const projectForward = sendScope.getStore()?.rowId.startsWith('project-end-') === true
+    const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(projectForward ? { route: 'pending' } : {}) })
     const said = `${viaLabel(via)} ${clean}`
     if (!line.running) {
       void this.begin(line, said, [], { text: clean, meta })
@@ -1439,6 +1444,7 @@ export class Runner {
     if (this.disposing) return
     line.running = true
     line.lastSaid = ''
+    line.sentToMain = []
     // A message the person sent starts a fresh action budget. A helper's result does not.
     if (user !== null && isOwnMessage({ kind: 'user', ...user })) {
       this.budget?.reset()
@@ -1462,6 +1468,7 @@ export class Runner {
       line.leaseId = lease
       // The lease is stored before anyone hears the turn started, so a brain that dies right after can be taken over.
       await this.devices?.leases?.settled?.()
+      if (userRow !== null && userRow.id.startsWith('project-end-')) await this.patchMeta(userRow.id, { route: 'join', delivered: true })
       once?.accepted()
       this.emitFor(line.chat, { type: 'run_started' })
       // His own message (not another agent's, not a card answer) carries where he is right now.
@@ -1470,8 +1477,27 @@ export class Runner {
       await this.gitBegin(line.chat)
       error = await this.drive(line, prompt, images, controller.signal)
       await this.gitEnd(line.chat, user?.text ?? line.goal, controller.signal.aborted)
+    } catch (caught) {
+      error = caught instanceof Error ? caught.message : String(caught)
+      throw caught
     } finally {
       this.git?.drop(`chat:${line.chat}`)
+      try {
+      if (!this.disposing && line.chat !== MAIN_CHAT && line.lastSaid.trim() !== '') {
+        const ours = lease === null || (await this.devices?.leases?.stillOurs?.(lease)) !== false
+        if (ours) {
+          const state: ProjectEndState = controller.signal.aborted ? 'stopped' : error !== undefined ? 'failed' : line.waitingOn.size > 0 ? 'waiting' : /blocked/i.test(line.lastSaid) ? 'blocked' : 'finished'
+          const turn = lease ?? (this.turnRow.get(line.chat) || randomUUID())
+          const activities = await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'activity', contains: 'messageMainHash' })
+          const saved = activities.map((row) => parseMeta(row.meta)).filter((meta) => meta['projectTurn'] === turn).map((meta) => meta['messageMainHash']).filter((value): value is string => typeof value === 'string')
+          await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
+            sendScope.run({ rowId, leaseId: 'lease-' + rowId, rowUsed: false, viaBegin: false, accepted: resolve }, () => {
+              void this.deliver(note).catch(reject)
+            })
+          }) }).catch(() => undefined)
+        }
+      }
+      } catch { /* A relay failure must not strand the project chat in the running state. */ }
       if (lease !== null && !this.disposing) this.devices?.leases?.end(lease, error === undefined ? 'done' : 'failed')
       line.leaseId = null
       if (line.controller === controller) line.controller = null
@@ -2202,11 +2228,18 @@ export class Runner {
   }
 
   private async finishActivity(call: ToolCallBlock, result: string, isError: boolean, chat: string = MAIN_CHAT): Promise<void> {
+    if (call.name === 'message_main' && !isError && result.trim() === 'Sent to the main agent.' && typeof call.input?.['message'] === 'string') {
+      this.line(chat).sentToMain.push(call.input['message'])
+    }
     const activity = this.activities.get(call.id)
     this.activities.delete(call.id)
     // An error line can quote the command or its output, so it is redacted like the run record.
     const summary = isError ? clip(redactSecrets(result.split('\n')[0] ?? result), MAX_RESULT_CHARS) : describeCall(call)
     const meta: JsonObject = { tool: call.name, status: isError ? 'error' : 'done', summary, ...chatTag(chat) }
+    if (call.name === 'message_main' && !isError && result.trim() === 'Sent to the main agent.' && typeof call.input?.['message'] === 'string') {
+      meta['projectTurn'] = this.line(chat).leaseId ?? this.turnRow.get(chat) ?? ''
+      meta['messageMainHash'] = createHash('sha256').update(call.input['message'].trim()).digest('hex')
+    }
     const run = await finishRun(call, result, isError, activity?.started ?? Date.now())
     if (run !== null) meta['run'] = run as unknown as JsonObject
     const text = isError ? `${activity?.text ?? describeCall(call)} failed` : activity?.text ?? summary
