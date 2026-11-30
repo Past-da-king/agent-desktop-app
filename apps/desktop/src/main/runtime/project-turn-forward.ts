@@ -14,6 +14,8 @@ export async function forwardProjectTurnEnd(input: {
   text: string
   alreadySent: string[]
   alreadySentHashes?: string[]
+  claimReplicated?: () => Promise<boolean>
+  releaseReplicated?: () => Promise<void>
   deliver: (text: string, rowId: string) => Promise<void>
 }): Promise<void> {
   const { store, chat, turn, state } = input
@@ -24,13 +26,17 @@ export async function forwardProjectTurnEnd(input: {
   if (input.alreadySent.some((sent) => hash(sent) === hash(text)) || input.alreadySentHashes?.includes(hash(text))) return
   const rowId = 'project-end-' + hash(chat + ':' + turn)
   if (await store.get('chat_item', rowId) !== null) return
+  if (input.claimReplicated !== undefined && !(await input.claimReplicated())) return
   if (store.claimProjectTurnForward === undefined || !(await store.claimProjectTurnForward(chat, turn, rowId))) return
   try {
     const title = await titleOfChat(store, chat)
     const summary = text.length <= 1500 ? text : text.slice(0, 1500) + '…'
     await input.deliver('[From project ' + project.name + ', chat ' + title + ' (' + chat + '), ' + state + '] ' + summary + ' Read the project chat for the full turn.', rowId)
   } catch (error) {
-    if (await store.get('chat_item', rowId) === null) await store.releaseProjectTurnForward?.(chat, turn)
+    if (await store.get('chat_item', rowId) === null) {
+      await store.releaseProjectTurnForward?.(chat, turn)
+      await input.releaseReplicated?.()
+    }
     throw error
   }
 }

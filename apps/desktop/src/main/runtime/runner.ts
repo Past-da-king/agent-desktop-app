@@ -1490,7 +1490,7 @@ export class Runner {
           const turn = lease ?? (this.turnRow.get(line.chat) || randomUUID())
           const activities = await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'activity', contains: 'messageMainHash' })
           const saved = activities.map((row) => parseMeta(row.meta)).filter((meta) => meta['projectTurn'] === turn).map((meta) => meta['messageMainHash']).filter((value): value is string => typeof value === 'string')
-          await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
+          await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
             sendScope.run({ rowId, leaseId: 'lease-' + rowId, rowUsed: false, viaBegin: false, accepted: resolve }, () => {
               void this.deliver(note).catch(reject)
             })
