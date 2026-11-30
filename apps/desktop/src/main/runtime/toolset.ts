@@ -55,6 +55,8 @@ import { BASE_PARTITION } from '../apps/profiles'
 import { appControlTools, appUpdateTools, type AppControlDeps } from '../tools/app-control'
 import { appActionTools } from '../tools/app-actions'
 import { vaultTools } from '../tools/vault'
+import { phoneFromHub, vaultCardTool } from '../tools/vault-card'
+import { VaultGate } from '../vault/card-gate'
 import { guardTools } from '../vault/guard'
 import type { VaultStore } from '../vault/store'
 import type { BrowserVault } from '../vault/browser-vault'
@@ -240,7 +242,9 @@ export function buildWorkerToolset(deps: ToolsetDeps): Tool[] {
   // The vault guard sits outermost of all: what any tool returns, on any path, has vault values taken out.
   // The send claim wraps every tool that can carry a message or a file to a person (outbound-targets.ts), so the
   // model's own calls, run_script's inner calls, a Claude or Codex plan run over MCP and a device_tool all meet it.
-  return withOutboundClaims(guardTools(withOrigin(workerToolsets(deps)), deps.vault), undefined, outboundOptions(deps))
+  const final: { tools: Tool[] } = { tools: [] }
+  final.tools = withOutboundClaims(guardTools(withOrigin(workerToolsets(deps, final)), deps.vault, guardGate(deps)), undefined, outboundOptions(deps))
+  return final.tools
 }
 
 /** What the send claim asks the app: which learned tools send, and the request a helper's run belongs to. */
@@ -257,8 +261,25 @@ function outboundOptions(deps: ToolsetDeps): ClaimOptions {
   }
 }
 
-function workerToolsets(deps: ToolsetDeps): Tool[] {
-  const tools = withDevices(workerTools(deps), deps)
+/** The biometric gate this toolset asks (docs/vault-card-gate.md): the vault plus the linked phone. */
+function gateOf(deps: ToolsetDeps): VaultGate | null {
+  const vault = deps.vault
+  if (vault === undefined) return null
+  const hub = deps.deviceHub
+  return new VaultGate(vault, () => {
+    const h = hub?.() ?? null
+    return h === null ? null : phoneFromHub(h)
+  })
+}
+
+function guardGate(deps: ToolsetDeps): { gate?: VaultGate; currentHost?: () => string } {
+  const gate = gateOf(deps)
+  const browser = deps.browser
+  return { ...(gate === null ? {} : { gate }), ...(browser?.currentUrl === undefined ? {} : { currentHost: () => browser.currentUrl?.() ?? '' }) }
+}
+
+function workerToolsets(deps: ToolsetDeps, final: { tools: Tool[] } = { tools: [] }): Tool[] {
+  const tools = withDevices(workerTools(deps, final), deps)
   const apps = deps.apps
   // Outermost, so everything a tool does (the profile switch included) is done as its own agent.
   if (apps === undefined) return asOwner(tools)
@@ -278,7 +299,7 @@ function workerToolsets(deps: ToolsetDeps): Tool[] {
   ))
 }
 
-function workerTools(deps: ToolsetDeps): Tool[] {
+function workerTools(deps: ToolsetDeps, final: { tools: Tool[] } = { tools: [] }): Tool[] {
   const settings = deps.settings ?? { get: () => DEFAULT_SETTINGS }
   const name = deps.agentName
   // Every tool name in this set, so a mini-app's permission for a tool that does not exist is caught (tools/miniapps.ts).
@@ -324,6 +345,7 @@ function workerTools(deps: ToolsetDeps): Tool[] {
     ...browserDevtoolsTools({ devtools: () => devtoolsOf(deps.browser) }), // browser_network, browser_network_get, browser_fetch, browser_console, browser_inspect, browser_storage
     ...(deps.appControl?.invoker === undefined ? [] : appActionTools({ invoker: deps.appControl.invoker })), // app_actions, app_action: every button in the window
     ...(deps.vault === undefined ? [] : vaultTools({ vault: deps.vault, ...(deps.browser === undefined ? {} : { browser: deps.browser }), ...(deps.browserVault === undefined ? {} : { browserVault: deps.browserVault }) })), // vault_list, vault_fill, vault_login, vault_save, vault_reveal
+    ...(deps.vault === undefined ? [] : [vaultCardTool({ vault: deps.vault, tools: () => final.tools, gate: () => gateOf(deps) })]), // vault_use_card: a payment card, after his fingerprint on his phone
     ...(deps.recordings === undefined ? [] : recordingsTools(deps.recordings)), // recordings_list, recordings_get
     ...(deps.appControl === undefined ? [] : appControlTools(deps.appControl)), // devices_status, devices_switch, device_pair_offer, device_join, device_remove, device_roles, device_order, device_share, devices_firewall_allow, devices_addresses, settings_get, settings_set
     ...calendarTools(deps.calendar ?? (() => null)), // calendar_events: every connected calendar in one list
@@ -355,7 +377,7 @@ export function buildToolset(deps: ToolsetDeps): Tool[] {
   // The ones added here are guarded too (the worker ones already are; guardTools skips a tool it has wrapped).
   // The main agent answers cards for him (Agent acts for me on approvals): its tools, never a helper's.
   if (deps.cards !== undefined) tools.push(...asOwner(cardTools(deps.cards))) // cards_waiting, card_answer
-  return guardTools(withOrigin(tools), deps.vault)
+  return guardTools(withOrigin(tools), deps.vault, guardGate(deps))
 }
 
 /** Re-exported so a caller only needs this module to build a toolset. */

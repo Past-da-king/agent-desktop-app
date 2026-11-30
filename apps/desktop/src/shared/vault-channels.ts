@@ -10,6 +10,13 @@ export const VAULT_CHANNELS = {
   importFile: 'agent:vault.importFile',
   prefs: 'agent:vault.prefs',
   setPrefs: 'agent:vault.setPrefs',
+  // The card gate's phone set-up (docs/vault-card-gate.md): the person's window only, never an app action or RPC.
+  cardPhones: 'agent:vault.cardPhones',
+  cardEnrol: 'agent:vault.cardEnrol',
+  cardEnrolConfirm: 'agent:vault.cardEnrolConfirm',
+  cardForget: 'agent:vault.cardForget',
+  lock: 'agent:vault.lock',
+  unlock: 'agent:vault.unlock',
 } as const
 
 export const VAULT_EVENTS = {

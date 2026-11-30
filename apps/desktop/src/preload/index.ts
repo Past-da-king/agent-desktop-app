@@ -51,7 +51,7 @@ import type {
   WorkerLogLine,
 } from '@agent/core'
 import type { AiAccountStatus, CallHandoffResult, CallTarget, LiveTokenResult } from '@agent/core'
-import type { VaultAuditEntry, VaultImportResult, VaultItemMeta, VaultPrefs } from '@agent/core'
+import type { VaultAuditEntry, VaultCardPhone, VaultImportResult, VaultItemMeta, VaultPrefs } from '@agent/core'
 import type { DeviceJoinResult, DeviceRow, DevicesStatus, HelperCardsSnapshot, PairingOfferInfo } from '@agent/core'
 import type { MemoryImportPreview, MemoryImportResult, MemoryTidyPlan, MemoryTidyProgress, MemoryVersion, PastChatHit, UpkeepReport, UpkeepSummary } from '@agent/core'
 
@@ -411,6 +411,12 @@ const api: AgentApi = {
     importFile: (path) => call<VaultImportResult>(VAULT_CHANNELS.importFile, path),
     prefs: () => call<VaultPrefs>(VAULT_CHANNELS.prefs),
     setPrefs: (patch) => call<VaultPrefs>(VAULT_CHANNELS.setPrefs, patch),
+    cardPhones: () => call<VaultCardPhone[]>(VAULT_CHANNELS.cardPhones),
+    cardEnrol: (deviceId) => call<{ pendingId: string; deviceName: string; code: string }>(VAULT_CHANNELS.cardEnrol, deviceId),
+    cardEnrolConfirm: (pendingId) => call<VaultCardPhone>(VAULT_CHANNELS.cardEnrolConfirm, pendingId),
+    cardForget: (deviceId) => call<void>(VAULT_CHANNELS.cardForget, deviceId),
+    lock: (id) => call<VaultItemMeta>(VAULT_CHANNELS.lock, id),
+    unlock: (id) => call<VaultItemMeta>(VAULT_CHANNELS.unlock, id),
     onChange: (callback) => on<null>(VAULT_EVENTS.changed, () => callback()),
   },
   showMe: {

@@ -23,7 +23,7 @@ export interface VaultToolDeps {
 }
 
 export function vaultTools(deps: VaultToolDeps): Tool[] {
-  return [listTool(deps), fillTool(deps), loginTool(deps), saveTool(deps), revealTool(deps), ...(deps.browserVault === undefined ? [] : [passkeyTool(deps, deps.browserVault)])]
+  return [listTool(deps), fillTool(deps), loginTool(deps), saveTool(deps), revealTool(deps), lockTool(deps), ...(deps.browserVault === undefined ? [] : [passkeyTool(deps, deps.browserVault)])]
 }
 
 const PLACEHOLDER_HELP =
@@ -37,6 +37,7 @@ function line(item: VaultItemMeta): string {
   if (item.tags.length > 0) bits.push(`tags ${item.tags.join(', ')}`)
   if (item.passkey !== undefined) bits.push(`passkey for ${item.passkey.rpId}`)
   if (item.revealable) bits.push('revealable')
+  if (item.gated === true) bits.push('LOCKED: every use asks his fingerprint on his phone')
   return bits.join(' | ')
 }
 
@@ -170,7 +171,13 @@ function loginTool(deps: VaultToolDeps): Tool {
       const pass = deps.vault.resolve(ref, 'password', ctx.profile)
       if ('error' in pass) return pass.error
       const item = pass.item
-      const user = item.values['username'] ?? (item.username === '' ? null : item.username)
+      let user: string | null = item.username === '' ? null : item.username
+      if (item.values['username'] !== undefined) {
+        // Through the resolver too, so a locked login's username is covered by his fingerprint like its password.
+        const named = deps.vault.resolve(ref, 'username', ctx.profile)
+        if ('error' in named) return named.error
+        user = named.value
+      }
       deps.vault.markUsed(item.id)
       const code = `${LOGIN_SCRIPT}(${JSON.stringify(user)}, ${JSON.stringify(pass.value)}, ${input['submit'] === true})`
       let outcome: unknown
@@ -259,6 +266,29 @@ function saveTool(deps: VaultToolDeps): Tool {
   }
 }
 
+/**
+ * vault_lock: turn the biometric lock ON for one item, when he asks. There is deliberately no way to turn it off
+ * here, or in any tool, app action, RPC or saved row: only his own switch in Settings > Vault plus a remove-lock
+ * fingerprint on his phone does that (docs/vault-card-gate.md).
+ */
+function lockTool(deps: VaultToolDeps): Tool {
+  return {
+    spec: {
+      name: 'vault_lock',
+      description:
+        "Turn the biometric lock ON for a Vault item when Ayanda asks: from then on every use of it asks his fingerprint on his phone. It can only be turned on here. If he asks to turn a lock OFF, do nothing but open Settings > Vault for him (app_action window.show with view settings, then tell him it is under Vault): only he can remove a lock, there.",
+      schema: schema(['item'], { item: str('The vault item: its ref, id or exact name') }),
+    },
+    run: async (input, ctx) => {
+      const found = deps.vault.find(text(input['item']), ctx.profile)
+      if ('error' in found) return found.error
+      if (deps.vault.gated(found.item.id)) return `${found.item.ref} is already locked: every use asks his fingerprint.`
+      const meta = deps.vault.lock(found.item.id, ctx.agentLabel)
+      return `Locked ${meta.ref}: every use now asks his fingerprint on his phone. Only he can remove the lock, in Settings > Vault.`
+    },
+  }
+}
+
 function revealTool(deps: VaultToolDeps): Tool {
   return {
     spec: {
@@ -273,6 +303,9 @@ function revealTool(deps: VaultToolDeps): Tool {
     },
     run: async (input, ctx) => {
       const field = text(input['field']).trim()
+      // A payment card is never shown to an agent, not even with his yes: it is used only through vault_use_card.
+      const named = deps.vault.locate(text(input['item']), field === '' ? undefined : field, ctx.profile)
+      if (!('error' in named) && named.payment && named.gated) return 'That is a payment card: its values are never shown to an agent. Use it with vault_use_card, which asks him on his phone.'
       const hit = deps.vault.resolve(text(input['item']), field === '' ? undefined : field, ctx.profile)
       if ('error' in hit) return hit.error
       const why = text(input['why']).trim() || 'No reason given.'

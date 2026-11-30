@@ -51,6 +51,14 @@ export interface VaultItemMeta {
   fields: string[]
   /** An agent may see the value with vault_reveal without asking. Default false. */
   revealable: boolean
+  /**
+   * The biometric lock (docs/vault-card-gate.md): every use needs his fingerprint on his phone. Absent means the
+   * default: on for a payment card (tag payment-card or ask-every-time, or card-shaped fields), off otherwise.
+   * Anyone may turn it on (vault_lock); only he turns it off, in Settings > Vault, with a remove-lock fingerprint.
+   */
+  biometric?: boolean
+  /** The effective setting, as the app works it out (read only). */
+  gated?: boolean
   /** A passkey: who it is for and which credential. None of this is secret; the private key is a field. */
   passkey?: VaultPasskey
   /** Where it came from, e.g. "Bitwarden" for an imported item, "browser" for one saved while signing in. */
@@ -101,6 +109,8 @@ export interface VaultItemInput {
   /** Secret fields. A field left out keeps its value on an edit; a field set to '' is removed. */
   fields?: Record<string, string>
   revealable?: boolean
+  /** true turns the lock on. false is refused here: the lock comes off only through Settings > Vault > Remove lock. */
+  biometric?: boolean
   source?: string
   passkey?: VaultPasskey
 }
@@ -109,8 +119,37 @@ export interface VaultAuditEntry {
   at: number
   itemId: string
   name: string
-  action: 'save' | 'delete' | 'reveal' | 'copy' | 'use' | 'import'
+  action: 'save' | 'delete' | 'reveal' | 'copy' | 'use' | 'import' | 'gate-request' | 'gate-granted' | 'gate-denied' | 'gate-refused' | 'gate-use' | 'gate-enrol' | 'gate-lock' | 'gate-unlock'
   who: string
+  /** A biometric-gate step (docs/vault-card-gate.md): what was asked and decided. Never a value. */
+  gate?: VaultGateDetail
+}
+
+export interface VaultGateDetail {
+  fields: string[]
+  /** The tool or action that wanted it, e.g. browser_fetch, vault_fill, vault_use_card. */
+  action: string
+  /** The site it was for, when known. */
+  host: string
+  /** Payments only. */
+  merchant?: string
+  amount?: string
+  currency?: string
+  purpose?: string
+  /** Who asked: helper:<id>, main, routine, chat:<id>. */
+  requester: string
+  decision: 'requested' | 'granted' | 'denied' | 'expired' | 'offline' | 'refused' | 'used'
+  reason?: string
+  device?: string
+}
+
+/** A phone enrolled to confirm gated uses (Settings > Vault > Phone confirmation). The public key only. */
+export interface VaultCardPhone {
+  deviceId: string
+  deviceName: string
+  /** Six digits from the key, to compare with the phone. */
+  code: string
+  enrolledAt: number
 }
 
 export interface VaultImportResult {
@@ -143,6 +182,18 @@ export interface VaultApi {
   importFile(path: string): Promise<VaultImportResult>
   prefs(): Promise<VaultPrefs>
   setPrefs(patch: Partial<VaultPrefs>): Promise<VaultPrefs>
+  /** Phones that confirm card uses. */
+  cardPhones(): Promise<VaultCardPhone[]>
+  /** Start setting up a phone: it makes a key and he confirms with a fingerprint. Returns the code to compare. */
+  cardEnrol(deviceId: string): Promise<{ pendingId: string; deviceName: string; code: string }>
+  /** He saw the same code on the phone: keep the key. */
+  cardEnrolConfirm(pendingId: string): Promise<VaultCardPhone>
+  /** Stop a phone confirming card uses. */
+  cardForget(deviceId: string): Promise<void>
+  /** Turn an item's biometric lock on. */
+  lock(id: string): Promise<VaultItemMeta>
+  /** Take it off: asks his remove-lock fingerprint on his phone first. Settings > Vault only. */
+  unlock(id: string): Promise<VaultItemMeta>
   onChange(cb: () => void): () => void
 }
 

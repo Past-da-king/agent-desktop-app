@@ -7,7 +7,7 @@
  * a field left empty keeps it. Below the list: when the Vault asks (asking is the default, each can be switched off,
  * and one switch turns all asking off).
  */
-import { VAULT_DEFAULT_FIELD, registrableDomain, type VaultImportResult, type VaultItemMeta, type VaultKind, type VaultPrefs } from '@agent/core'
+import { VAULT_DEFAULT_FIELD, registrableDomain, type DeviceRow, type VaultCardPhone, type VaultImportResult, type VaultItemMeta, type VaultKind, type VaultPrefs } from '@agent/core'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { agent } from '../bridge'
@@ -173,6 +173,7 @@ export function VaultSettings(): JSX.Element {
   }
 
   const count = items?.length ?? 0
+  const [locking, setLocking] = useState<string | null>(null)
 
   const row = (item: VaultItemMeta): JSX.Element => {
     const passkey = item.kind === 'passkey'
@@ -192,12 +193,30 @@ export function VaultSettings(): JSX.Element {
           )}
         </div>
         <div className="vault-pills">
+          {item.gated === true ? (
+            <span className="vault-lock" title="Every use asks your fingerprint on your phone">
+              <Icon name="lock" size={14} />
+              <Pill tone="pri">Locked</Pill>
+            </span>
+          ) : null}
           {item.revealable ? <Pill tone="warn">Agents may see it</Pill> : null}
           {item.source !== '' && item.source !== 'agent' && item.source !== 'browser' ? <Pill tone="mute">{`From ${item.source}`}</Pill> : null}
           {item.fields.length === 0 ? <Pill tone="warn">No value</Pill> : null}
         </div>
         {remote ? null : (
           <div className="ai-row-acts">
+            <Switch
+              label={item.gated === true ? 'Biometric lock on: turning it off asks your fingerprint on your phone' : 'Biometric lock: every use asks your fingerprint on your phone'}
+              on={item.gated === true || locking === item.id}
+              disabled={locking !== null}
+              onToggle={(next) => {
+                setLocking(item.id)
+                void (next ? agent.vault.lock(item.id) : agent.vault.unlock(item.id))
+                  .then(() => toast(next ? 'Locked: every use asks your fingerprint.' : 'Lock removed.'))
+                  .catch((cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not change the lock.'))
+                  .finally(() => setLocking(null))
+              }}
+            />
             {passkey ? null : (
               <>
                 <Button variant="text" size="sm" disabled={item.fields.length === 0} onClick={() => void show(item)}>
@@ -338,8 +357,119 @@ export function VaultSettings(): JSX.Element {
         </p>
       </div>
       <VaultAsking />
+      <VaultCardPhones />
       {editing !== null ? <VaultDialog item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} /> : null}
     </section>
+  )
+}
+
+/**
+ * Phone confirmation for payment cards (docs/vault-card-gate.md). A card (tagged payment-card or ask-every-time) is
+ * used only after he confirms that one charge with his fingerprint on a phone set up here. Setting one up: the phone
+ * makes its key after his fingerprint, then both screens show a six-digit code; he keeps it only when they match.
+ */
+function VaultCardPhones(): JSX.Element | null {
+  const [phones, setPhones] = useState<VaultCardPhone[] | null>(null)
+  const [devices, setDevices] = useState<DeviceRow[]>([])
+  const [busy, setBusy] = useState('')
+  const [pending, setPending] = useState<{ pendingId: string; deviceName: string; code: string } | null>(null)
+  const remote = agent.remote !== undefined
+  const load = useCallback((): void => {
+    void agent.vault.cardPhones().then(setPhones).catch(() => setPhones([]))
+    void agent.devices.list().then((rows) => setDevices(rows.filter((row) => row.kind === 'phone' && !row.revoked))).catch(() => setDevices([]))
+  }, [])
+  useEffect(() => {
+    load()
+    return agent.vault.onChange(load)
+  }, [load])
+  if (phones === null) return null
+  const enrolled = new Set(phones.map((p) => p.deviceId))
+  const candidates = devices.filter((row) => !enrolled.has(row.id))
+  const start = (row: DeviceRow): void => {
+    setBusy(row.id)
+    void agent.vault
+      .cardEnrol(row.id)
+      .then(setPending)
+      .catch((cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not set it up.'))
+      .finally(() => setBusy(''))
+  }
+  const confirm = (): void => {
+    if (pending === null) return
+    void agent.vault
+      .cardEnrolConfirm(pending.pendingId)
+      .then(() => {
+        setPending(null)
+        toast('Phone set up for card confirmation.')
+        load()
+      })
+      .catch((cause: unknown) => toast(cause instanceof Error ? cause.message : 'Could not keep it.'))
+  }
+  return (
+    <div className="card vault-cards" style={{ padding: 10, marginTop: 10 }}>
+      <div className="rowc">
+        <div className="ri">
+          <Icon name="shield" size={22} />
+        </div>
+        <div className="rt">
+          <b>Phone confirmation for cards</b>
+          <span>A card tagged payment-card or ask-every-time is used only after you confirm that one charge with your fingerprint on this phone. No agent or setting can approve it for you.</span>
+        </div>
+      </div>
+      {phones.map((p) => (
+        <div className="rowc" key={p.deviceId}>
+          <div className="ri">
+            <Icon name="check" size={22} />
+          </div>
+          <div className="rt">
+            <b>{p.deviceName}</b>
+            <span>{`Code ${p.code}, set up ${timeAgo(p.enrolledAt)}`}</span>
+          </div>
+          {remote ? null : (
+            <Button variant="text" size="sm" onClick={() => void agent.vault.cardForget(p.deviceId).then(load).catch(() => toast('Could not remove it.'))}>
+              Remove
+            </Button>
+          )}
+        </div>
+      ))}
+      {remote
+        ? null
+        : candidates.map((row) => (
+            <div className="rowc" key={row.id}>
+              <div className="ri">
+                <Icon name="person" size={22} />
+              </div>
+              <div className="rt">
+                <b>{row.name}</b>
+                <span>Not set up for card confirmation.</span>
+              </div>
+              <Button variant="tonal" size="sm" disabled={busy !== ''} onClick={() => start(row)}>
+                {busy === row.id ? 'Waiting for your phone' : 'Set up'}
+              </Button>
+            </div>
+          ))}
+      {phones.length === 0 && candidates.length === 0 ? (
+        <div className="rowc">
+          <div className="rt">
+            <span>Link your phone in Settings &gt; Devices first.</span>
+          </div>
+        </div>
+      ) : null}
+      {pending !== null ? (
+        <Dialog label="Check the code" onClose={() => setPending(null)} className="vault-dialog">
+          <span className="eyebrow">CHECK THE CODE</span>
+          <h2 className="h2" style={{ marginTop: 6 }}>
+            {pending.code}
+          </h2>
+          <p>{`${pending.deviceName} shows a code now. Keep this phone only if it shows exactly this code.`}</p>
+          <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
+            <Button variant="text" onClick={() => setPending(null)}>
+              They differ
+            </Button>
+            <Button onClick={confirm}>Codes match</Button>
+          </div>
+        </Dialog>
+      ) : null}
+    </div>
   )
 }
 

@@ -282,6 +282,9 @@ function classifyUnrequested(facts: CardFacts): Verdict {
       if (SAFE_WORDS.test(text)) return AGENT('approval', 'An approval for work inside a task he set.')
       return HIM('unknown', 'The app cannot tell what this approves.')
     }
+    case 'vault_use_card':
+      // Never answerable by any card: a card use is confirmed only by his fingerprint on his phone.
+      return HIM('money', 'A payment card: only his fingerprint on his phone approves it.')
     case 'vault_reveal':
     case 'vault_passkey':
     case 'vault_login':
