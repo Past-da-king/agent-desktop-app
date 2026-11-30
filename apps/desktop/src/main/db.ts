@@ -644,13 +644,17 @@ export class Store implements SyncStore {
 
   // ---- writing ----
 
-  async upsert<E extends EntityName>(entity: E, input: RowInput<E>, options: { restore?: boolean } = {}): Promise<EntityMap[E]> {
+  async upsert<E extends EntityName>(entity: E, input: RowInput<E>, options: { restore?: boolean; memoryFreshnessBackfill?: boolean } = {}): Promise<EntityMap[E]> {
     this.assertEntity(entity)
     await this.turn()
     const raw = input as Record<string, unknown>
     const suppliedId = raw.id
     const id = typeof suppliedId === 'string' && suppliedId !== '' ? suppliedId : randomUUID()
     const existing = this.readRow(entity, id)
+    if (options.memoryFreshnessBackfill === true) {
+      if (entity !== 'memory' || existing === null || existing.deleted || Object.keys(raw).some((key) => !['id', 'volatility', 'volatileKind'].includes(key))) throw new Error('Invalid memory freshness backfill')
+      if (existing.payload['volatility'] !== undefined) return { id, ...existing.payload } as EntityMap[E]
+    }
     const timestamp = this.now()
     // A deleted row stays deleted: a write that carries an id it read earlier (a snapshot taken before the delete)
     // must not bring it back. Only an explicit restore does, and it starts from a clean row, not the deleted one.
@@ -666,7 +670,7 @@ export class Store implements SyncStore {
     if ((existing === null || existing.deleted) && typeof payload.createdAt !== 'number') {
       payload.createdAt = entity === 'chat_item' ? this.chatCreatedAt(timestamp) : timestamp
     }
-    if (UPDATED_AT_ENTITIES.has(entity)) payload.updatedAt = timestamp
+    if (UPDATED_AT_ENTITIES.has(entity) && options.memoryFreshnessBackfill !== true) payload.updatedAt = timestamp
 
     const writer = currentWriter()
     this.oneCommit(() => {

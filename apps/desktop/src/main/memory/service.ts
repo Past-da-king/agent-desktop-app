@@ -12,6 +12,7 @@ import { chatSegments, hasSubstance, isDividerRow, memoryNote, parseMeta, SEGMEN
 import { DEFAULT_DAILY_AT, dayKey, dueDay, runDaily, undoChange } from './daily'
 import { asWriter } from './history'
 import { freshnessOf, isSuperseded } from './freshness'
+import { backfillVolatility } from './freshness-backfill'
 import type { MemoryRow } from '@agent/core'
 import { FILE_SYSTEM, candidatesFor, fileEntries, filePrompt, parseDigest, type ChatDigest, type Complete } from './summarise'
 import type { UpkeepFile, UpkeepReport, UpkeepState } from './upkeep-log'
@@ -215,6 +216,7 @@ export class MemoryService {
 
   /** After a restart: chats that were still being filed are filed again. */
   async restore(): Promise<void> {
+    await backfillVolatility(this.deps.store)
     // Dividers are notices: only those are read, by index.
     const items = await listWhere(this.deps.store, 'chat_item', { kind: 'notice' })
     for (const item of items) {
