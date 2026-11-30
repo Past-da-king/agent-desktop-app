@@ -382,7 +382,22 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
     this.proc = null
     this.port = 0
     if (proc !== null && proc.exitCode === null) {
-      proc.kill('SIGTERM')
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          proc.kill('SIGKILL')
+          resolve()
+        }, 3000)
+        timer.unref?.()
+        proc.once('exit', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        proc.kill('SIGTERM')
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
       this.options.log?.('Browser closed', { reason })
     }
   }

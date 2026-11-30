@@ -42,6 +42,8 @@ export interface LeaseHook {
   willResume?(id: string): Promise<boolean>
   /** May this run still say something or act? False once another brain took the turn while this one was frozen. */
   stillOurs?(id: string): Promise<boolean>
+  claimProjectForward?(id: string, chat: string): Promise<boolean>
+  releaseProjectForward?(id: string, chat: string): Promise<void>
 }
 
 export interface TurnLeasesDeps {
@@ -199,6 +201,24 @@ export class TurnLeases implements LeaseHook {
     if (row === null || this.isOwn(row.brainId)) return true
     this.taken.add(id)
     return false
+  }
+
+  /** Claim a project turn on the replicated lease, only on its current owner. */
+  async claimProjectForward(id: string, chat: string): Promise<boolean> {
+    await this.settled()
+    if (!(await this.stillOurs(id)) || this.deps.store.mutate === undefined) return false
+    return (await this.deps.store.mutate('turn_lease', id, (row) => {
+      if (row['kind'] !== 'turn' || row['chatId'] !== chat || row['status'] !== 'running' || typeof row['brainId'] !== 'string' || !this.isOwn(row['brainId']) || (row['projectForwarded'] === true && row['projectForwardAttempt'] === row['attempt'])) return { next: null, result: false }
+      return { next: { ...row, projectForwarded: true, projectForwardAttempt: row['attempt'] }, result: true }
+    })) === true
+  }
+
+  async releaseProjectForward(id: string, chat: string): Promise<void> {
+    if (this.deps.store.mutate === undefined) return
+    await this.deps.store.mutate('turn_lease', id, (row) => {
+      if (row['chatId'] !== chat || typeof row['brainId'] !== 'string' || !this.isOwn(row['brainId'])) return { next: null, result: false }
+      return { next: { ...row, projectForwarded: false }, result: true }
+    })
   }
 
   async willResume(id: string): Promise<boolean> {
