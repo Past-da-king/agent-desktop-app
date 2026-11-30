@@ -664,6 +664,8 @@ function createWindow(stateFile: string): BrowserWindow {
   watchScreens()
 
   win.once('ready-to-show', () => {
+    // An isolated release smoke test can drive the renderer without showing a window on the person's desktop.
+    if (process.env['AGENT_SMOKE_HIDDEN'] === '1') return
     // A screen scale other than the one it was saved at can make Windows resize or move it on creation: put it back.
     if (saved.x !== null && saved.y !== null) {
       const want = { x: saved.x, y: saved.y, width: saved.width, height: saved.height }
