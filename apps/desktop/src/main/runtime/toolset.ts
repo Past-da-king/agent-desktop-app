@@ -1,4 +1,4 @@
-import { withOutboundClaims } from './outbound-dispatch'
+import { withOutboundClaims, type ClaimOptions } from './outbound-dispatch'
 /**
  * The one tool registry. Every group is one line, so a later milestone adds its tools by appending a
  * single line here (routines in M7, files/shell in M8, browser in M9, helpers in M10).
@@ -7,7 +7,7 @@ import { withOutboundClaims } from './outbound-dispatch'
  * worker toolset (what a helper runs with) is the same groups without the helper tools and without
  * the budget.
  */
-import { DEFAULT_SETTINGS, type PastChatHit, type Tool } from '@agent/core'
+import { DEFAULT_SETTINGS, MAIN_CHAT, type PastChatHit, type Tool } from '@agent/core'
 
 import { unavailableBrowser, type BrowserDriver } from '../browser/types'
 import type { AppsService } from '../apps/service'
@@ -33,7 +33,8 @@ import { getWakeups } from '../wakeups/service'
 import { shellTools } from '../tools/shell'
 import { taskTools } from '../tools/tasks'
 import { workerTools as backgroundWorkerTools, type WorkerToolDeps } from '../tools/workers'
-import { browserRunner, webAppTools } from '../tools/webapps'
+import { browserRunner, learnedSends, webAppTools } from '../tools/webapps'
+import { requestFor } from './request-source'
 import type { StepBudget } from './budget'
 import { browserOwner } from '../browser/owner'
 import { liveRuns, needsLiveRun } from './live-runs'
@@ -237,7 +238,23 @@ export function withOrigin(tools: Tool[]): Tool[] {
 
 export function buildWorkerToolset(deps: ToolsetDeps): Tool[] {
   // The vault guard sits outermost of all: what any tool returns, on any path, has vault values taken out.
-  return withOutboundClaims(guardTools(withOrigin(workerToolsets(deps)), deps.vault))
+  // The send claim wraps every tool that can carry a message or a file to a person (outbound-targets.ts), so the
+  // model's own calls, run_script's inner calls, a Claude or Codex plan run over MCP and a device_tool all meet it.
+  return withOutboundClaims(guardTools(withOrigin(workerToolsets(deps)), deps.vault), undefined, outboundOptions(deps))
+}
+
+/** What the send claim asks the app: which learned tools send, and the request a helper's run belongs to. */
+function outboundOptions(deps: ToolsetDeps): ClaimOptions {
+  return {
+    learnedSends: (app, name) => {
+      const tool = deps.learned?.find(app)?.tools.find((t) => t.name.toLowerCase() === name)
+      return tool !== undefined && (learnedSends(tool) || Object.values(tool.params).some((p) => typeof p === 'object' && p !== null && (p as Record<string, unknown>)['type'] === 'file'))
+    },
+    requestOf: async (ctx) => {
+      const helper = ctx.owner?.startsWith('helper:') === true ? ctx.owner.slice(7) : ''
+      return helper === '' ? '' : (await requestFor(deps.store, ctx.chat ?? MAIN_CHAT, helper))?.id ?? ''
+    },
+  }
 }
 
 function workerToolsets(deps: ToolsetDeps): Tool[] {

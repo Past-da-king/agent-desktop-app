@@ -1,11 +1,22 @@
 import { createHash } from 'node:crypto'
-import type { Tool } from '@agent/core'
+import type { Tool, ToolContext } from '@agent/core'
 import { getDevicesService } from '../devices/service'
-import { outboundTarget } from './outbound-targets'
+import { outboundTarget, type TargetLookup } from './outbound-targets'
 
-const GUARDED = new Set(['browser_fetch', 'apps_run', 'webapp_run', 'webapp_test'])
+/** Every tool that can carry a send: the target table (outbound-targets.ts) decides which calls are sends. */
+const GUARDED = new Set(['browser_fetch', 'browser_eval', 'apps_run', 'webapp_run', 'webapp_test', 'device_tool'])
 type ClaimAnswer = { state?: string; result?: string }
 type Authority = { outboundCall(method: 'outbound.claim' | 'outbound.report', args: unknown[]): Promise<unknown> }
+
+/** What the wrapper may ask the app. */
+export interface ClaimOptions extends TargetLookup {
+  /**
+   * The person's request a run's send belongs to when its context carries none: a helper's run is bound to the
+   * request it was started for (request-source.ts requestFor), so a helper (or the same helper again on another
+   * brain after a failover) sends once per request, the same as the main agent.
+   */
+  requestOf?(ctx: ToolContext): Promise<string>
+}
 
 const HELD_UNKNOWN = 'Send held: an earlier try of this exact message may have gone out and its outcome is unknown. Check the channel or mailbox before sending it again; do not resend blindly.'
 const HELD_BUSY = 'Send held: the same message is being sent right now by another agent. Do not resend.'
@@ -21,17 +32,18 @@ export function outboundKey(requestId: string, profile: string, target: string, 
  * run the same send post it once. The authority is a server node; a desktop asks it over the device link and holds
  * the send when it cannot get an answer from a verified server. Nothing here sends unguarded.
  */
-export function withOutboundClaims(tools: Tool[], authority: () => Authority | null = getDevicesService): Tool[] {
+export function withOutboundClaims(tools: Tool[], authority: () => Authority | null = getDevicesService, options: ClaimOptions = {}): Tool[] {
   return tools.map((tool) => !GUARDED.has(tool.spec.name) ? tool : ({
     spec: tool.spec,
     run: async (input, ctx) => {
-      const target = outboundTarget(tool.spec.name, input)
+      const target = outboundTarget(tool.spec.name, input, options)
       // A tool run for another device's agent was claimed there, by the brain whose turn it is: one claim per send.
       if (target === null || ctx.owner === 'device') return tool.run(input, ctx)
-      if (!ctx.requestId) return 'Send held: this run has no request from the person to tie the message to, so it was not sent.'
+      const requestId = ctx.requestId || await options.requestOf?.(ctx).catch(() => '') || ''
+      if (requestId === '') return 'Send held: this run has no request from the person to tie the message to, so it was not sent.'
       const service = authority()
       if (service === null) return HELD_UNREACHABLE
-      const key = outboundKey(ctx.requestId, ctx.profile ?? '', target.target, target.content)
+      const key = outboundKey(requestId, ctx.profile ?? '', target.target, target.content)
       const claimOf = async (): Promise<ClaimAnswer | null> => {
         try { return await service.outboundCall('outbound.claim', [key]) as ClaimAnswer } catch { return null }
       }
