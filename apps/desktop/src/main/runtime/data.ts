@@ -7,6 +7,8 @@ import { type EntityMap, type EntityName, type ListWhere, type MemoryVersion, ty
 import { filterRows } from '../../shared/list-where'
 
 export interface DataStore {
+  claimProjectTurnForward?(chat: string, turn: string, rowId: string): Promise<boolean>
+  releaseProjectTurnForward?(chat: string, turn: string): Promise<void>
   list<E extends EntityName>(entity: E): Promise<Array<EntityMap[E]>>
   /** The rows that match, read inside the database (the real Store); a small fake may leave it out. */
   listWhere?<E extends EntityName>(entity: E, where: ListWhere): Promise<Array<EntityMap[E]>>
