@@ -226,7 +226,11 @@ describe('every dictation is written as it happens', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     controller.toggle('plain')
     const dir = await onlyRecordingDir()
-    await until(() => existsSync(join(dir, 'manifest.json')) && json<RecordingManifest>(join(dir, 'manifest.json')).transcript === 'failed')
+    await until(() => {
+      if (!existsSync(join(dir, 'manifest.json'))) return false
+      const manifest = json<RecordingManifest>(join(dir, 'manifest.json'))
+      return manifest.transcript === 'failed' && manifest.status === 'finished'
+    })
     const manifest = json<RecordingManifest>(join(dir, 'manifest.json'))
     expect(manifest).toMatchObject({ status: 'finished', audio: 'wav', bytes: 2 * SECOND, transcriptError: 'The service is down.' })
     expect(statSync(join(dir, 'audio.wav')).size).toBe(44 + 2 * SECOND)

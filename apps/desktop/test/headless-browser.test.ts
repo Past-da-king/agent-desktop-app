@@ -38,7 +38,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close()
   await new Promise<void>((resolve) => server.close(() => resolve()))
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 const as = <T>(owner: string, work: () => Promise<T>): Promise<T> => browserOwner.run({ owner }, work)
