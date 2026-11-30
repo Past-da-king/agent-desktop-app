@@ -4,6 +4,13 @@ import { titleOfChat } from './chat-lines'
 import type { DataStore } from './data'
 
 export type ProjectEndState = 'finished' | 'stopped' | 'blocked' | 'waiting' | 'failed'
+export function projectEndState(signals: { aborted: boolean; failed: boolean; waiting: boolean; blocked: boolean }): ProjectEndState {
+  if (signals.aborted) return 'stopped'
+  if (signals.failed) return 'failed'
+  if (signals.waiting) return 'waiting'
+  if (signals.blocked) return 'blocked'
+  return 'finished'
+}
 const hash = (text: string): string => createHash('sha256').update(text.trim()).digest('hex')
 
 export async function forwardProjectTurnEnd(input: {
