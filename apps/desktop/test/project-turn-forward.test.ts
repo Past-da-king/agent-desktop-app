@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Store } from '../src/main/db'
-import { forwardProjectTurnEnd } from '../src/main/runtime/project-turn-forward'
+import { forwardProjectTurnEnd, projectEndState } from '../src/main/runtime/project-turn-forward'
 let store: Store
 const sent: string[] = []
 const setup = async () => {
@@ -45,4 +45,14 @@ describe('project turn end delivery', () => {
  })
  it('does not echo an incoming message when no assistant replied', async () => { await setup(); await forward('t1', ''); expect(sent).toHaveLength(0) })
  it.each(['blocked', 'stopped', 'failed', 'waiting'] as const)('includes %s end state', async (state) => { await setup(); await forward('t1', 'Update', state); expect(sent[0]).toContain(', ' + state + '] Update') })
+})
+
+describe('turn end state signals', () => {
+ it('uses run, pending card and task status rather than words in the reply', () => {
+   expect(projectEndState({ aborted: false, failed: false, waiting: false, blocked: false })).toBe('finished')
+   expect(projectEndState({ aborted: true, failed: false, waiting: true, blocked: true })).toBe('stopped')
+   expect(projectEndState({ aborted: false, failed: true, waiting: true, blocked: true })).toBe('failed')
+   expect(projectEndState({ aborted: false, failed: false, waiting: true, blocked: true })).toBe('waiting')
+   expect(projectEndState({ aborted: false, failed: false, waiting: false, blocked: true })).toBe('blocked')
+ })
 })

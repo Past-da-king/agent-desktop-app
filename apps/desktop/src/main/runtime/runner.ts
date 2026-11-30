@@ -94,7 +94,7 @@ import { MAIN_IDLE_MS, runEnded } from '../browser/run-tabs'
 import { promptRulesFor } from './prompt-rules'
 import { isInterruptible } from './read-only'
 import { withNoteTools } from './note-tools'
-import { forwardProjectTurnEnd, type ProjectEndState } from './project-turn-forward'
+import { forwardProjectTurnEnd, projectEndState } from './project-turn-forward'
 
 /** The browser owner of a main-agent run: the main thread, a chat of its own, or the routine run. */
 export function browserOwnerOf(role: 'main' | 'routine', chat: string): string {
@@ -310,6 +310,7 @@ interface ChatLine {
   /** What the agent last said in this chat's running turn, for the notification when the turn ends. */
   lastSaid: string
   sentToMain: string[]
+  blockedTasks: Set<string>
 }
 
 /** A joined message the run has not read after this long is started alongside instead, so it is never stuck. */
@@ -517,6 +518,7 @@ export class Runner {
         lastTurnId: '',
         lastSaid: '',
         sentToMain: [],
+        blockedTasks: new Set(),
       }
       this.lines.set(chat, line)
     }
@@ -1445,6 +1447,7 @@ export class Runner {
     line.running = true
     line.lastSaid = ''
     line.sentToMain = []
+    line.blockedTasks.clear()
     // A message the person sent starts a fresh action budget. A helper's result does not.
     if (user !== null && isOwnMessage({ kind: 'user', ...user })) {
       this.budget?.reset()
@@ -1486,7 +1489,7 @@ export class Runner {
       if (!this.disposing && line.chat !== MAIN_CHAT && line.lastSaid.trim() !== '') {
         const ours = lease === null || (await this.devices?.leases?.stillOurs?.(lease)) !== false
         if (ours) {
-          const state: ProjectEndState = controller.signal.aborted ? 'stopped' : error !== undefined ? 'failed' : line.waitingOn.size > 0 ? 'waiting' : /blocked/i.test(line.lastSaid) ? 'blocked' : 'finished'
+          const state = projectEndState({ aborted: controller.signal.aborted, failed: error !== undefined, waiting: this.state(line.chat).waiting.length > 0, blocked: line.blockedTasks.size > 0 })
           const turn = lease ?? (this.turnRow.get(line.chat) || randomUUID())
           const activities = await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'activity', contains: 'messageMainHash' })
           const saved = activities.map((row) => parseMeta(row.meta)).filter((meta) => meta['projectTurn'] === turn).map((meta) => meta['messageMainHash']).filter((value): value is string => typeof value === 'string')
@@ -2228,6 +2231,11 @@ export class Runner {
   }
 
   private async finishActivity(call: ToolCallBlock, result: string, isError: boolean, chat: string = MAIN_CHAT): Promise<void> {
+    if (call.name === 'task_update' && !isError && typeof call.input?.['id'] === 'string' && typeof call.input?.['status'] === 'string' && result.startsWith('Task #')) {
+      const blocked = this.line(chat).blockedTasks
+      if (call.input['status'] === 'blocked') blocked.add(call.input['id'])
+      else blocked.delete(call.input['id'])
+    }
     if (call.name === 'message_main' && !isError && result.trim() === 'Sent to the main agent.' && typeof call.input?.['message'] === 'string') {
       this.line(chat).sentToMain.push(call.input['message'])
     }
