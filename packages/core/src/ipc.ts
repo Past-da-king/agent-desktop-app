@@ -2499,7 +2499,24 @@ export interface UpkeepSummary {
   history: Array<{ day: string; body: string }>
 }
 
+export interface MemoryFreshnessItem {
+  id: string
+  title: string
+  kind: MemoryKind
+  verifiedAt: string
+  ageDays: number
+  windowDays: number | null
+  source?: string
+  supersededBy: string | null
+  supersededAt?: string
+}
+
 export interface MemoryApi {
+  freshnessList(): Promise<{ stale: MemoryFreshnessItem[]; superseded: MemoryFreshnessItem[] }>
+  freshnessMarkVerified(id: string, source: string): Promise<MemoryRow>
+  freshnessRestore(id: string): Promise<MemoryRow>
+  reconcileAvailable(): Promise<boolean>
+  reconcileRun(id: string): Promise<unknown>
   /**
    * Starts a fresh chat at once. The old one is filed into memory in the background. With `target` (several chats
    * at once), `chat` is the new chat the person opened and `from` the one they left: it keeps running and keeps

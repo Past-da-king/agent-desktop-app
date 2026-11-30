@@ -1,4 +1,4 @@
-import type { MemoryKind, MemoryRow } from '@agent/core'
+import type { MemoryFreshnessItem, MemoryKind, MemoryRow } from '@agent/core'
 import { useEffect, useState } from 'react'
 
 import { agent } from '../bridge'
@@ -73,6 +73,7 @@ function MemoryDialog({
     setBusy(true)
     const now = Date.now()
     const row: MemoryRow = {
+      ...memory,
       id: memory?.id ?? '',
       createdAt: memory?.createdAt ?? now,
       title: title.trim(),
@@ -296,6 +297,17 @@ export function Memory(): JSX.Element {
   const [creating, setCreating] = useState<string | null>(null)
   const [shown, setShown] = useState(LIST_STEP)
   const [historyOf, setHistoryOf] = useState<MemoryRow | null>(null)
+  const [needs, setNeeds] = useState<{ stale: MemoryFreshnessItem[]; superseded: MemoryFreshnessItem[] }>({ stale: [], superseded: [] })
+  const [needsOpen, setNeedsOpen] = useState(false)
+  const [canRecheck, setCanRecheck] = useState(false)
+
+  useEffect(() => { void agent.memory.reconcileAvailable().then(setCanRecheck).catch(() => setCanRecheck(false)) }, [])
+
+  useEffect(() => {
+    let active = true
+    void agent.memory.freshnessList().then((result) => { if (active) setNeeds(result) }).catch(() => {})
+    return () => { active = false }
+  }, [memories])
 
   useEffect(() => {
     const timer = setTimeout(() => setQuery(input), 150)
@@ -350,6 +362,10 @@ export function Memory(): JSX.Element {
 
   const renderRow = (memory: MemoryRow): JSX.Element => {
     const count = linkedNames(memory.body).length
+    const verified = memory.verifiedAt ? Date.parse(memory.verifiedAt) : memory.updatedAt || memory.createdAt
+    const ageDays = Math.max(0, Math.floor((Date.now() - (Number.isFinite(verified) ? verified : memory.updatedAt)) / 86400000))
+    const windows = { access: 3, deploy: 1, balance: 1, status: 3, other: 7 }
+    const stale = memory.volatility === 'volatile' && Date.now() - (Number.isFinite(verified) ? verified : memory.updatedAt) > windows[memory.volatileKind ?? 'other'] * 86400000
     return (
       <button
         key={memory.id}
@@ -364,6 +380,8 @@ export function Memory(): JSX.Element {
           <div className="mt">
             {memory.title}
             {memory.status === 'closed' ? <Pill tone="ok">Closed</Pill> : null}
+            {memory.volatility === 'volatile' ? <span className="chip">Verified {ageDays}d ago</span> : null}
+            {stale ? <span className="chip">STALE</span> : null}
           </div>
           <div className="ms">{plainBody(memory.body)}</div>
           <div className="mm">
@@ -410,6 +428,46 @@ export function Memory(): JSX.Element {
         <div className="list-detail">
           <div>
             <MemoryUpkeep />
+            <section className="card" style={{ padding: 16, marginBottom: 16, minWidth: 0 }}>
+              <button type="button" className="chip" aria-expanded={needsOpen} onClick={() => setNeedsOpen(!needsOpen)}>
+                Needs checking <span className="chip-n">{needs.stale.length + needs.superseded.length}</span>
+              </button>
+              {needsOpen ? (
+                <div style={{ display: 'grid', gap: 16, marginTop: 16 }}>
+                  {needs.stale.length + needs.superseded.length === 0 ? <p className="muted">Nothing needs checking.</p> : null}
+                  {needs.stale.length ? <span className="eyebrow">STALE</span> : null}
+                  {needs.stale.map((item) => {
+                    const page = memories.find((row) => row.id === item.id)
+                    const open = (): void => { setInput(''); setFilter('all'); showMemories(null); selectMemory(item.id) }
+                    const act = (work: Promise<unknown>): void => { void work.catch((error: unknown) => toast(error instanceof Error ? error.message : 'Could not update that page.')) }
+                    return <div key={item.id} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      <strong>{item.title}</strong>
+                      <p className="small muted">{kindLabel(item.kind)} · Verified {item.ageDays} days ago, window {item.windowDays} days{item.source ? ` · ${item.source}` : ''}</p>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8 }}>
+                        <Button size="sm" variant="text" onClick={open}>Open</Button>
+                        <Button size="sm" variant="text" disabled={!page} onClick={() => { if (page) setEditing(page) }}>Edit</Button>
+                        <Button size="sm" variant="text" onClick={() => act(agent.memory.freshnessMarkVerified(item.id, 'user'))}>Still true</Button>
+                        {canRecheck ? <Button size="sm" variant="text" onClick={() => act(agent.memory.reconcileRun(item.id))}>Recheck</Button> : null}
+                        <Button size="sm" variant="text" onClick={() => act(agent.data.upsert('memory', { id: item.id, status: 'closed', closedAt: Date.now() }))}>Close</Button>
+                      </div>
+                    </div>
+                  })}
+                  {needs.superseded.length ? <span className="eyebrow">SUPERSEDED</span> : null}
+                  {needs.superseded.map((item) => {
+                    const replacement = memories.find((row) => row.id === item.supersededBy)
+                    const open = (id: string): void => { setInput(''); setFilter('all'); showMemories(null); selectMemory(id) }
+                    return <div key={item.id} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      <strong>{item.title}</strong>
+                      <p className="small muted">Superseded {item.supersededAt ? timeAgo(Date.parse(item.supersededAt)) : ''} by {replacement ? <button type="button" className="mem-ver" onClick={() => open(replacement.id)}>{replacement.title}</button> : item.supersededBy}</p>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8 }}>
+                        <Button size="sm" variant="text" onClick={() => open(item.id)}>Open</Button>
+                        <Button size="sm" variant="text" onClick={() => { void agent.memory.freshnessRestore(item.id).catch((error: unknown) => toast(error instanceof Error ? error.message : 'Could not restore that page.')) }}>Restore</Button>
+                      </div>
+                    </div>
+                  })}
+                </div>
+              ) : null}
+            </section>
             {only !== null ? (
               <div className="mem-only" role="status">
                 <Icon name="memory" size={16} />

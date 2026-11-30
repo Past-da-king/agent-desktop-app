@@ -3,12 +3,13 @@
  * in the OS dialog during this session, and every argument is checked.
  */
 import { asWriter } from './history'
+import { handlerRegistry } from '../devices/registry'
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 
 import type { MemoryImportPreview, MemoryTidyPlan, UpkeepSummary } from '@agent/core'
 
-import { MEMORY_CHANNELS } from '../../shared/memory-channels'
+import { MEMORY_CHANNELS, MEMORY_RECONCILE_RUN } from '../../shared/memory-channels'
 import type { IpcMainLike } from '../ipc'
 import { parseExport, planImport, runImport, type BatchingStore } from './importer'
 import { planTidy, type MemoryTidy } from './tidy'
@@ -33,6 +34,8 @@ export function registerMemoryIpc(deps: MemoryIpcDeps): void {
 
   ipcMain.handle(MEMORY_CHANNELS.freshnessList, async () => ({ stale: await service.listStale(), superseded: await service.listSuperseded() }))
   ipcMain.handle(MEMORY_CHANNELS.freshnessMarkVerified, async (_event, id, source) => service.markVerified(text(id, 'id', 128), text(source, 'source', 100)))
+  ipcMain.handle(MEMORY_CHANNELS.freshnessRestore, async (_event, id) => service.restoreSuperseded(text(id, 'id', 128)))
+  ipcMain.handle(MEMORY_CHANNELS.reconcileAvailable, async () => handlerRegistry.has(MEMORY_RECONCILE_RUN))
 
   ipcMain.handle(MEMORY_CHANNELS.newChat, async (_event, target) => {
     // Which chat New chat opened and which it left (plain ids; see runtime/chat-lines.ts). The same chat for both

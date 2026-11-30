@@ -214,6 +214,8 @@ const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   'memory.searchChats',
   'memory.tidyState',
   'memory.history',
+  'memory.freshness.list',
+  'memory.reconcile.available',
   'devices.status',
   'devices.list',
   'vault.list',

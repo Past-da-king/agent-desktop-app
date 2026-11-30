@@ -57,11 +57,11 @@ export class MemoryService {
 
   private freshnessSummary(page: MemoryRow, now: Date) {
     const freshness = freshnessOf(page, now)
-    return { id: page.id, title: page.title, kind: freshness.kind, verifiedAt: freshness.verifiedAt, ageDays: freshness.ageDays, windowDays: freshness.windowDays, source: page.source, supersededBy: page.supersededBy ?? null }
+    return { id: page.id, title: page.title, kind: page.kind, verifiedAt: freshness.verifiedAt, ageDays: freshness.ageDays, windowDays: freshness.windowDays, source: page.source, supersededBy: page.supersededBy ?? null, supersededAt: page.supersededAt }
   }
 
   async listStale(now: Date = new Date(this.now())) {
-    return (await this.deps.store.list('memory')).filter((page) => !isSuperseded(page) && freshnessOf(page, now).stale).map((page) => this.freshnessSummary(page, now))
+    return (await this.deps.store.list('memory')).filter((page) => page.status !== 'closed' && !isSuperseded(page) && freshnessOf(page, now).stale).map((page) => this.freshnessSummary(page, now))
   }
 
   async listSuperseded(now: Date = new Date(this.now())) {
@@ -73,6 +73,13 @@ export class MemoryService {
     const page = await this.deps.store.get('memory', id)
     if (page === null) throw new Error('Memory page not found.')
     return asWriter('you', 'verified against ' + source.slice(0, 100), () => this.deps.store.upsert('memory', { id, source: source.trim().slice(0, 100), verifiedAt: new Date(this.now()).toISOString() }))
+  }
+
+  async restoreSuperseded(id: string) {
+    const page = await this.deps.store.get('memory', id)
+    if (page === null) throw new Error('Memory page not found.')
+    if (!isSuperseded(page)) return page
+    return asWriter('you', 'restored by user', () => this.deps.store.upsert('memory', { id, supersededBy: '', supersededAt: '' }))
   }
 
   // ---- New Chat ----

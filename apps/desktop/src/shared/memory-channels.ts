@@ -5,6 +5,8 @@
 export const MEMORY_CHANNELS = {
   freshnessList: 'agent:memory.freshness.list',
   freshnessMarkVerified: 'agent:memory.freshness.markVerified',
+  freshnessRestore: 'agent:memory.freshness.restore',
+  reconcileAvailable: 'agent:memory.reconcile.available',
   newChat: 'agent:memory.newChat',
   retrySave: 'agent:memory.retrySave',
   pickImport: 'agent:memory.pickImport',
@@ -20,6 +22,9 @@ export const MEMORY_CHANNELS = {
   tidyState: 'agent:memory.tidyState',
   undoTidy: 'agent:memory.undoTidy',
 } as const
+
+/** Optional handler supplied by the reconciler when it is installed. */
+export const MEMORY_RECONCILE_RUN = 'agent:memory.reconcile.run'
 
 export const MEMORY_EVENTS = {
   upkeep: 'agent:evt:memory.upkeep',

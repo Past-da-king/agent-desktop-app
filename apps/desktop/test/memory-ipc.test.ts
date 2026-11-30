@@ -11,6 +11,8 @@ import { MemoryService } from '../src/main/memory/service'
 import { MemoryTidy, TidyFile } from '../src/main/memory/tidy'
 import { UpkeepFile } from '../src/main/memory/upkeep-log'
 import { MEMORY_CHANNELS } from '../src/shared/memory-channels'
+import { handlerRegistry } from '../src/main/devices/registry'
+import { MEMORY_RECONCILE_RUN } from '../src/shared/memory-channels'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 
@@ -60,13 +62,32 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 describe('memory IPC', () => {
   it('lists stale and superseded pages and marks one verified', async () => {
     const old = await store.upsert('memory', { title: 'Old access', volatility: 'volatile', volatileKind: 'access', verifiedAt: '2020-01-01T00:00:00Z' })
-    const superseded = await store.upsert('memory', { title: 'Retired fact', supersededBy: old.id, supersededAt: '2020-01-01T00:00:00Z' })
-    const lists = await invoke('agent:memory.freshness.list') as { stale: Array<{ id: string }>; superseded: Array<{ id: string }> }
+    const superseded = await store.upsert('memory', { title: 'Retired fact', kind: 'person', supersededBy: old.id, supersededAt: '2020-01-01T00:00:00Z' })
+    const closed = await store.upsert('memory', { title: 'Closed stale', status: 'closed', volatility: 'volatile', verifiedAt: '2020-01-01T00:00:00Z' })
+    const lists = await invoke('agent:memory.freshness.list') as { stale: Array<{ id: string }>; superseded: Array<{ id: string; kind: string; supersededAt: string }> }
     expect(lists.stale.map((row) => row.id)).toContain(old.id)
     expect(lists.superseded.map((row) => row.id)).toContain(superseded.id)
+    expect(lists.stale.map((row) => row.id)).not.toContain(closed.id)
+    expect(lists.superseded.find((row) => row.id === superseded.id)).toMatchObject({ kind: 'person', supersededAt: '2020-01-01T00:00:00Z' })
     await invoke('agent:memory.freshness.markVerified', old.id, 'sei-api')
     expect((await store.get('memory', old.id))?.source).toBe('sei-api')
     expect((await invoke('agent:memory.freshness.list') as { stale: Array<{ id: string }> }).stale.map((row) => row.id)).not.toContain(old.id)
+  })
+
+  it('restores a superseded page with a versioned user reason', async () => {
+    const page = await store.upsert('memory', { title: 'Old fact', supersededBy: 'new-id', supersededAt: '2026-11-14T00:00:00Z' })
+    await invoke('agent:memory.freshness.restore', page.id)
+    const restored = await store.get('memory', page.id)
+    expect(restored?.supersededBy || '').toBe('')
+    expect(restored?.supersededAt || '').toBe('')
+    expect(store.memoryHistory(page.id)[0]?.reason).toBe('restored by user')
+  })
+
+  it('detects whether the optional reconciler is registered', async () => {
+    expect(await invoke(MEMORY_CHANNELS.reconcileAvailable)).toBe(false)
+    handlerRegistry.record(MEMORY_RECONCILE_RUN, () => undefined)
+    try { expect(await invoke(MEMORY_CHANNELS.reconcileAvailable)).toBe(true) }
+    finally { handlerRegistry.forget(MEMORY_RECONCILE_RUN) }
   })
 
   it('tidies only a file the person picked, in the background, with progress', async () => {

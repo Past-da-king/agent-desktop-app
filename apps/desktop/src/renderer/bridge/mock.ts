@@ -1622,6 +1622,25 @@ export const mockAgent: AgentApi = {
     info: async () => ({ engine: 'preview' }),
   },
   memory: {
+    async reconcileAvailable() { return false },
+    async reconcileRun() { throw new Error('Rechecking is not available.') },
+    async freshnessList() {
+      const windows = { access: 3, deploy: 1, balance: 1, status: 3, other: 7 }
+      const items = rows.memory.map((page) => {
+        const parsed = page.verifiedAt ? Date.parse(page.verifiedAt) : NaN
+        const time = Number.isFinite(parsed) ? parsed : page.updatedAt || page.createdAt
+        const ageDays = Math.max(0, Math.floor((Date.now() - time) / 86400000))
+        const windowDays = page.volatility === 'volatile' ? windows[page.volatileKind ?? 'other'] : null
+        return { id: page.id, title: page.title, kind: page.kind, verifiedAt: new Date(time).toISOString(), ageDays, windowDays, source: page.source, supersededBy: page.supersededBy || null, supersededAt: page.supersededAt, stale: windowDays !== null && Date.now() - time > windowDays * 86400000, status: page.status }
+      })
+      return { stale: items.filter((page) => page.stale && !page.supersededBy && page.status !== 'closed'), superseded: items.filter((page) => !!page.supersededBy) }
+    },
+    async freshnessMarkVerified(id, source) {
+      return mockAgent.data.upsert('memory', { id, source, verifiedAt: new Date().toISOString() })
+    },
+    async freshnessRestore(id) {
+      return mockAgent.data.upsert('memory', { id, supersededBy: '', supersededAt: '' })
+    },
     async newChat(target) {
       const chatOfRow = (item: ChatItem): string => String(parseMeta(item.meta)['chat'] ?? MAIN_CHAT)
       const tag = target === undefined || target.chat === MAIN_CHAT ? {} : { chat: target.chat }

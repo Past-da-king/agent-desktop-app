@@ -56,7 +56,7 @@ import type { DeviceJoinResult, DeviceRow, DevicesStatus, HelperCardsSnapshot, P
 import type { MemoryImportPreview, MemoryImportResult, MemoryTidyPlan, MemoryTidyProgress, MemoryVersion, PastChatHit, UpkeepReport, UpkeepSummary } from '@agent/core'
 
 import { CHANNELS, EVENTS } from '../shared/channels'
-import { MEMORY_CHANNELS, MEMORY_EVENTS } from '../shared/memory-channels'
+import { MEMORY_CHANNELS, MEMORY_EVENTS, MEMORY_RECONCILE_RUN } from '../shared/memory-channels'
 import { MEMORY_HISTORY_CHANNELS } from '../shared/memory-history-channels'
 import { DEVICES_CHANNELS, DEVICES_EVENTS } from '../shared/devices-channels'
 import { WORKER_CHANNELS, WORKER_EVENTS } from '../shared/workers-channels'
@@ -322,6 +322,11 @@ const api: AgentApi = {
   },
 
   memory: {
+    freshnessList: () => call(MEMORY_CHANNELS.freshnessList),
+    freshnessMarkVerified: (id, source) => call(MEMORY_CHANNELS.freshnessMarkVerified, id, source),
+    freshnessRestore: (id) => call(MEMORY_CHANNELS.freshnessRestore, id),
+    reconcileAvailable: () => call(MEMORY_CHANNELS.reconcileAvailable),
+    reconcileRun: (id) => call(MEMORY_RECONCILE_RUN, id),
     newChat: (target?: { chat: string; from: string }) =>
       call<{ dividerId: string | null; saving: boolean }>(MEMORY_CHANNELS.newChat, target ?? null),
     retrySave: (id) => call<void>(MEMORY_CHANNELS.retrySave, id),

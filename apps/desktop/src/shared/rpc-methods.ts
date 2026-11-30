@@ -6,7 +6,7 @@
 import { CHANNELS, EVENTS } from './channels'
 import { DEVICE_RPC_CHANNELS } from './device-channels'
 import { DEVICES_CHANNELS, DEVICES_EVENTS } from './devices-channels'
-import { MEMORY_CHANNELS, MEMORY_EVENTS } from './memory-channels'
+import { MEMORY_CHANNELS, MEMORY_EVENTS, MEMORY_RECONCILE_RUN } from './memory-channels'
 import { MEMORY_HISTORY_CHANNELS } from './memory-history-channels'
 import { VAULT_CHANNELS, VAULT_EVENTS } from './vault-channels'
 
@@ -24,6 +24,11 @@ function flatten(tree: Tree, prefix: string, out: Record<string, string>): Recor
 /** Dotted method name to IPC channel, for every method the main process serves. */
 export const RPC_CHANNELS: Readonly<Record<string, string>> = {
   ...flatten({ ...CHANNELS, memory: { ...MEMORY_CHANNELS, ...MEMORY_HISTORY_CHANNELS }, devices: DEVICES_CHANNELS, vault: VAULT_CHANNELS }, '', {}),
+  'memory.freshness.list': MEMORY_CHANNELS.freshnessList,
+  'memory.freshness.markVerified': MEMORY_CHANNELS.freshnessMarkVerified,
+  'memory.freshness.restore': MEMORY_CHANNELS.freshnessRestore,
+  'memory.reconcile.available': MEMORY_CHANNELS.reconcileAvailable,
+  'memory.reconcile.run': MEMORY_RECONCILE_RUN,
   ...DEVICE_RPC_CHANNELS,
 }
 
@@ -99,6 +104,11 @@ export const RPC_ALLOWED: ReadonlySet<string> = new Set([
   'memory.tidyState',
   'memory.history',
   'memory.restoreVersion',
+  'memory.freshness.list',
+  'memory.freshness.markVerified',
+  'memory.freshness.restore',
+  'memory.reconcile.available',
+  'memory.reconcile.run',
   'devices.status',
   'devices.list',
   // The Vault: names only. Values never go to another device (show and copy are this window's own clicks).

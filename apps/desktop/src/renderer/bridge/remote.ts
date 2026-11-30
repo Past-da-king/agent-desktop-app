@@ -496,6 +496,11 @@ export async function createRemoteAgent(): Promise<AgentApi> {
     },
 
     memory: {
+      freshnessList: rpc('memory.freshness.list'),
+      freshnessMarkVerified: rpc('memory.freshness.markVerified'),
+      freshnessRestore: rpc('memory.freshness.restore'),
+      reconcileAvailable: rpc('memory.reconcile.available'),
+      reconcileRun: rpc('memory.reconcile.run'),
       newChat: (target) => wire.call('memory.newChat', [target ?? null]) as never,
       retrySave: rpc('memory.retrySave'),
       pickImport: async () => null,
