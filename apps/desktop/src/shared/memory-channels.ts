@@ -5,6 +5,7 @@
 export const MEMORY_CHANNELS = {
   freshnessList: 'agent:memory.freshness.list',
   freshnessMarkVerified: 'agent:memory.freshness.markVerified',
+  reconcileRun: 'agent:memory.reconcile.run',
   newChat: 'agent:memory.newChat',
   retrySave: 'agent:memory.retrySave',
   pickImport: 'agent:memory.pickImport',

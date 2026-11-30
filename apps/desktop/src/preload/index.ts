@@ -329,6 +329,7 @@ const api: AgentApi = {
     previewImport: (path, includeAll) => call<MemoryImportPreview>(MEMORY_CHANNELS.previewImport, path, includeAll),
     runImport: (path, includeAll) => call<MemoryImportResult>(MEMORY_CHANNELS.runImport, path, includeAll),
     searchChats: (query, limit) => call<PastChatHit[]>(MEMORY_CHANNELS.searchChats, query, limit),
+    reconcileRun: (ids?: string[]) => call<unknown>(MEMORY_CHANNELS.reconcileRun, ids),
     runDaily: () => call<UpkeepReport>(MEMORY_CHANNELS.runDaily),
     upkeep: () => call<UpkeepSummary>(MEMORY_CHANNELS.upkeep),
     undoChange: (id) => call<boolean>(MEMORY_CHANNELS.undoChange, id),

@@ -45,8 +45,19 @@ export function linksIn(body: string): string[] {
   return [...found]
 }
 
-export function memoryTools(store: DataStore, decisions?: () => DecisionService | null): Tool[] {
-  return [memorySearch(store), memoryGet(store), memorySave(store, decisions), memoryUpdate(store, decisions), memoryHistory(store)]
+export function memoryTools(store: DataStore, decisions?: () => DecisionService | null, reconcile?: (ids?: string[]) => Promise<unknown>): Tool[] {
+  return [memorySearch(store), memoryGet(store), memorySave(store, decisions), memoryUpdate(store, decisions), memoryHistory(store), ...(reconcile === undefined ? [] : [memoryReconcile(reconcile)])]
+}
+
+function memoryReconcile(run: (ids?: string[]) => Promise<unknown>): Tool {
+  return {
+    spec: { name: 'memory_reconcile', description: 'Recheck stale memory against its sources.', schema: schema([], { ids: strList('Optional memory page ids') }) },
+    run: async (input) => {
+      const ids = input['ids']
+      if (ids !== undefined && (!Array.isArray(ids) || ids.length > 100 || ids.some((id) => typeof id !== 'string' || id.length > 128))) throw new Error('ids must be a list of page ids')
+      return JSON.stringify(await run(ids as string[] | undefined))
+    },
+  }
 }
 
 /** The newest version number of a page, or null when the store keeps none. */

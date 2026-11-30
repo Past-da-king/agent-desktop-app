@@ -11,6 +11,7 @@ import type { UpkeepChange, UpkeepReport } from '@agent/core'
 export type { UpkeepChange, UpkeepReport }
 
 export interface UpkeepState {
+  reconcileLog?: Array<{ id: string; at: number; outcome: string; source: string; evidence: string }>
   /** The last local day (YYYY-MM-DD) the daily pass ran for. */
   lastDay: string
   lastRunAt: number
@@ -45,6 +46,7 @@ export class UpkeepFile {
       ...state,
       log: state.log.slice(-MAX_LOG),
       history: state.history.slice(-MAX_HISTORY),
+      ...(state.reconcileLog === undefined ? {} : { reconcileLog: state.reconcileLog.slice(-MAX_LOG) }),
     }
     if (this.file === null) {
       this.memory = structuredClone(trimmed)

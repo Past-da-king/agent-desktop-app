@@ -1622,6 +1622,7 @@ export const mockAgent: AgentApi = {
     info: async () => ({ engine: 'preview' }),
   },
   memory: {
+    reconcileRun: async () => [],
     async newChat(target) {
       const chatOfRow = (item: ChatItem): string => String(parseMeta(item.meta)['chat'] ?? MAIN_CHAT)
       const tag = target === undefined || target.chat === MAIN_CHAT ? {} : { chat: target.chat }

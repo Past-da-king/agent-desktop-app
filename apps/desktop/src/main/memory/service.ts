@@ -18,6 +18,7 @@ import { FILE_SYSTEM, candidatesFor, fileEntries, filePrompt, parseDigest, type 
 import type { UpkeepFile, UpkeepReport, UpkeepState } from './upkeep-log'
 
 export interface MemoryServiceDeps {
+  reconcile?: (ids?: string[]) => Promise<unknown>
   store: DataStore
   /** The model call on the person's current runtime (API key or plan). */
   complete: Complete
@@ -63,6 +64,11 @@ export class MemoryService {
 
   async listStale(now: Date = new Date(this.now())) {
     return (await this.deps.store.list('memory')).filter((page) => !isSuperseded(page) && freshnessOf(page, now).stale).map((page) => this.freshnessSummary(page, now))
+  }
+
+  async reconcile(ids?: string[]): Promise<unknown> {
+    if (this.deps.reconcile === undefined) throw new Error('Memory reconciliation is not available.')
+    return this.deps.reconcile(ids)
   }
 
   async listSuperseded(now: Date = new Date(this.now())) {

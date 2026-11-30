@@ -4,12 +4,18 @@
  * once the person deletes it, it stays deleted (on every synced device too). One row with a fixed id, so restarts
  * never make a second one. MemoryService still owns the timing, including catching up a day the app was closed for.
  */
-import { MEMORY_DAILY_ROUTINE, type TriggerRow, type UpkeepReport } from '@agent/core'
+import { MEMORY_DAILY_ROUTINE, MEMORY_RECONCILE_ROUTINE, type TriggerRow, type UpkeepReport } from '@agent/core'
 
 import { updateLive, type DataStore } from '../runtime/data'
 import { DEFAULT_DAILY_AT, summaryLine } from './daily'
 
 export const DAILY_ROUTINE_NAME = 'End of day'
+export async function ensureReconcileRoutine(store: DataStore, deleted = false): Promise<TriggerRow | null> {
+  if (deleted) return null
+  const existing = await store.get('trigger', MEMORY_RECONCILE_ROUTINE)
+  if (existing !== null) return existing
+  return store.upsert('trigger', { id: MEMORY_RECONCILE_ROUTINE, builtin: MEMORY_RECONCILE_ROUTINE, name: 'Check memory', kind: 'daily', spec: '02:30', catchUp: true, prompt: 'Recheck stale memory against its sources.', enabled: true, lastRunAt: null, lastResult: '' }, { restore: true })
+}
 export const DAILY_ROUTINE_PROMPT =
   'Today\'s chats become one "Where we are" page, and memory is tidied: duplicates merged, stale notes rewritten or dropped.'
 
@@ -88,5 +94,6 @@ export async function guardRoutineWrite(store: DataStore, row: Record<string, un
   if (isBuiltinRoutine(existing)) return builtinPatch(row)
   const { builtin: _builtin, ...rest } = row
   if (existing === null && id === MEMORY_DAILY_ROUTINE) return { ...rest, builtin: MEMORY_DAILY_ROUTINE, kind: 'daily' }
+  if (existing === null && id === MEMORY_RECONCILE_ROUTINE) return { ...rest, builtin: MEMORY_RECONCILE_ROUTINE, kind: 'daily' }
   return rest
 }

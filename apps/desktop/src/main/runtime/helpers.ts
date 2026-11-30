@@ -325,6 +325,7 @@ interface HelperRun {
   desk?: boolean
   /** Its tools when they differ from the worker toolset (a desk adds delegate). */
   tools?: Tool[]
+  reconcile?: boolean
   /** The brain that placed it here, when that is another brain: its result goes back there (s12). '' = here. */
   origin?: string
   /**
@@ -403,6 +404,7 @@ export interface DeskSpec {
    * reuses the one pending delivery instead of adding another copy. Absent or '': no dedupe (a manual check-in).
    */
   batchKey?: string
+  reconcile?: boolean
 }
 
 /** An identical batch already finished by the desk this recently is not delivered again. */
@@ -1220,7 +1222,8 @@ export class HelperManager implements HelperHost {
       controller: null,
       initialHistory: null,
       desk: true,
-      tools: this.deskTools(),
+      ...(spec.reconcile === true ? { reconcile: true, shell: 'never' as const } : {}),
+      tools: spec.reconcile === true ? this.reconcileTools() : this.deskTools(),
       token,
       lastStepAt: this.now(),
     })
@@ -1247,6 +1250,20 @@ export class HelperManager implements HelperHost {
       this.deskToolset = [...this.workerTools, ...delegate]
     }
     return this.deskToolset
+  }
+
+  private reconcileTools(): Tool[] {
+    const names = new Set(['apps_connected', 'apps_find_tools', 'apps_run', 'calendar_events', 'vault_list', 'web_fetch', 'webapp_list', 'browser_fetch', 'browser_open', 'browser_read', 'browser_close', 'memory_search', 'memory_get'])
+    let calls = 0
+    return this.workerTools.filter((tool) => names.has(tool.spec.name)).map((tool) => ({
+      ...tool,
+      run: async (input, context) => {
+        if (++calls > 12) return 'Recheck tool-call limit reached.'
+        if (tool.spec.name === 'browser_fetch' && !isInterruptible('browser_fetch', input)) return 'Only read requests are allowed.'
+        if (tool.spec.name === 'apps_run' && (!/(?:^|_)(?:GET|LIST|FETCH|SEARCH|READ|FIND)(?:_|$)/i.test(String(input['slug'] ?? '')) || /(?:^|_)(?:SEND|POST|CREATE|UPDATE|DELETE|REMOVE|WRITE|REPLY|MODIFY|GRANT|REVOKE)(?:_|$)/i.test(String(input['slug'] ?? '')))) return 'Only read actions are allowed.'
+        return tool.run(input, context)
+      },
+    }))
   }
 
   async status(): Promise<string> {
@@ -1856,7 +1873,7 @@ export class HelperManager implements HelperHost {
         provider: ready.provider,
         model: run.model === '' ? ready.model : run.model,
         tools: run.tools ?? this.workerTools,
-        maxSteps: this.maxSteps(),
+        maxSteps: run.reconcile === true ? Math.min(12, this.maxSteps()) : this.maxSteps(),
         interruptible: (call) => isInterruptible(call.name, call.input),
       })
       const out = await loop.run(system, history, this.context(run, controller.signal), {
@@ -1996,7 +2013,7 @@ export class HelperManager implements HelperHost {
       await this.endedOnLimit(run, result, reason, away !== '')
     } else {
       this.limitHits.delete(run.id)
-      await this.ended({ id: run.id, state, result, reason, key: run.token, run })
+      await this.ended({ id: run.id, state, result, reason, key: run.token, run, ...(run.reconcile === true ? { silent: true } : {}) })
     }
     this.pump()
   }
@@ -3172,7 +3189,7 @@ export class HelperManager implements HelperHost {
           interruptible: (name, input) => isInterruptible(name, input),
         }),
         // A desk hands work out itself; every other helper's session keeps the no-delegate guard.
-        ...(run.desk === true ? { delegates: true } : {}),
+        ...(run.desk === true && run.reconcile !== true ? { delegates: true } : {}),
         system: await this.buildHelperPrompt(run),
         prompt: run.pushMessage ?? run.brief,
         // Sent back but its session cannot be continued (cut off by a restart before it was saved, lost, on another

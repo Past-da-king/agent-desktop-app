@@ -67,6 +67,7 @@ import { gitTools, type GitToolDeps } from '../tools/git'
 import { mediaTools, type MediaToolDeps } from '../tools/media'
 
 export interface ToolsetDeps extends CoreToolDeps {
+  reconcileMemory?: (ids?: string[]) => Promise<unknown>
   /** The live settings. Without them the tools fall back to the defaults (tests, browser preview). */
   settings?: SettingsView
   /** Paths the person picked in this session; read and written without asking again. */
@@ -286,7 +287,7 @@ function workerTools(deps: ToolsetDeps): Tool[] {
   const list: Tool[] = [
     ...(deps.voiceNotes === undefined ? [] : [voiceNoteTool(deps.store, deps.voiceNotes)]),
     ...coreTools(deps), // now, ask_user, request_approval, notify_user, web_fetch, report
-    ...memoryTools(deps.store, deps.decisions), // memory_search, memory_get, memory_save, memory_update
+    ...memoryTools(deps.store, deps.decisions, deps.reconcileMemory), // memory tools
     ...(deps.searchChats === undefined ? [] : chatTools({ store: deps.store, search: deps.searchChats })), // chats_search, chat_read
     ...taskTools(deps.store), // task_add, task_list, task_update, goal_create
     ...routineTools(deps.store, deps.now), // routine_create, routine_list, routine_update, routine_delete

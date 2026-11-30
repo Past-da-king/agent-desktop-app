@@ -33,6 +33,10 @@ export function registerMemoryIpc(deps: MemoryIpcDeps): void {
 
   ipcMain.handle(MEMORY_CHANNELS.freshnessList, async () => ({ stale: await service.listStale(), superseded: await service.listSuperseded() }))
   ipcMain.handle(MEMORY_CHANNELS.freshnessMarkVerified, async (_event, id, source) => service.markVerified(text(id, 'id', 128), text(source, 'source', 100)))
+  ipcMain.handle(MEMORY_CHANNELS.reconcileRun, async (_event, ids) => {
+    if (ids !== undefined && (!Array.isArray(ids) || ids.length > 100 || ids.some((id) => typeof id !== 'string' || id.length > 128))) throw new Error('ids must be a list of page ids')
+    return service.reconcile(ids as string[] | undefined)
+  })
 
   ipcMain.handle(MEMORY_CHANNELS.newChat, async (_event, target) => {
     // Which chat New chat opened and which it left (plain ids; see runtime/chat-lines.ts). The same chat for both

@@ -77,6 +77,10 @@ export class Notifier {
     return this.show(`Routine finished: ${name}`, result, { view: 'routines', id: triggerId })
   }
 
+  memoryChanged(id: string, title: string): boolean {
+    return this.show('Memory changed', title, { view: 'memory', id })
+  }
+
   /** `replace`: the key of the notification this one stands in for (a chat), closed before this one shows. */
   private show(title: string, body: string, target: RouteTarget, replace?: string): boolean {
     if (!this.deps.enabled() || this.deps.isFocused() || !this.deps.supported()) return false

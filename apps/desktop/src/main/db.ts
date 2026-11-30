@@ -644,13 +644,14 @@ export class Store implements SyncStore {
 
   // ---- writing ----
 
-  async upsert<E extends EntityName>(entity: E, input: RowInput<E>, options: { restore?: boolean; memoryFreshnessBackfill?: boolean } = {}): Promise<EntityMap[E]> {
+  async upsert<E extends EntityName>(entity: E, input: RowInput<E>, options: { restore?: boolean; memoryFreshnessBackfill?: boolean; memoryVersion?: number } = {}): Promise<EntityMap[E]> {
     this.assertEntity(entity)
     await this.turn()
     const raw = input as Record<string, unknown>
     const suppliedId = raw.id
     const id = typeof suppliedId === 'string' && suppliedId !== '' ? suppliedId : randomUUID()
     const existing = this.readRow(entity, id)
+    if (options.memoryVersion !== undefined && (entity !== 'memory' || existing === null || existing.deleted || (this.memoryHistory(id)[0]?.n ?? 0) !== options.memoryVersion)) throw new Error('Memory changed during reconciliation')
     if (options.memoryFreshnessBackfill === true) {
       if (entity !== 'memory' || existing === null || existing.deleted || Object.keys(raw).some((key) => !['id', 'volatility', 'volatileKind'].includes(key))) throw new Error('Invalid memory freshness backfill')
       if (existing.payload['volatility'] !== undefined) return { id, ...existing.payload } as EntityMap[E]

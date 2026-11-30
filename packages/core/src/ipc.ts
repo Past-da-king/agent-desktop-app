@@ -822,6 +822,7 @@ export const EARLIER_CHATS_PROJECT = 'earlier-chats'
 
 /** The built-in End of day routine: the memory pass that writes "Where we are" and tidies memory. */
 export const MEMORY_DAILY_ROUTINE = 'memory-daily'
+export const MEMORY_RECONCILE_ROUTINE = 'memory-reconcile'
 
 export interface EntityMap {
   chat_item: ChatItem
@@ -2500,6 +2501,7 @@ export interface UpkeepSummary {
 }
 
 export interface MemoryApi {
+  reconcileRun(ids?: string[]): Promise<unknown>
   /**
    * Starts a fresh chat at once. The old one is filed into memory in the background. With `target` (several chats
    * at once), `chat` is the new chat the person opened and `from` the one they left: it keeps running and keeps

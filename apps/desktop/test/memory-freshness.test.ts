@@ -21,4 +21,11 @@ describe('memory freshness', () => {
     expect(inferVolatility('Waiting for approval').volatileKind).toBe('status')
     expect(inferVolatility('Born in Durban').volatility).toBe('stable')
   })
+  it('infers legacy access pages without counting unrelated later mentions', () => {
+    const legacy = { ...page, volatility: undefined, volatileKind: undefined }
+    expect(freshnessOf(legacy, new Date('2026-11-30T00:00:00Z')).stale).toBe(true)
+  })
+  it('ignores unrelated later mentions', () => {
+    expect(inferVolatility(['Family history', 'Born in Durban.', ...Array(20).fill('Earlier years.'), 'The live show was open.'].join(String.fromCharCode(10))).volatility).toBe('stable')
+  })
 })

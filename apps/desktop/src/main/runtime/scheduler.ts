@@ -156,7 +156,7 @@ export class Scheduler {
       if (!this.elsewhere.has(trigger.id)) continue
       if (trigger.lastRunAt === this.elsewhere.get(trigger.id)) continue
       this.elsewhere.delete(trigger.id)
-      if (trigger.lastResult !== '' && trigger.lastResult !== WAITING_RESULT) this.notifyRoutine(trigger.id, trigger.name, trigger.lastResult)
+      if (trigger.builtin !== 'memory-reconcile' && trigger.lastResult !== '' && trigger.lastResult !== WAITING_RESULT) this.notifyRoutine(trigger.id, trigger.name, trigger.lastResult)
     }
     for (const id of [...this.limited.keys()]) {
       const row = triggers.find((trigger) => trigger.id === id)
@@ -176,7 +176,7 @@ export class Scheduler {
         }
         continue
       }
-      if (isBuiltin(trigger) || !trigger.enabled || !isDue(trigger, now, this.timeZone)) continue
+      if ((isBuiltin(trigger) && trigger.builtin !== 'memory-reconcile') || !trigger.enabled || !isDue(trigger, now, this.timeZone)) continue
       try {
         // The slot is checked again, and claimed, inside the queue: by the time this job reaches the front the routine
         // may have run (by hand, or on another brain) or been paused or deleted.
@@ -197,7 +197,7 @@ export class Scheduler {
     // run the slot while this waited in the queue). "Run now" and a limit retry are explicit and skip this.
     let slot: RoutineSlot | null = null
     if (!force) {
-      if (isBuiltin(fresh) || !isDue(fresh, this.now(), this.timeZone)) return
+      if ((isBuiltin(fresh) && fresh.builtin !== 'memory-reconcile') || !isDue(fresh, this.now(), this.timeZone)) return
       if (this.claim !== null) {
         const claimed = await this.claim(fresh, slotKey(fresh, this.now(), this.timeZone))
         if (claimed === false) {
@@ -213,7 +213,7 @@ export class Scheduler {
     // The slot is taken the moment the run starts (28 Oct 2026: a run cut off by an update, or killed, left the day's
     // slot open, and the next start ran it again unseen). Whatever happens to this run, this slot never runs again.
     const startedAt = this.now()
-    if (!isBuiltin(fresh) && fresh.kind !== 'event') {
+    if ((!isBuiltin(fresh) || fresh.builtin === 'memory-reconcile') && fresh.kind !== 'event') {
       await this.store.upsert('trigger', { id: fresh.id, lastRunAt: startedAt, lastStartedAt: startedAt })
     }
 
@@ -246,7 +246,7 @@ export class Scheduler {
 
     const finishedAt = this.now()
     // The run itself failed on the AI's limit: it is tried again after a wait, a few times, and said once.
-    const hitLimit = outcome.failed === true && outcome.stopped !== true && !isBuiltin(fresh) && fresh.kind !== 'event' && isLimitFailure(outcome.text)
+    const hitLimit = outcome.failed === true && outcome.stopped !== true && (!isBuiltin(fresh) || fresh.builtin === 'memory-reconcile') && fresh.kind !== 'event' && isLimitFailure(outcome.text)
     const hits = hitLimit ? (this.limited.get(fresh.id)?.hits ?? 0) + 1 : 0
     const retrying = hitLimit && limitRetryLeft(hits)
     if (retrying) this.limited.set(fresh.id, { hits, retryAt: finishedAt + limitWaitMs(hits) })
@@ -266,7 +266,7 @@ export class Scheduler {
     }))
 
     // A retry that hit the limit again says nothing: the person was told at the first one.
-    if (!outcome.waiting && outcome.skipped !== true && !(retrying && hits > 1)) this.notifyRoutine(fresh.id, fresh.name, result)
+    if (fresh.builtin !== 'memory-reconcile' && !outcome.waiting && outcome.skipped !== true && !(retrying && hits > 1)) this.notifyRoutine(fresh.id, fresh.name, result)
   }
 
   /** One queue for ticks and Run now, so two routines never run at the same time. */
@@ -300,7 +300,11 @@ export function isDue(trigger: TriggerRow, now: number, timeZone?: string): bool
       const minutes = minutesOfDay(trigger.spec)
       if (minutes === null) return false
       const todayAt = dailySlotAt(now, minutes, timeZone)
-      if (now < todayAt) return false
+      if (now < todayAt) {
+        if (trigger.builtin !== 'memory-reconcile' || trigger.catchUp !== true) return false
+        const previous = dailySlotAt(now - 86_400_000, minutes, timeZone)
+        return trigger.createdAt <= previous && (trigger.lastRunAt === null || trigger.lastRunAt < previous)
+      }
       if (trigger.lastRunAt !== null && dayKey(trigger.lastRunAt, timeZone) === dayKey(now, timeZone)) return false
       // Missed by more than a few minutes (closed, asleep): skipped unless it says catch up. A run started today
       // and cut off counts as run (lastRunAt is set as it starts).

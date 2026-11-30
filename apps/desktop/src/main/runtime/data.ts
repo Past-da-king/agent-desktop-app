@@ -15,7 +15,7 @@ export interface DataStore {
    * Writes the fields given over the row's current ones. A row that was deleted is NOT brought back (the real Store
    * throws RowDeletedError); `restore: true` is the one way to bring it back.
    */
-  upsert<E extends EntityName>(entity: E, input: RowInput<E>, options?: { restore?: boolean; memoryFreshnessBackfill?: boolean }): Promise<EntityMap[E]>
+  upsert<E extends EntityName>(entity: E, input: RowInput<E>, options?: { restore?: boolean; memoryFreshnessBackfill?: boolean; memoryVersion?: number }): Promise<EntityMap[E]>
   /**
    * Read, decide and write one row as ONE step (the real Store: no await between the read and the write, so nothing
    * can slip in). `step` gets the stored payload and returns the payload to write (null: write nothing) and a
