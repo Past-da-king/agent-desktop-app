@@ -31,7 +31,7 @@ export function agentWriter(agentLabel: string): string {
 }
 
 /** The fields a version keeps. Pinning counts; the timestamps do not. */
-export const TRACKED = ['title', 'body', 'kind', 'topics', 'status', 'aliases', 'pinned'] as const
+export const TRACKED = ['title', 'body', 'kind', 'topics', 'status', 'aliases', 'pinned', 'verifiedAt', 'source', 'volatility', 'volatileKind', 'supersededBy', 'supersededAt', 'supersedes'] as const
 
 export interface VersionFields {
   title: string
@@ -41,6 +41,13 @@ export interface VersionFields {
   status: MemoryStatus
   aliases: string
   pinned: boolean
+  verifiedAt?: string
+  source?: string
+  volatility?: MemoryRow['volatility']
+  volatileKind?: MemoryRow['volatileKind']
+  supersededBy?: string
+  supersededAt?: string
+  supersedes?: string[]
 }
 
 /** A page's tracked fields, with the defaults an older page lacks. */
@@ -53,12 +60,19 @@ export function versionFields(payload: Record<string, unknown>): VersionFields {
     status: payload['status'] === 'closed' ? 'closed' : 'open',
     aliases: str(payload['aliases']),
     pinned: payload['pinned'] === true,
+    ...(typeof payload['verifiedAt'] === 'string' ? { verifiedAt: payload['verifiedAt'] } : {}),
+    ...(typeof payload['source'] === 'string' ? { source: payload['source'] } : {}),
+    ...(payload['volatility'] === 'volatile' || payload['volatility'] === 'stable' ? { volatility: payload['volatility'] } : {}),
+    ...(['access', 'deploy', 'balance', 'status', 'other'].includes(String(payload['volatileKind'])) ? { volatileKind: payload['volatileKind'] as NonNullable<MemoryRow['volatileKind']> } : {}),
+    ...(typeof payload['supersededBy'] === 'string' ? { supersededBy: payload['supersededBy'] } : {}),
+    ...(typeof payload['supersededAt'] === 'string' ? { supersededAt: payload['supersededAt'] } : {}),
+    ...(Array.isArray(payload['supersedes']) ? { supersedes: payload['supersedes'].filter((id): id is string => typeof id === 'string') } : {}),
   }
 }
 
 /** Which tracked fields differ between two versions of a page. */
 export function changedFields(before: VersionFields, after: VersionFields): string[] {
-  return TRACKED.filter((key) => before[key] !== after[key])
+  return TRACKED.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
 }
 
 /** Comma list -> clean list: trimmed, no empties, no repeats (case-insensitive), at most 20. */

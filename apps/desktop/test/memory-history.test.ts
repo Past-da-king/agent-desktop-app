@@ -3,7 +3,7 @@
  * and stay searchable, and the other names a page answers to (a dictation's mis-hearing) find it and are spelled
  * right in the next dictation.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { encodeStamp, type MemoryRow } from '@agent/core'
 
@@ -29,12 +29,14 @@ beforeEach(() => {
   store = new Store(':memory:', () => (clock += 1000))
 })
 
-afterEach(() => store.close())
+afterEach(() => { store.close(); vi.useRealTimers() })
 
 const tools = (): ReturnType<typeof memoryTools> => memoryTools(store)
 
 describe('every change to a memory page is kept', () => {
   it('numbers versions and says who made each and why: the agent, a helper, the person, filing, sync', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-29T00:00:00Z'))
     const saved = await toolNamed(tools(), 'memory_save').run(
       { title: 'Fly TAP direct to Lisbon', body: 'Looking at a one-stop via Madrid.', kind: 'decision', topics: 'travel', reason: 'first look' },
       testContext({ agentLabel: 'main' }),
@@ -42,9 +44,10 @@ describe('every change to a memory page is kept', () => {
     expect(saved).toMatch(/^Saved page #(\S+) 'Fly TAP direct to Lisbon', now version 1: created\.$/)
     const id = /#(\S+) /.exec(saved)?.[1] ?? ''
 
+    vi.setSystemTime(new Date('2026-11-30T00:00:00Z'))
     const update = toolNamed(tools(), 'memory_update')
     const byHelper = await update.run({ id, body: 'TAP direct chosen: no red-eyes.', reason: 'Sam chose TAP' }, testContext({ agentLabel: 'Airline comparison' }))
-    expect(byHelper).toBe(`Updated #${id} 'Fly TAP direct to Lisbon', now version 2: body.`)
+    expect(byHelper).toBe(`Updated #${id} 'Fly TAP direct to Lisbon', now version 2: body, verifiedAt.`)
     // The gate: a write that changes nothing says so, and keeps no version.
     expect(await update.run({ id, body: 'TAP direct chosen: no red-eyes.' }, testContext({ agentLabel: 'main' }))).toBe(
       `Nothing changed on #${id} 'Fly TAP direct to Lisbon' (still version 2).`,
@@ -65,7 +68,7 @@ describe('every change to a memory page is kept', () => {
     expect(history.map((v) => [v.n, v.by, v.reason, v.changed])).toEqual([
       [4, 'another device', '', ['title']],
       [3, 'chat filing', 'Lisbon trip', ['topics']],
-      [2, 'helper Airline comparison', 'Sam chose TAP', ['body']],
+      [2, 'helper Airline comparison', 'Sam chose TAP', ['body', 'verifiedAt']],
       [1, 'agent', 'first look', ['created']],
     ])
     expect(history[3]?.body).toBe('Looking at a one-stop via Madrid.')

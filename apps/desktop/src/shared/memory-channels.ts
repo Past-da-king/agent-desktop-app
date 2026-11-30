@@ -3,6 +3,8 @@
  * from channels.ts so this feature adds one file instead of reflowing the shared one.
  */
 export const MEMORY_CHANNELS = {
+  freshnessList: 'agent:memory.freshness.list',
+  freshnessMarkVerified: 'agent:memory.freshness.markVerified',
   newChat: 'agent:memory.newChat',
   retrySave: 'agent:memory.retrySave',
   pickImport: 'agent:memory.pickImport',

@@ -8,11 +8,14 @@ import {
   int,
   schema,
   str,
+  strList,
   type MemoryKind,
   type MemoryRow,
   type Tool,
 } from '@agent/core'
 
+import { freshnessOf, inferVolatility, isSuperseded } from '../memory/freshness'
+import type { DecisionService } from '../decisions'
 import { agentWriter, aliasList, asWriter } from '../memory/history'
 import type { DataStore } from '../runtime/data'
 import { formatMemory, rank } from '../runtime/recall'
@@ -42,8 +45,8 @@ export function linksIn(body: string): string[] {
   return [...found]
 }
 
-export function memoryTools(store: DataStore): Tool[] {
-  return [memorySearch(store), memoryGet(store), memorySave(store), memoryUpdate(store), memoryHistory(store)]
+export function memoryTools(store: DataStore, decisions?: () => DecisionService | null): Tool[] {
+  return [memorySearch(store), memoryGet(store), memorySave(store, decisions), memoryUpdate(store, decisions), memoryHistory(store)]
 }
 
 /** The newest version number of a page, or null when the store keeps none. */
@@ -67,19 +70,20 @@ function memorySearch(store: DataStore): Tool {
     spec: {
       name: 'memory_search',
       description:
-        'Search everything you have remembered about the user (facts, preferences, people, decisions). Search before asking the user anything they may already have told you.',
+        'Search everything you have remembered about the user (facts, preferences, people, decisions). Search before asking the user anything they may already have told you. A STALE volatile fact must be rechecked against its live source before stating it as current.',
       schema: schema(
         ['query'],
         {
           query: str('What to recall, in plain words'),
           limit: int('Max results, default 8'),
+          include_superseded: bool('Include superseded pages'),
         },
       ),
     },
     run: async (input) => {
       const query = text(input['query'])
       const limit = clamp(Math.trunc(number(input['limit'], 8)), 1, 25)
-      const hits = rank(query, await store.list('memory'), limit)
+      const hits = rank(query, (await store.list('memory')).filter((page) => truthy(input['include_superseded']) || !isSuperseded(page)), limit)
       return hits.length === 0 ? 'No memories match.' : hits.map(formatMemory).join('\n')
     },
   }
@@ -89,7 +93,7 @@ function memoryGet(store: DataStore): Tool {
   return {
     spec: {
       name: 'memory_get',
-      description: 'Read one memory page in full by its id, plus which pages link to it.',
+      description: 'Read one memory page in full by its id, plus which pages link to it. A STALE volatile fact must be rechecked against its live source before stating it as current.',
       schema: schema(['id'], { id: str('Memory id, the #number in a search result') }),
     },
     run: async (input) => {
@@ -114,7 +118,7 @@ function memoryGet(store: DataStore): Tool {
   }
 }
 
-function memorySave(store: DataStore): Tool {
+function memorySave(store: DataStore, decisions?: () => DecisionService | null): Tool {
   return {
     spec: {
       name: 'memory_save',
@@ -129,6 +133,11 @@ function memorySave(store: DataStore): Tool {
           topics: str("Comma-separated tags for search, e.g. 'family, durban, birthday'"),
           pinned: bool("Pin it (core facts, like the user's own page)"),
           aliases: str('Other names or spellings it answers to, comma separated'),
+          volatility: enumOf('How quickly this fact changes', 'stable', 'volatile'),
+          volatile_kind: enumOf('Type of volatile fact', 'access', 'deploy', 'balance', 'status', 'other'),
+          source: str('Source that verified the fact'),
+          verified_at: str('When the fact was verified, ISO date-time'),
+          supersedes: strList('Ids of older contradictory pages'),
           reason: str('Why you are writing it, in a few words (kept in its history)'),
         },
       ),
@@ -139,12 +148,13 @@ function memorySave(store: DataStore): Tool {
       const rows = await store.list('memory')
       // Saved from a project chat: a new page is that project's memory.
       const project = ctx.chat === undefined ? undefined : (await store.list('project')).find((p) => p.chats.includes(ctx.chat ?? ''))?.id
-      const existing = rows.find((row) => row.title.trim().toLowerCase() === title.toLowerCase())
+      const existing = rows.find((row) => !isSuperseded(row) && row.title.trim().toLowerCase() === title.toLowerCase() && (row.project ?? '') === (project ?? ''))
       const body = text(input['body'])
       const topics = text(input['topics']) || text(input['tags'])
       const kind = memoryKind(input['kind'])
 
       const aliases = text(input['aliases'])
+      const freshness = metadata(input, title, body, existing)
       if (existing !== undefined) {
         const before = versionNow(store, existing.id)
         await store.upsert('memory', {
@@ -155,9 +165,10 @@ function memorySave(store: DataStore): Tool {
           topics: topics === '' ? existing.topics : topics,
           pinned: existing.pinned || truthy(input['pinned']),
           ...(aliases === '' ? {} : { aliases: aliasList(`${existing.aliases ?? ''},${aliases}`).join(', ') }),
-          source: 'agent',
+          ...freshness,
         })
-        return writeReceipt(store, existing.id, title, before, 'Updated page')
+        const report = await supersede(store, rows, existing.id, title, body, input, decisions)
+        return writeReceipt(store, existing.id, title, before, 'Updated page') + report
       }
 
       const saved = await store.upsert('memory', {
@@ -167,15 +178,16 @@ function memorySave(store: DataStore): Tool {
         topics,
         pinned: truthy(input['pinned']),
         ...(aliases === '' ? {} : { aliases: aliasList(aliases).join(', ') }),
-        source: 'agent',
+        ...freshness,
         ...(project === undefined ? {} : { project }),
       })
-      return writeReceipt(store, saved.id, title, null, 'Saved page')
+      const report = await supersede(store, rows, saved.id, title, body, input, decisions)
+      return writeReceipt(store, saved.id, title, null, 'Saved page') + report
     }),
   }
 }
 
-function memoryUpdate(store: DataStore): Tool {
+function memoryUpdate(store: DataStore, decisions?: () => DecisionService | null): Tool {
   return {
     spec: {
       name: 'memory_update',
@@ -193,6 +205,11 @@ function memoryUpdate(store: DataStore): Tool {
           status: enumOf('open, or closed when it is done and ticked off', 'open', 'closed'),
           aliases: str('The full list of other names or spellings it answers to, comma separated (replaces the list)'),
           add_alias: str("One more name or spelling it answers to, e.g. how dictation mis-heard it ('Initeck' for Initech)"),
+          volatility: enumOf('How quickly this fact changes', 'stable', 'volatile'),
+          volatile_kind: enumOf('Type of volatile fact', 'access', 'deploy', 'balance', 'status', 'other'),
+          source: str('Source that verified the fact'),
+          verified_at: str('When the fact was verified, ISO date-time'),
+          supersedes: strList('Ids of older contradictory pages'),
           reason: str('Why, in a few words (kept in its history)'),
           delete: bool('Delete it instead'),
         },
@@ -233,9 +250,10 @@ function memoryUpdate(store: DataStore): Tool {
         pinned: typeof pinned === 'boolean' ? pinned : page.pinned,
         ...(status === null ? {} : { status, closedAt: status === 'closed' ? (wasClosed ? (page.closedAt ?? Date.now()) : Date.now()) : null }),
         ...(aliases === undefined ? {} : { aliases }),
-        source: page.source,
+        ...((typeof input['body'] === 'string' || typeof input['title'] === 'string' || input['verified_at'] !== undefined || input['volatility'] !== undefined || input['volatile_kind'] !== undefined || input['source'] !== undefined) ? metadata(input, text(input['title']) || page.title, text(input['body']) || page.body, page) : {}),
       })
-      return writeReceipt(store, page.id, page.title, before, status === 'closed' && !wasClosed ? 'Closed' : 'Updated')
+      const report = typeof input['body'] === 'string' || typeof input['title'] === 'string' || Array.isArray(input['supersedes']) ? await supersede(store, rows, page.id, text(input['title']) || page.title, text(input['body']) || page.body, input, decisions) : ''
+      return writeReceipt(store, page.id, page.title, before, status === 'closed' && !wasClosed ? 'Closed' : 'Updated') + report
     }),
   }
 }
@@ -271,7 +289,47 @@ function memoryHistory(store: DataStore): Tool {
 function formatPage(page: MemoryRow): string {
   const closed = page.status === 'closed' ? ', closed' : ''
   const aliases = (page.aliases ?? '').trim() === '' ? '' : `; also called: ${page.aliases}`
-  return `# ${page.title} (#${page.id}, ${page.kind}${closed}; topics: ${page.topics}${aliases})\n${page.body}`
+  const freshness = freshnessOf(page, new Date())
+  const prefix = isSuperseded(page) ? `SUPERSEDED by #${page.supersededBy} on ${page.supersededAt ?? 'unknown date'}\n` : ''
+  const age = freshness.volatile ? ` [volatile ${freshness.kind}, ${freshness.label}]` : ''
+  return `${prefix}# ${page.title} (#${page.id}, ${page.kind}${closed}; topics: ${page.topics}${aliases})${age}\n${page.body}`
+}
+
+
+function metadata(input: Record<string, unknown>, title: string, body: string, previous?: MemoryRow) {
+  const inferred = inferVolatility(title + ' ' + body)
+  const volatility = input['volatility'] === 'stable' || input['volatility'] === 'volatile' ? input['volatility'] : inferred.volatility
+  const rawKind = input['volatile_kind']
+  const volatileKind = rawKind === 'access' || rawKind === 'deploy' || rawKind === 'balance' || rawKind === 'status' || rawKind === 'other' ? rawKind : inferred.volatileKind ?? previous?.volatileKind ?? 'other'
+  const rawDate = text(input['verified_at']).trim()
+  if (rawDate !== '' && !Number.isFinite(Date.parse(rawDate))) throw new Error('verified_at must be an ISO date-time')
+  const suppliedBody = previous === undefined || (typeof input['body'] === 'string' && input['body'].trim() !== previous.body) || (typeof input['title'] === 'string' && input['title'].trim() !== previous.title)
+  const verifiedAt = rawDate !== '' ? new Date(rawDate).toISOString() : suppliedBody || previous === undefined ? new Date().toISOString() : previous.verifiedAt ?? freshnessOf(previous, new Date()).verifiedAt
+  return { volatility, volatileKind, source: text(input['source']).trim().slice(0, 100) || previous?.source || 'agent', ...(verifiedAt === undefined ? {} : { verifiedAt }) }
+}
+
+async function supersede(store: DataStore, rows: MemoryRow[], target: string, title: string, body: string, input: Record<string, unknown>, getDecisions?: () => DecisionService | null): Promise<string> {
+  const explicit = Array.isArray(input['supersedes']) ? input['supersedes'].filter((id): id is string => typeof id === 'string') : []
+  const destination = await store.get('memory', target)
+  const subjects = new Set([title, ...aliasList(destination?.aliases ?? ''), ...aliasList(text(input['aliases'])), ...aliasList(text(input['add_alias']))].map((name) => name.trim().toLowerCase()))
+  const model = getDecisions?.()
+  const candidates = rows.filter((row) => row.id !== target && !isSuperseded(row) && (explicit.includes(row.id) || ((row.project ?? '') === (destination?.project ?? '') && [row.title, ...aliasList(row.aliases ?? '')].some((name) => subjects.has(name.trim().toLowerCase())))))
+  const superseded: string[] = []
+  const pinned: string[] = []
+  for (const row of candidates) {
+    let contradicts = explicit.includes(row.id)
+    if (!contradicts && model?.enabled()) {
+      const result = await model.decide('Older page: ' + row.title + '\n' + row.body + '\nNew page: ' + title + '\n' + body, { contradiction: { type: 'noul', instructions: 'Does the new page contradict a factual assertion in the older page?' } }, { fallback: 'none' })
+      const answer = result.answers['contradiction']
+      contradicts = answer?.type === 'noul' && answer.confident && answer.value
+    }
+    if (!contradicts) continue
+    if (row.pinned) { pinned.push(row.id); continue }
+    await asWriter('agent', 'superseded by #' + target, () => store.upsert('memory', { id: row.id, verifiedAt: freshnessOf(row, new Date()).verifiedAt, supersededBy: target, supersededAt: new Date().toISOString() }))
+    superseded.push(row.id)
+  }
+  if (superseded.length > 0) await store.upsert('memory', { id: target, supersedes: [...new Set([...(destination?.supersedes ?? []), ...superseded])] })
+  return (superseded.length ? ' Superseded: ' + superseded.map((id) => '#' + id).join(', ') + '.' : '') + (pinned.length ? ' Pinned pages not superseded: ' + pinned.map((id) => '#' + id).join(', ') + '.' : '')
 }
 
 function memoryKind(value: unknown): MemoryKind | null {

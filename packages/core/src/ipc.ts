@@ -528,8 +528,14 @@ export interface MemoryRow extends RowBase {
   kind: MemoryKind
   topics: string
   pinned: boolean
-  source: 'agent' | 'user'
+  source: string
   updatedAt: number
+  verifiedAt?: string
+  volatility?: 'stable' | 'volatile'
+  volatileKind?: 'access' | 'deploy' | 'balance' | 'status' | 'other'
+  supersededBy?: string
+  supersededAt?: string
+  supersedes?: string[]
   /** 'closed' = done and ticked off: kept and searchable, left out of what the agent is reminded of. Open when absent. */
   status?: MemoryStatus
   /** When it was closed (ms), or null. */
@@ -564,6 +570,13 @@ export interface MemoryVersion {
   status: MemoryStatus
   aliases: string
   pinned: boolean
+  verifiedAt?: string
+  source?: string
+  volatility?: 'stable' | 'volatile'
+  volatileKind?: 'access' | 'deploy' | 'balance' | 'status' | 'other'
+  supersededBy?: string
+  supersededAt?: string
+  supersedes?: string[]
 }
 
 /**

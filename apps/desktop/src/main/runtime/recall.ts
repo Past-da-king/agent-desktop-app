@@ -3,6 +3,7 @@
  * lowercase word overlap with a little extra weight for the title, the topics and recency.
  */
 import type { MemoryRow } from '@agent/core'
+import { freshnessOf, isSuperseded } from '../memory/freshness'
 
 const STOP_WORDS = new Set([
   'the',
@@ -119,14 +120,16 @@ export function rank(query: string, rows: MemoryRow[], limit: number): MemoryRow
 export function formatMemory(row: MemoryRow): string {
   const tags = row.topics.trim()
   const aliases = (row.aliases ?? '').trim()
-  return `#${row.id} [${row.kind}${row.pinned ? ', pinned' : ''}${row.status === 'closed' ? ', closed' : ''}] ${row.title}${
+  const freshness = freshnessOf(row, new Date())
+  const age = freshness.volatile ? ` [volatile ${freshness.kind}, ${freshness.label}]` : ''
+  return `#${row.id} [${row.kind}${row.pinned ? ', pinned' : ''}${row.status === 'closed' ? ', closed' : ''}] ${row.title}${age}${
     aliases === '' ? '' : ` (also called: ${aliases})`
   }: ${row.body}${tags === '' ? '' : ` (topics: ${tags})`}`
 }
 
 /** A closed page is done and ticked off: kept and searchable, but nothing reminds the agent of it. */
 export function isOpen(row: MemoryRow): boolean {
-  return row.status !== 'closed'
+  return row.status !== 'closed' && !isSuperseded(row)
 }
 
 /** People, organisations and projects whose name appears in the text. Kept small so the prompt stays small. */

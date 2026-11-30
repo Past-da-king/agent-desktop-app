@@ -58,6 +58,17 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 }
 
 describe('memory IPC', () => {
+  it('lists stale and superseded pages and marks one verified', async () => {
+    const old = await store.upsert('memory', { title: 'Old access', volatility: 'volatile', volatileKind: 'access', verifiedAt: '2020-01-01T00:00:00Z' })
+    const superseded = await store.upsert('memory', { title: 'Retired fact', supersededBy: old.id, supersededAt: '2020-01-01T00:00:00Z' })
+    const lists = await invoke('agent:memory.freshness.list') as { stale: Array<{ id: string }>; superseded: Array<{ id: string }> }
+    expect(lists.stale.map((row) => row.id)).toContain(old.id)
+    expect(lists.superseded.map((row) => row.id)).toContain(superseded.id)
+    await invoke('agent:memory.freshness.markVerified', old.id, 'sei-api')
+    expect((await store.get('memory', old.id))?.source).toBe('sei-api')
+    expect((await invoke('agent:memory.freshness.list') as { stale: Array<{ id: string }> }).stale.map((row) => row.id)).not.toContain(old.id)
+  })
+
   it('tidies only a file the person picked, in the background, with progress', async () => {
     const file = join(dir, 'bank.json')
     writeFileSync(file, JSON.stringify({ source: 'Bank', memories: [{ id: 'a', title: 'Alex', text: 'Alex is the CEO.', kind: 'person', project: 'clients' }] }))

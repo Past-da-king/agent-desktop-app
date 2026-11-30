@@ -11,6 +11,8 @@ import type { ChatIndex } from './chat-index'
 import { chatSegments, hasSubstance, isDividerRow, memoryNote, parseMeta, SEGMENT_ROWS, transcript } from './chats'
 import { DEFAULT_DAILY_AT, dayKey, dueDay, runDaily, undoChange } from './daily'
 import { asWriter } from './history'
+import { freshnessOf, isSuperseded } from './freshness'
+import type { MemoryRow } from '@agent/core'
 import { FILE_SYSTEM, candidatesFor, fileEntries, filePrompt, parseDigest, type ChatDigest, type Complete } from './summarise'
 import type { UpkeepFile, UpkeepReport, UpkeepState } from './upkeep-log'
 
@@ -51,6 +53,26 @@ export class MemoryService {
   constructor(deps: MemoryServiceDeps) {
     this.deps = deps
     this.now = deps.now ?? Date.now
+  }
+
+  private freshnessSummary(page: MemoryRow, now: Date) {
+    const freshness = freshnessOf(page, now)
+    return { id: page.id, title: page.title, kind: freshness.kind, verifiedAt: freshness.verifiedAt, ageDays: freshness.ageDays, windowDays: freshness.windowDays, source: page.source, supersededBy: page.supersededBy ?? null }
+  }
+
+  async listStale(now: Date = new Date(this.now())) {
+    return (await this.deps.store.list('memory')).filter((page) => !isSuperseded(page) && freshnessOf(page, now).stale).map((page) => this.freshnessSummary(page, now))
+  }
+
+  async listSuperseded(now: Date = new Date(this.now())) {
+    return (await this.deps.store.list('memory')).filter(isSuperseded).map((page) => this.freshnessSummary(page, now))
+  }
+
+  async markVerified(id: string, source: string) {
+    if (!source.trim()) throw new Error('A source is required.')
+    const page = await this.deps.store.get('memory', id)
+    if (page === null) throw new Error('Memory page not found.')
+    return asWriter('you', 'verified against ' + source.slice(0, 100), () => this.deps.store.upsert('memory', { id, source: source.trim().slice(0, 100), verifiedAt: new Date(this.now()).toISOString() }))
   }
 
   // ---- New Chat ----

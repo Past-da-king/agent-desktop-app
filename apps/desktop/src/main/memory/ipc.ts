@@ -31,6 +31,9 @@ export function registerMemoryIpc(deps: MemoryIpcDeps): void {
   const { ipcMain, service } = deps
   const picked = new Set<string>()
 
+  ipcMain.handle(MEMORY_CHANNELS.freshnessList, async () => ({ stale: await service.listStale(), superseded: await service.listSuperseded() }))
+  ipcMain.handle(MEMORY_CHANNELS.freshnessMarkVerified, async (_event, id, source) => service.markVerified(text(id, 'id', 128), text(source, 'source', 100)))
+
   ipcMain.handle(MEMORY_CHANNELS.newChat, async (_event, target) => {
     // Which chat New chat opened and which it left (plain ids; see runtime/chat-lines.ts). The same chat for both
     // (the main thread) starts fresh in place with a summary of itself; a project's New chat opens a chat of its own.
