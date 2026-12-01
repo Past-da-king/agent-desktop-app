@@ -70,6 +70,42 @@ function routine(overrides: Partial<TriggerRow> = {}): TriggerRow {
 }
 
 describe('Runner routines', () => {
+  it('runs two different routines side by side, each with its own card and result', async () => {
+    // A slow routine must never be the reason another one is skipped (1 Dec 2026).
+    fake = await startFakeAi(async (_body, index) => {
+      if (index === 0) await new Promise((resolve) => setTimeout(resolve, 120))
+      return { text: `Done ${index}.` }
+    })
+    const { runner, store: database } = makeRunner()
+
+    const [first, second] = await Promise.all([
+      runner.runRoutine(routine({ id: 'slow-one', name: 'Trend watch' })),
+      runner.runRoutine(routine({ id: 'other-one', name: 'CMS daily' })),
+    ])
+
+    expect(first.waiting).toBe(false)
+    expect(second.waiting).toBe(false)
+    expect(fake.requests).toHaveLength(2)
+    const cards = (await database.list('chat_item')).map((row) => row.id).sort()
+    expect(cards).toEqual(['rt-other-one', 'rt-slow-one'])
+  })
+
+  it('never runs the same routine twice at once', async () => {
+    fake = await startFakeAi(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      return { text: 'Done.' }
+    })
+    const { runner } = makeRunner()
+    const [first, second] = await Promise.all([
+      runner.runRoutine(routine()),
+      runner.runRoutine(routine()),
+    ])
+    expect(second.text).toBe('That routine is already running.')
+    expect(second.waiting).toBe(false)
+    expect(fake.requests).toHaveLength(1)
+    expect(first.waiting).toBe(false)
+  })
+
   it('runs a routine as a background turn and keeps it out of the chat', async () => {
     fake = await startFakeAi(() => ({ text: 'Two meetings today, the first at nine.' }))
     const { runner, store: database } = makeRunner()

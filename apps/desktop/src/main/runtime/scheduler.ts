@@ -3,14 +3,21 @@
  * them through the Runner as background ROUTINE runs. It also runs on start and when the computer
  * wakes from sleep, so a slot missed while the app was closed is caught up once, not once per slot.
  *
- * One routine at a time, always. A tick and a "Run now" share one queue, so they can never overlap.
+ * Routines run side by side, up to Settings > Routines at once (3 by default): a long one never holds the rest
+ * (1 Dec 2026: one serial queue let the Cosmiprint trend watch, 06:30 to 07:06 UTC, starve the Strat CMS daily
+ * routine past its late window, and it was skipped without a word). The same routine never runs twice at once,
+ * and the distributed claims still decide which brain runs a slot.
  */
 import type { TriggerRow } from '@agent/core'
 
+import { DAY_MS, dailySlotAt, dayKeyOf, formatFire, minutesOfDay, zoneLabel } from '../../shared/next-fire'
 import type { DataStore } from './data'
 import { updateLive } from './data'
 import { isLimitFailure, limitRetryLeft, limitWaitMs, waitWords } from './limit-backoff'
 import type { RoutineRunResult } from './runner'
+
+// Said here as well: the list, the Routines page and the scheduler must never disagree about when a routine fires.
+export { dailySlotAt, describeNextFire, formatFire, minutesOfDay, nextFireAt, zoneLabel } from '../../shared/next-fire'
 
 /**
  * One slot of a routine as the brain that runs it holds it: `key` is the same on every brain for the same slot
@@ -59,12 +66,19 @@ export interface SchedulerDeps {
   precheck?: (trigger: TriggerRow) => Promise<{ skip: boolean; reason: string }>
   /** The zone daily times are read in (an IANA name). Absent: the zone of this computer. */
   timeZone?: string
+  /**
+   * How many routines may run at the same time (Settings > Routines at once); 0 or blank = no limit. Absent: 3.
+   * A routine that is due while they are all busy waits for the next pass instead of being dropped.
+   */
+  maxRoutines?: () => number
 }
 
 export const SCHEDULER_INTERVAL_MS = 30_000
 
-/** A daily run this late (the app was closed or asleep at its time) is skipped unless the routine says catch up. */
-export const CATCH_UP_MS = 15 * 60_000
+/** How many routines run side by side when Settings says nothing: enough that a long one never holds the rest. */
+export const DEFAULT_ROUTINES_AT_ONCE = 3
+/** A run this late says so, in its history and in its own brief, instead of pretending it ran on time. */
+export const LATE_NOTE_MS = 2 * 60_000
 export const LAST_RESULT_CHARS = 300
 export const WAITING_RESULT = 'Waiting for you'
 
@@ -88,9 +102,15 @@ export class Scheduler {
    */
   private readonly limited = new Map<string, { hits: number; retryAt: number }>()
 
+  private readonly maxRoutines: (() => number) | null
+  /** The routines running right now, by routine id: the same one never starts twice, and they run side by side. */
+  private readonly running = new Map<string, Promise<void>>()
+  /** One selection at a time: two passes must never start the same slot twice. */
+  private picking: Promise<void> | null = null
+  /** The last pass stopped because every slot was busy: a slot that frees then starts the rest at once. */
+  private full = false
+
   private timer: ReturnType<typeof setInterval> | null = null
-  private chain: Promise<void> = Promise.resolve()
-  private pendingTick: Promise<void> | null = null
   private stopped = false
 
   constructor(deps: SchedulerDeps) {
@@ -104,6 +124,7 @@ export class Scheduler {
     this.claim = deps.claim ?? null
     this.timeZone = deps.timeZone
     this.precheck = deps.precheck ?? null
+    this.maxRoutines = deps.maxRoutines ?? null
   }
 
   /** Look for due routines now, then again every interval. Safe to call more than once. */
@@ -130,25 +151,78 @@ export class Scheduler {
     return this.tick()
   }
 
-  /** One pass over every routine. Only one pass runs at a time. */
+  /**
+   * One pass over every routine: everything that is due starts now, side by side up to the limit, and the pass
+   * settles when the runs it started have finished. A run still going never holds the next pass (a 40-minute run
+   * must not delay a routine that is due in five minutes), and a routine that could not start for want of a slot
+   * starts on the next pass: a missed run catches up, it is never skipped.
+   */
   tick(): Promise<void> {
-    if (this.pendingTick !== null) return this.pendingTick
-    const pending = this.doTick().finally(() => {
-      if (this.pendingTick === pending) this.pendingTick = null
-    })
-    this.pendingTick = pending
-    return pending
+    return this.pass()
   }
 
-  /** Run one routine on demand, even if it is paused. Queued behind anything already running. */
+  /** Run one routine on demand, even if it is paused. If that same routine is already running, this waits for it. */
   async runNow(id: string): Promise<void> {
     const trigger = await this.store.get('trigger', id)
     if (trigger === null) throw new Error('That routine is not there any more.')
-    await this.runExclusive(() => this.execute(trigger, true))
+    const already = this.running.get(id)
+    if (already !== undefined) return already
+    await this.beginRun(trigger, true)
   }
 
-  private async doTick(): Promise<void> {
-    if (this.stopped) return
+  private async pass(): Promise<void> {
+    const started = await this.pick()
+    await Promise.allSettled(started)
+  }
+
+  /** Choose the routines this pass starts. The selection is quick and never waits for a run; runs go on beside it. */
+  private async pick(): Promise<Array<Promise<void>>> {
+    while (this.picking !== null) await this.picking.catch(() => undefined)
+    let release: () => void = () => undefined
+    this.picking = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    try {
+      return await this.select()
+    } finally {
+      this.picking = null
+      release()
+    }
+  }
+
+  /** How many routines may run at once: the setting, or 3 when it says nothing; 0 or less means no limit. */
+  private static limitOf(value: number | undefined): number {
+    if (value === undefined) return DEFAULT_ROUTINES_AT_ONCE
+    const limit = Math.floor(value)
+    return Number.isFinite(limit) && limit > 0 ? limit : 0
+  }
+
+  private hasRoom(): boolean {
+    const limit = Scheduler.limitOf(this.maxRoutines?.())
+    return limit === 0 || this.running.size < limit
+  }
+
+  /** Start one run and keep it in the running map until it settles. Its failure never stops the others. */
+  private beginRun(trigger: TriggerRow, force: boolean): Promise<void> {
+    const id = trigger.id
+    const run = this.execute(trigger, force)
+      // A run that fails is recorded by execute itself (its card and its lastResult): it never stops the others.
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (this.running.get(id) === run) this.running.delete(id)
+        // A slot just freed and a routine was waiting for one: it starts now, not at the next 30-second wake.
+        if (this.full && !this.stopped) void this.pass().catch(() => undefined)
+      })
+    this.running.set(id, run)
+    return run
+  }
+
+  private async select(): Promise<Array<Promise<void>>> {
+    if (this.stopped) return []
+    this.full = false
     const now = this.now()
     const triggers = await this.store.list('trigger')
     // A slot another brain ran has come back with its result: the person hears it here as if it ran here.
@@ -163,28 +237,28 @@ export class Scheduler {
       // Deleted, or paused by the person while it waited (a one-off is switched off by its own run): no retry.
       if (row === undefined || (!row.enabled && row.kind !== 'at')) this.limited.delete(id)
     }
+    const started: Array<Promise<void>> = []
     for (const trigger of triggers) {
-      if (this.stopped) return
+      if (this.stopped) break
+      // Already running here: a routine is never in two runs at once, and its slot is not taken twice.
+      if (this.running.has(trigger.id)) continue
       const waiting = this.limited.get(trigger.id)
-      if (waiting !== undefined) {
-        // Its slots are not run while it waits for the limit to reset; the retry is its next run.
-        if (waiting.retryAt > now) continue
-        try {
-          await this.runExclusive(() => this.execute(trigger, true))
-        } catch {
-          // As below: one routine must not stop the pass.
-        }
-        continue
+      // Its slots are not run while it waits for the AI's limit to reset; the retry is its next run.
+      const retry = waiting !== undefined && waiting.retryAt <= now
+      if (waiting !== undefined && !retry) continue
+      if (!retry) {
+        if (isBuiltin(trigger) || !trigger.enabled || !isDue(trigger, now, this.timeZone)) continue
       }
-      if (isBuiltin(trigger) || !trigger.enabled || !isDue(trigger, now, this.timeZone)) continue
-      try {
-        // The slot is checked again, and claimed, inside the queue: by the time this job reaches the front the routine
-        // may have run (by hand, or on another brain) or been paused or deleted.
-        await this.runExclusive(() => this.execute(trigger, false))
-      } catch {
-        // A routine that cannot be recorded must not stop the scheduler for every other routine.
+      // Every slot is used: the rest start as soon as one frees, and are never dropped.
+      if (!this.hasRoom()) {
+        this.full = true
+        break
       }
+      // The slot is checked again, and claimed, inside the run: by then it may have run (by hand, or on another
+      // brain) or been paused or deleted. A run that cannot be recorded never stops the others.
+      started.push(this.beginRun(trigger, retry))
     }
+    return started
   }
 
   private async execute(trigger: TriggerRow, force: boolean): Promise<void> {
@@ -210,9 +284,15 @@ export class Scheduler {
       if (slot?.verify !== undefined && !(await slot.verify())) return
     }
 
+    // How late this slot is, and whether whole days went by without it: the run is told, and its history says it,
+    // so a run held up by load, sleep or a time change catches up in the open instead of looking like it ran on time.
+    // Read before the slot is taken: taking it writes lastRunAt, which is the very thing that shows a missed day.
+    const startedAt = this.now()
+    // A tick's run says it was late; "Run now" and a retry after the AI's limit are the person's or the app's own
+    // doing and are not late slots, so they say nothing.
+    const late = force || isBuiltin(fresh) ? { prompt: '', result: '' } : lateNote(fresh, startedAt, this.timeZone)
     // The slot is taken the moment the run starts (28 Oct 2026: a run cut off by an update, or killed, left the day's
     // slot open, and the next start ran it again unseen). Whatever happens to this run, this slot never runs again.
-    const startedAt = this.now()
     if (!isBuiltin(fresh) && fresh.kind !== 'event') {
       await this.store.upsert('trigger', { id: fresh.id, lastRunAt: startedAt, lastStartedAt: startedAt })
     }
@@ -233,7 +313,7 @@ export class Scheduler {
         } else {
           outcome = verdict.skip
             ? { text: 'Skipped: ' + verdict.reason, waiting: false, skipped: true }
-            : await this.runner.runRoutine(fresh, slot === null ? undefined : { key: slot.key, fence: slot.fence })
+            : await this.runner.runRoutine(late.prompt === '' ? fresh : { ...fresh, prompt: `${fresh.prompt}\n\n${late.prompt}` }, slot === null ? undefined : { key: slot.key, fence: slot.fence })
         }
       }
     } catch (error) {
@@ -252,29 +332,64 @@ export class Scheduler {
     if (retrying) this.limited.set(fresh.id, { hits, retryAt: finishedAt + limitWaitMs(hits) })
     else this.limited.delete(fresh.id)
     const again = retrying ? ` It is tried again in ${waitWords(limitWaitMs(hits))}.` : ''
+    const said = outcome.waiting || outcome.skipped === true ? '' : late.result
     const result = outcome.waiting
       ? WAITING_RESULT
-      : (clip(outcome.text.trim(), LAST_RESULT_CHARS - again.length) || 'No result.') + again
+      : (clip(outcome.text.trim(), LAST_RESULT_CHARS - again.length - said.length) || 'No result.') + again
+    const recorded = said === '' ? result : `${said}${result}`
 
     // Only the run is recorded, on the row as it is now: a pause or an edit made during the run stays, and a routine
     // deleted during the run stays deleted (the store refuses to bring it back). A one-off switches itself off only
     // if it is still the same one-off (not moved to another time meanwhile).
     await updateLive(this.store, 'trigger', fresh.id, (current) => ({
       lastRunAt: finishedAt,
-      lastResult: result,
+      lastResult: recorded,
       ...(fresh.kind === 'at' && current.kind === 'at' && current.spec === fresh.spec ? { enabled: false } : {}),
     }))
 
     // A retry that hit the limit again says nothing: the person was told at the first one.
-    if (!outcome.waiting && outcome.skipped !== true && !(retrying && hits > 1)) this.notifyRoutine(fresh.id, fresh.name, result)
+    if (!outcome.waiting && outcome.skipped !== true && !(retrying && hits > 1)) this.notifyRoutine(fresh.id, fresh.name, recorded)
   }
+}
 
-  /** One queue for ticks and Run now, so two routines never run at the same time. */
-  private runExclusive(task: () => Promise<void>): Promise<void> {
-    const next = this.chain.then(task, task)
-    this.chain = next.catch(() => undefined)
-    return next
+/**
+ * How late this run is: a line for its own brief, so it can catch up properly, and a line for its history, so the
+ * person sees why it arrived at 07:07 instead of 06:30. Both are '' when it is on time.
+ */
+export function lateNote(trigger: TriggerRow, startedAt: number, timeZone?: string): { prompt: string; result: string } {
+  if (trigger.kind !== 'daily') {
+    if (trigger.kind !== 'at') return { prompt: '', result: '' }
+    const at = Date.parse(trigger.spec)
+    if (!Number.isFinite(at) || startedAt - at <= LATE_NOTE_MS) return { prompt: '', result: '' }
+    const late = minutesBetween(at, startedAt)
+    return {
+      prompt: `[Late start: this job was due ${formatFire(at, timeZone)} and is starting now, ${late} minutes late. Say what no longer matters instead of skipping the work.]`,
+      result: `Ran ${late} min late. `,
+    }
   }
+  const minutesOf = minutesOfDay(trigger.spec)
+  if (minutesOf === null) return { prompt: '', result: '' }
+  const slot = dailySlotAt(startedAt, minutesOf, timeZone)
+  const late = minutesBetween(slot, startedAt)
+  // Whole days between the slot and the last run before it: the days in the gap never ran at all.
+  const previous = trigger.lastRunAt === null ? null : dayKeyOf(trigger.lastRunAt, timeZone)
+  const today = dayKeyOf(slot, timeZone)
+  const missedDays = previous === null ? 0 : Math.max(0, Math.round((Date.parse(today) - Date.parse(previous)) / DAY_MS) - 1)
+  if (missedDays > 0) {
+    return {
+      prompt: `[Late start: this run was due ${formatFire(slot, timeZone)} and is starting now, ${late} minutes late. ${missedDays === 1 ? 'A whole day' : `${missedDays} whole days`} went by without it. Catch up on what still matters, say plainly what is now too late, and do not skip the work.]`,
+      result: `Caught up after ${missedDays === 1 ? 'a missed day' : `${missedDays} missed days`} (due ${formatFire(slot, timeZone)}). `,
+    }
+  }
+  if (startedAt - slot <= LATE_NOTE_MS) return { prompt: '', result: '' }
+  return {
+    prompt: `[Late start: this run was due ${formatFire(slot, timeZone)} and is starting now, ${late} minutes late. Catch up: do what still matters and say plainly what is now too late.]`,
+    result: `Ran ${late} min late (due ${formatFire(slot, timeZone)}). `,
+  }
+}
+
+function minutesBetween(from: number, to: number): number {
+  return Math.max(0, Math.round((to - from) / 60_000))
 }
 
 /** A routine the app runs itself; its owner decides when. */
@@ -301,10 +416,10 @@ export function isDue(trigger: TriggerRow, now: number, timeZone?: string): bool
       if (minutes === null) return false
       const todayAt = dailySlotAt(now, minutes, timeZone)
       if (now < todayAt) return false
-      if (trigger.lastRunAt !== null && dayKey(trigger.lastRunAt, timeZone) === dayKey(now, timeZone)) return false
-      // Missed by more than a few minutes (closed, asleep): skipped unless it says catch up. A run started today
-      // and cut off counts as run (lastRunAt is set as it starts).
-      if (now - todayAt > CATCH_UP_MS && trigger.catchUp !== true) return false
+      if (trigger.lastRunAt !== null && dayKeyOf(trigger.lastRunAt, timeZone) === dayKeyOf(now, timeZone)) return false
+      // Late is fine (1 Dec 2026): a slot held up by load, by the app being closed or asleep, or by a change to its
+      // time catches up as soon as it can, and the run says in its history that it was late. A run started today and
+      // cut off counts as run (lastRunAt is set as it starts).
       return true
     }
     case 'interval': {
@@ -322,15 +437,6 @@ export function isDue(trigger: TriggerRow, now: number, timeZone?: string): bool
   }
 }
 
-/** Minutes after local midnight for "HH:mm", or null when it is not a real time. */
-export function minutesOfDay(spec: string): number | null {
-  if (!/^\d{1,2}:\d{2}$/.test(spec)) return null
-  const [hours, minutes] = spec.split(':').map((part) => Number(part))
-  if (hours === undefined || minutes === undefined) return null
-  if (hours > 23 || minutes > 59) return null
-  return hours * 60 + minutes
-}
-
 /**
  * The key of the slot a routine is due for, the same on every brain: daily is its day and time, a one-off its moment,
  * an interval the run it follows. With the routine id it is the idempotency key of that run.
@@ -338,78 +444,12 @@ export function minutesOfDay(spec: string): number | null {
 export function slotKey(trigger: TriggerRow, now: number, timeZone?: string): string {
   switch (trigger.kind) {
     case 'daily':
-      return `${dayKey(now, timeZone)}T${trigger.spec}`
+      return `${dayKeyOf(now, timeZone)}T${trigger.spec}`
     case 'at':
       return trigger.spec
     default:
       return `i${trigger.lastRunAt ?? trigger.createdAt}`
   }
-}
-
-interface Wall {
-  day: string
-  minutes: number
-}
-
-const formatters = new Map<string, Intl.DateTimeFormat>()
-
-/** The wall clock in `timeZone` (the zone of this computer when absent) at `stamp`: its date and minutes after midnight. */
-function wallAt(stamp: number, timeZone?: string): Wall {
-  const zone = timeZone ?? ''
-  // The computer's zone can change while the app runs (TZ in tests), so it is not cached.
-  let format = zone === '' ? undefined : formatters.get(zone)
-  if (format === undefined) {
-    format = new Intl.DateTimeFormat('en-CA', {
-      ...(zone === '' ? {} : { timeZone: zone }),
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    })
-    if (zone !== '') formatters.set(zone, format)
-  }
-  const parts: Record<string, string> = {}
-  for (const part of format.formatToParts(new Date(stamp))) parts[part.type] = part.value
-  return { day: `${parts['year']}-${parts['month']}-${parts['day']}`, minutes: Number(parts['hour']) * 60 + Number(parts['minute']) }
-}
-
-function dayKey(stamp: number, timeZone?: string): string {
-  return wallAt(stamp, timeZone).day
-}
-
-/**
- * The moment the local wall clock reads `minutes` after midnight on the day `now` falls on: built from the wall-clock
- * time itself, never by adding elapsed minutes to midnight, so it is right on the days the clock changes. A time the
- * day skips (the spring gap) is the first valid minute after it; a time the day has twice (the fall) is the first one.
- */
-export function dailySlotAt(now: number, minutes: number, timeZone?: string): number {
-  const today = wallAt(now, timeZone)
-  const [year, month, day] = today.day.split('-').map(Number) as [number, number, number]
-  // The wanted wall-clock time read as if it were UTC; the zone's offset around it settles the real moment.
-  const asUtc = Date.UTC(year, month - 1, day, 0, minutes)
-  const offsetAt = (stamp: number): number => {
-    const minute = stamp - (((stamp % 60_000) + 60_000) % 60_000)
-    const wall = wallAt(minute, timeZone)
-    const [y, m, d] = wall.day.split('-').map(Number) as [number, number, number]
-    return Date.UTC(y, m - 1, d, 0, wall.minutes) - minute
-  }
-  const candidates = new Set<number>()
-  for (const probe of [asUtc - 86_400_000, asUtc, asUtc + 86_400_000]) {
-    const moment = asUtc - offsetAt(probe)
-    const wall = wallAt(moment, timeZone)
-    if (wall.day === today.day && wall.minutes === minutes) candidates.add(moment)
-  }
-  if (candidates.size > 0) return Math.min(...candidates)
-  // The clock skips this time: the first valid minute at or after it.
-  let moment = asUtc - offsetAt(asUtc - 86_400_000)
-  for (let step = 0; step < 24 * 60; step += 1) {
-    const before = wallAt(moment - 60_000, timeZone)
-    if (before.day !== today.day || before.minutes < minutes) break
-    moment -= 60_000
-  }
-  return moment
 }
 
 export function startOfLocalDay(stamp: number): number {

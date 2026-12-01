@@ -2,7 +2,7 @@ import { parseEventFilter, type TriggerRow, type WorkerInfo } from '@agent/core'
 import { useState } from 'react'
 
 import { agent } from '../bridge'
-import { dayLabel, clock, nextRun, scheduleLabel, timeAgo } from '../lib/format'
+import { dayLabel, clock, nextFireLabel, nextRun, scheduleLabel, timeAgo } from '../lib/format'
 import { useEntity, useEntityLoaded } from '../state/useData'
 import { useSettings } from '../state/useSettings'
 import { toast } from '../state/useToast'
@@ -77,9 +77,9 @@ function isBuiltin(trigger: TriggerRow): boolean {
 }
 
 function nextLabel(trigger: TriggerRow): string {
-  const next = nextRun(trigger)
-  if (next === null) return 'Off'
-  return `${dayLabel(next)}, ${clock(next)}`
+  if (!trigger.enabled) return 'Off'
+  // "2 Dec 07:30 SAST (05:30 UTC)": the zone is named, so a server in UTC never reads like one in his own time.
+  return nextFireLabel(trigger)
 }
 
 function lastLabel(trigger: TriggerRow): string {
@@ -465,6 +465,7 @@ export function Routines(): JSX.Element {
                       {trigger.name}
                     </b>
                     <span className="rt-when">{scheduleLabel(trigger, workerName)}</span>
+                    <span className="rt-next">Next {nextLabel(trigger)}</span>
                     <span className="rt-last">{lastLabel(trigger)}</span>
                   </div>
                   <div className="rtn-actions">

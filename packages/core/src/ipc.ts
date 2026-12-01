@@ -285,6 +285,11 @@ export interface Settings {
   helperQuietMinutes: number
   /** How many routine desks work at once; 0 = no limit (the default). */
   routinesAtOnce: number
+  /**
+   * How many scheduled routines run at the same time (3 by default). A long one never holds the rest, and a routine
+   * that is due while they are all busy starts as soon as one finishes; 0 = no limit.
+   */
+  routineRunsAtOnce: number
   /** No new helper starts on this computer while its free memory is under this many GB (one at a time still does); 0 = no check. */
   helperMinFreeRamGb: number
   /** No new helper starts on this computer while the data drive has less than this many GB free; 0 = no check. */
@@ -383,6 +388,7 @@ export const DEFAULT_SETTINGS: Settings = {
   helperMaxSteps: 0,
   helperQuietMinutes: 10,
   routinesAtOnce: 0,
+  routineRunsAtOnce: 3,
   helperMinFreeRamGb: 1.5,
   helperMinFreeDiskGb: 5,
   helperBusyCpu: 90,

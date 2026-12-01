@@ -111,8 +111,9 @@ describe('scheduler due logic', () => {
 
 describe('Scheduler', () => {
   it('catches up a missed daily run once, then leaves it until tomorrow', async () => {
-    // Missed by an hour: it runs only because it says catch up (a routine that does not is skipped, CATCH_UP_MS).
-    await save(trigger({ id: 'daily-1', spec: '09:00', lastRunAt: NOW - 3 * DAY, catchUp: true }))
+    // Missed by an hour, and three days before that: it catches up (1 Dec 2026), says so in its history, and runs
+    // once, not once per missed slot.
+    await save(trigger({ id: 'daily-1', spec: '09:00', lastRunAt: NOW - 3 * DAY }))
     const runner = new FakeRunner()
     const { scheduler } = makeScheduler(runner)
 
@@ -121,7 +122,9 @@ describe('Scheduler', () => {
 
     expect(runner.calls.map((row) => row.id)).toEqual(['daily-1'])
     const saved = await store.get('trigger', 'daily-1')
-    expect(saved).toMatchObject({ lastRunAt: NOW, lastResult: 'All quiet.', enabled: true })
+    expect(saved).toMatchObject({ lastRunAt: NOW, enabled: true })
+    expect(saved?.lastResult).toContain('Caught up')
+    expect(saved?.lastResult).toContain('All quiet.')
   })
 
   it('disables a one-off routine after it runs, and clips the result', async () => {
@@ -140,7 +143,7 @@ describe('Scheduler', () => {
     expect(runner.calls).toHaveLength(1)
   })
 
-  it('never runs two routines at once', async () => {
+  it('never runs the same routine twice at once, and a pass that arrives meanwhile starts nothing twice', async () => {
     await save(trigger({ id: 'slow', spec: '09:50' }))
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => {
@@ -155,7 +158,6 @@ describe('Scheduler', () => {
 
     const first = scheduler.tick()
     const second = scheduler.tick()
-    expect(second).toBe(first)
     await waitFor(() => runner.calls.length === 1)
     expect(runner.calls).toHaveLength(1)
     release()
@@ -199,7 +201,9 @@ describe('Scheduler', () => {
 
     await scheduler.tick()
 
-    expect(notices).toEqual(['Morning brief: Two bills are due.'])
+    // A late run says so first, so he knows it caught up (1 Dec 2026).
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('Two bills are due.')
   })
 
   it('a routine that fails on a rate limit is not run on every slot: it waits, retries with growing waits, and says so once', async () => {

@@ -9,13 +9,14 @@ import { useSettings } from '../state/useSettings'
 import { toast } from '../state/useToast'
 import { Icon, type IconName } from '../ui/Icon'
 
-type LimitKey = 'helpersAtOnce' | 'helperMaxSteps' | 'routinesAtOnce' | 'helperQuietMinutes' | 'helperMinFreeRamGb' | 'helperMinFreeDiskGb'
+type LimitKey = 'helpersAtOnce' | 'helperMaxSteps' | 'routinesAtOnce' | 'routineRunsAtOnce' | 'helperQuietMinutes' | 'helperMinFreeRamGb' | 'helperMinFreeDiskGb'
 
 /** `none`: what blank means for the row (no limit, or never); `unit`: what the number counts; `decimal`: 1.5 is fine. */
 const ROWS: Array<{ key: LimitKey; icon: IconName; title: string; line: string; none?: string; unit?: string; decimal?: boolean }> = [
   { key: 'helpersAtOnce', icon: 'person', title: 'Helpers at once', line: 'How many helpers work at the same time here. The rest wait their turn.' },
   { key: 'helperMaxSteps', icon: 'sliders', title: 'Steps per helper', line: 'A helper stops and says so after this many steps.' },
   { key: 'routinesAtOnce', icon: 'clock', title: 'Routines at once', line: 'How many routine desks work at the same time.' },
+  { key: 'routineRunsAtOnce', icon: 'clock', title: 'Scheduled routines at once', line: 'How many routines run side by side on their clock. A long one never holds the rest.' },
   {
     key: 'helperQuietMinutes',
     icon: 'clock',

@@ -109,6 +109,21 @@ export interface SecretsView {
   get(name: string): string | null
 }
 
+/** One routine run in flight: its own stop, card, step line and live entry, so runs never touch each other's. */
+interface RoutineRunState {
+  /** The routine's id (the key in the map too). */
+  id: string
+  /** Its card in the main chat (routineCardId) and when its step line was last written. */
+  cardId: string
+  controller: AbortController
+  /** Why it was stopped (the card's X, helper_stop, switching it off), or null. */
+  stopBy: string | null
+  /** True when it posted a question or approval card and ended there. */
+  waiting: boolean
+  live: { step(line: string): void; end(): void } | null
+  card: { step: string; stepAt: number; timer: ReturnType<typeof setTimeout> | null } | null
+}
+
 /** What a routine run hands back to the scheduler. */
 export interface RoutineRunResult {
   /** The final text of the run, or the reason it could not start. */
@@ -360,16 +375,12 @@ export class Runner {
   private disposing = false
 
   private readonly lines = new Map<string, ChatLine>()
-  private routineRunning = false
-  private routineWaiting = false
-  private routineController: AbortController | null = null
-  /** Why the running routine was stopped (the card's X, helper_stop, switching it off), or null. */
-  private routineStopBy: string | null = null
-  /** The running routine's id and its entry in the live runs (runtime/live-runs.ts). */
-  private routineTriggerId: string | null = null
-  private routineLive: { step(line: string): void; end(): void } | null = null
-  /** The running routine's card (routineCardId) and when its step line was last written. */
-  private routineCard: { id: string; stepAt: number; step: string; timer: ReturnType<typeof setTimeout> | null } | null = null
+  /**
+   * Every routine running now, by routine id. Routines run side by side (1 Dec 2026: one serial queue let a long
+   * routine starve the others), so each run holds its own stop, card, step line and live entry; the same routine is
+   * never in here twice.
+   */
+  private readonly routineRuns = new Map<string, RoutineRunState>()
   private readonly askWaiters = new Map<string, (answer: string | null) => void>()
   private readonly decisionWaiters = new Map<string, (approved: boolean) => void>()
   /** Card id -> the chat it is in, for every card waiting on the person. */
@@ -1218,7 +1229,7 @@ export class Runner {
     for (const line of this.lines.values()) line.controller?.abort()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
-    this.routineController?.abort()
+    for (const run of this.routineRuns.values()) run.controller.abort()
   }
 
   // ---- routines ---------------------------------------------------------------------------
@@ -1232,60 +1243,62 @@ export class Runner {
     // The slot's key goes into the run: whatever it does outside (a message, a post, a mail) can dedupe on it, so a slot
     // that two brains both ran (a cut link) does its side effects once.
     const trigger: TriggerRow = slot === undefined ? source : { ...source, prompt: `${source.prompt}\n\n[Run key ${slot.key}. If a tool or service you call takes an idempotency key or can be checked for an earlier result, use this key, and do not repeat anything already done for it.]` }
-    if (this.routineRunning) return { text: 'Another routine is still running.', waiting: false }
-    this.routineRunning = true
-    this.routineWaiting = false
-    this.routineStopBy = null
+    // The same routine is never in two runs at once (the scheduler and this both keep that rule).
+    if (this.routineRuns.has(trigger.id)) return { text: 'That routine is already running.', waiting: false }
     // The run's own stop, made before anything starts: the card's X, helper_stop, Stop all and switching the routine
     // off all end it through here, the engine's process included (28 Oct 2026: none of them could).
     const controller = new AbortController()
-    this.routineController = controller
-    this.routineTriggerId = trigger.id
+    const run: RoutineRunState = {
+      id: trigger.id,
+      cardId: routineCardId(trigger.id),
+      controller,
+      stopBy: null,
+      waiting: false,
+      live: null,
+      card: null,
+    }
+    this.routineRuns.set(trigger.id, run)
     const live = liveRuns.start({
-      id: routineCardId(trigger.id),
+      id: run.cardId,
       kind: 'routine',
       label: trigger.name,
       owner: 'routine',
       startedAt: this.now(),
       stop: (by) => {
-        if (this.routineStopBy === null) this.routineStopBy = by === '' ? 'it was stopped' : `stopped by ${by}`
+        if (run.stopBy === null) run.stopBy = by === '' ? 'it was stopped' : `stopped by ${by}`
         controller.abort()
       },
     })
-    this.routineLive = live
+    run.live = live
     let outcome: RoutineRunResult = { text: 'The routine stopped.', waiting: false, failed: true }
-    await this.openRoutineCard(trigger).catch(() => undefined)
+    await this.openRoutineCard(run, trigger).catch(() => undefined)
     try {
       // Only a stop from outside (its X, helper_stop, switched off) makes it stopped; a routine that ends itself on a
       // card aborts its own turn and is waiting, not stopped.
-      outcome = this.routineStopBy !== null ? { text: 'Stopped before it started.', waiting: false, failed: true, stopped: true } : await this.runRoutineTurn(trigger)
-      if (this.routineStopBy !== null) outcome = { text: stoppedText(this.routineStopBy), waiting: false, failed: true, stopped: true }
+      outcome = run.stopBy !== null ? { text: 'Stopped before it started.', waiting: false, failed: true, stopped: true } : await this.runRoutineTurn(run, trigger)
+      if (run.stopBy !== null) outcome = { text: stoppedText(run.stopBy), waiting: false, failed: true, stopped: true }
       return outcome
     } catch (error) {
-      outcome = this.routineStopBy !== null
-        ? { text: stoppedText(this.routineStopBy ?? 'it was stopped'), waiting: false, failed: true, stopped: true }
+      outcome = run.stopBy !== null
+        ? { text: stoppedText(run.stopBy), waiting: false, failed: true, stopped: true }
         : { text: friendlyError(error), waiting: false, failed: true }
       throw error
     } finally {
-      await this.closeRoutineCard(outcome).catch(() => undefined)
+      await this.closeRoutineCard(run, outcome).catch(() => undefined)
       live.end()
-      this.routineLive = null
-      this.routineTriggerId = null
-      this.routineRunning = false
-      this.routineWaiting = false
-      this.routineController = null
-      // The routine's run is over: the tabs it opened close now (browser/run-tabs.ts).
-      runEnded('routine')
+      this.routineRuns.delete(trigger.id)
+      // The routine's run is over: the tabs it opened close now (browser/run-tabs.ts), once no routine is using them.
+      if (this.routineRuns.size === 0) runEnded('routine')
     }
   }
 
   /** The routine's card goes up in the main chat as working, so the sidebar shows it running. */
-  private async openRoutineCard(trigger: TriggerRow): Promise<void> {
-    const id = routineCardId(trigger.id)
+  private async openRoutineCard(run: RoutineRunState, trigger: TriggerRow): Promise<void> {
+    const id = run.cardId
     const existing = await this.store.get('chat_item', id)
     const old = existing === null ? {} : parseMeta(existing.meta)
     const startedAt = this.now()
-    this.routineCard = { id, stepAt: 0, step: '', timer: null }
+    run.card = { stepAt: 0, step: '', timer: null }
     await this.store.upsert('chat_item', {
       id,
       kind: 'helper',
@@ -1307,30 +1320,30 @@ export class Runner {
   }
 
   /** The step a routine is on, as its card's line: written at most every ROUTINE_STEP_MS, the newest one last. */
-  private routineStep(text: string): void {
-    const card = this.routineCard
+  private routineStep(run: RoutineRunState, text: string): void {
+    const card = run.card
     const step = clip(text.replace(/\s+/g, ' ').trim(), 140)
     if (card === null || step === '') return
     card.step = step
-    this.routineLive?.step(step)
+    run.live?.step(step)
     if (card.timer !== null) return
     const wait = Math.max(0, card.stepAt + ROUTINE_STEP_MS - this.now())
     card.timer = setTimeout(() => {
       card.timer = null
-      if (this.routineCard !== card) return
+      if (this.routineRuns.get(run.id) !== run) return
       card.stepAt = this.now()
-      void this.keepRoutineCard(card.id, card.step).catch(() => undefined)
+      void this.keepRoutineCard(run, card.step).catch(() => undefined)
     }, wait)
     card.timer.unref?.()
   }
 
-  private async closeRoutineCard(outcome: RoutineRunResult): Promise<void> {
-    const card = this.routineCard
-    this.routineCard = null
+  private async closeRoutineCard(run: RoutineRunState, outcome: RoutineRunResult): Promise<void> {
+    const card = run.card
+    run.card = null
     if (card === null) return
     if (card.timer !== null) clearTimeout(card.timer)
     const result = outcome.waiting ? WAITING_FOR_USER : outcome.text.trim()
-    await this.patchRoutineCard(card.id, {
+    await this.patchRoutineCard(run.cardId, {
       state: outcome.stopped === true ? 'stopped' : outcome.failed === true ? 'failed' : 'done',
       summary: clip((result.split('\n').find((line) => line.trim() !== '') ?? 'Done').trim(), 140),
       result: result.slice(0, 6000),
@@ -1352,9 +1365,10 @@ export class Runner {
    * while it still ran (the start-up repair did, 28 Oct 2026, and the run went on unseen) is put right. A card
    * marked stopped stops the run instead.
    */
-  private async keepRoutineCard(id: string, step: string): Promise<void> {
+  private async keepRoutineCard(run: RoutineRunState, step: string): Promise<void> {
+    const id = run.cardId
     const row = await this.store.get('chat_item', id)
-    if (row === null || this.routineCard?.id !== id) return
+    if (row === null || this.routineRuns.get(run.id) !== run) return
     const meta = parseMeta(row.meta)
     if (meta['state'] === 'stopped') {
       liveRuns.stop(id, 'the person, from its card')
@@ -1364,28 +1378,33 @@ export class Runner {
     this.emitFor(MAIN_CHAT, { type: 'chat_changed' })
   }
 
-  /** A routine switched off or deleted while it runs: its run stops. */
+  /** A routine switched off or deleted while it runs: its run stops (the others carry on). */
   private routineSwitchedOff(change: CardChange): void {
-    const id = this.routineTriggerId
-    if (id === null || (change.entity as string) !== 'trigger') return
+    if ((change.entity as string) !== 'trigger') return
     const row = change.row as { id?: unknown; enabled?: unknown } | undefined
-    const gone = change.deleted === true && change.id === id
-    const off = row !== undefined && row.id === id && row.enabled === false
-    if (gone || off) liveRuns.stop(routineCardId(id), gone ? 'deleting the routine' : 'switching the routine off')
+    const gone = change.deleted === true ? change.id : undefined
+    const off = row !== undefined && row.enabled === false ? row.id : undefined
+    for (const run of [...this.routineRuns.values()]) {
+      if (gone === run.id) liveRuns.stop(run.cardId, 'deleting the routine')
+      else if (off === run.id) liveRuns.stop(run.cardId, 'switching the routine off')
+    }
   }
 
-  /** Stop on a routine's card (the helpers view, a phone): the helper service marks it stopped, and the run ends. */
+  /** Stop on a routine's card (the helpers view, a phone): the helper service marks it stopped, and that run ends. */
   private routineCardStopped(change: CardChange): void {
-    const card = this.routineCard
     const row = change.row as { id?: unknown; meta?: unknown } | undefined
-    if (card === null || row === undefined || row.id !== card.id || typeof row.meta !== 'string') return
-    if (parseMeta(row.meta)['state'] === 'stopped') liveRuns.stop(card.id, 'the person, from its card')
+    if (row === undefined || typeof row.id !== 'string' || typeof row.meta !== 'string') return
+    if (parseMeta(row.meta)['state'] !== 'stopped') return
+    for (const run of this.routineRuns.values()) {
+      if (run.cardId !== row.id) continue
+      liveRuns.stop(run.cardId, 'the person, from its card')
+    }
   }
 
-  private async runRoutineTurn(trigger: TriggerRow): Promise<RoutineRunResult> {
+  private async runRoutineTurn(run: RoutineRunState, trigger: TriggerRow): Promise<RoutineRunResult> {
     const brain = mainBrain(this.brainDeps())
     if (!isBrain(brain)) return { text: brain.message, waiting: false, failed: true }
-    if (brain.kind === 'plan') return this.runCliRoutine(trigger, brain)
+    if (brain.kind === 'plan') return this.runCliRoutine(run, trigger, brain)
     const resolved = { provider: brain.provider, model: brain.model, current: this.settings.get() }
 
     try {
@@ -1409,19 +1428,18 @@ export class Runner {
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
       })
 
-      const controller = this.routineController ?? new AbortController()
-      this.routineController = controller
-      const context = this.toolContext(controller.signal, 'routine')
+      const controller = run.controller
+      const context = this.toolContext(controller.signal, 'routine', MAIN_CHAT, run)
       const loop = new AgentLoop({ provider: resolved.provider, model: resolved.model, tools: this.tools })
       const text = await loop.run(system, history, context, {
         signal: controller.signal,
-        // Its steps show on its card.
+        // Its steps show on its own card, never another run's.
         onEvent: async (event) => {
-          if (event.type === 'tool_started') this.routineStep(toolStepLabel(event.call.name))
+          if (event.type === 'tool_started') this.routineStep(run, toolStepLabel(event.call.name))
         },
       })
 
-      if (this.routineWaiting) return { text: WAITING_FOR_USER, waiting: true }
+      if (run.waiting) return { text: WAITING_FOR_USER, waiting: true }
       const summary = text.trim()
       return {
         text: summary === '' ? 'The routine finished without a summary.' : summary,
@@ -2035,10 +2053,9 @@ export class Runner {
     this.localMarks?.set(key, value)
   }
 
-  private async runCliRoutine(trigger: TriggerRow, brain: Brain & { kind: 'plan' }): Promise<RoutineRunResult> {
+  private async runCliRoutine(run: RoutineRunState, trigger: TriggerRow, brain: Brain & { kind: 'plan' }): Promise<RoutineRunResult> {
     if (this.cli === undefined) return { text: 'This build cannot run routines on a plan.', waiting: false }
-    const controller = this.routineController ?? new AbortController()
-    this.routineController = controller
+    const controller = run.controller
     const result = await this.cli.turn({
       cli: brain.cli,
       accountId: brain.account.id,
@@ -2048,16 +2065,16 @@ export class Runner {
       system: await this.cliSystem(trigger.prompt, 'routine', trigger.name, MAIN_CHAT, brain.cli),
       prompt: trigger.prompt,
       ...(brain.model === '' ? {} : { model: brain.model }),
-      context: this.toolContext(controller.signal, 'routine'),
+      context: this.toolContext(controller.signal, 'routine', MAIN_CHAT, run),
       signal: controller.signal,
-      // Its steps show on its card (the engine's own tools and ours).
+      // Its steps show on its own card (the engine's own tools and ours).
       onEvent: async (event) => {
-        if (event.type === 'tool_started') this.routineStep(toolStepLabel(event.call.name))
+        if (event.type === 'tool_started') this.routineStep(run, toolStepLabel(event.call.name))
       },
-      onCall: async (call) => this.routineStep(toolStepLabel(call.name)),
+      onCall: async (call) => this.routineStep(run, toolStepLabel(call.name)),
       onResult: async () => undefined,
     })
-    if (this.routineWaiting) return { text: WAITING_FOR_USER, waiting: true }
+    if (run.waiting) return { text: WAITING_FOR_USER, waiting: true }
     if (result.error !== undefined) return { text: result.error, waiting: false, failed: true }
     const summary = result.text.trim()
     return { text: summary === '' ? 'The routine finished without a summary.' : summary, waiting: false }
@@ -2370,7 +2387,7 @@ export class Runner {
     return { ...this.toolContext(signal, 'main', chat), ...this.deviceContext(chat, signal, command?.owner, command?.request), agentLabel: 'another device', owner: 'device', requestId: command?.request?.id ?? '' }
   }
 
-  private toolContext(signal: AbortSignal, role: 'main' | 'routine' = 'main', chat: string = MAIN_CHAT): ToolContext {
+  private toolContext(signal: AbortSignal, role: 'main' | 'routine' = 'main', chat: string = MAIN_CHAT, run?: RoutineRunState): ToolContext {
     return {
       agentLabel: role === 'routine' ? 'routine' : 'main',
       // Each chat drives its own browser tab, as each helper does.
@@ -2379,7 +2396,7 @@ export class Runner {
       ...(role === 'main' && chat !== MAIN_CHAT ? { chat } : {}),
       activity: async (text, meta) => {
         if (role === 'routine') {
-          this.routineStep(text)
+          if (run !== undefined) this.routineStep(run, text)
           return ++this.activitySeq
         }
         const id = ++this.activitySeq
@@ -2405,9 +2422,13 @@ export class Runner {
         this.emitFor(chat, { type: 'chat_changed' })
       },
       ask: (question, options, card, origin) =>
-        role === 'routine' ? this.askInRoutine(question, options, origin) : this.ask(question, options, signal, chat, card, origin),
+        role === 'routine'
+          ? this.askInRoutine(run ?? null, question, options, origin)
+          : this.ask(question, options, signal, chat, card, origin),
       approve: (summary, details, scope, origin) =>
-        role === 'routine' ? this.approveInRoutine(summary, details, origin) : this.approve(summary, details, signal, scope, chat, origin),
+        role === 'routine'
+          ? this.approveInRoutine(run ?? null, summary, details, origin)
+          : this.approve(summary, details, signal, scope, chat, origin),
       notify: async (title, body) => this.sendNotification(title, body, false),
       signal,
       ...this.placedShell(role, chat),
@@ -2458,19 +2479,19 @@ export class Runner {
   }
 
   /** Post the card and stop the routine there; nobody is at the desk to answer mid-run. */
-  private async askInRoutine(question: string, options: string[], origin?: ApprovalOrigin): Promise<string | null> {
+  private async askInRoutine(run: RoutineRunState | null, question: string, options: string[], origin?: ApprovalOrigin): Promise<string | null> {
     const row = await this.store.upsert('chat_item', {
       kind: 'question',
       text: question,
       meta: JSON.stringify({ ...this.acts?.stamp({ kind: 'question', asker: 'routine', askerKey: MAIN_CHAT, origin, summary: question, options }), options, answer: '' }),
     })
-    this.routineWaiting = true
+    if (run !== null) run.waiting = true
     this.waiting.set(row.id, MAIN_CHAT)
     this.emit({ type: 'chat_changed' })
     if (isRoutedPending(row)) this.acts?.route(row.id)
     else this.emit({ type: 'needs_you', itemId: row.id })
     if (!isRoutedPending(row)) this.sendCardNotification(row.id, 'Your agent has a question', clip(question, MAX_NOTIFICATION_CHARS))
-    this.routineController?.abort()
+    run?.controller.abort()
     return null
   }
 
@@ -2521,19 +2542,19 @@ export class Runner {
   }
 
   /** Post the approval card and stop the routine there; it never decides for the person. */
-  private async approveInRoutine(summary: string, details: string | undefined, origin?: ApprovalOrigin): Promise<boolean> {
+  private async approveInRoutine(run: RoutineRunState | null, summary: string, details: string | undefined, origin?: ApprovalOrigin): Promise<boolean> {
     const row = await this.store.upsert('chat_item', {
       kind: 'approval',
       text: summary,
       meta: JSON.stringify({ ...this.acts?.stamp({ kind: 'approval', asker: 'routine', askerKey: MAIN_CHAT, origin, summary, details }), summary, details: details ?? '', decision: '' }),
     })
-    this.routineWaiting = true
+    if (run !== null) run.waiting = true
     this.waiting.set(row.id, MAIN_CHAT)
     this.emit({ type: 'chat_changed' })
     if (isRoutedPending(row)) this.acts?.route(row.id)
     else this.emit({ type: 'needs_you', itemId: row.id })
     if (!isRoutedPending(row)) this.sendCardNotification(row.id, 'Approve?', clip(summary, MAX_NOTIFICATION_CHARS))
-    this.routineController?.abort()
+    run?.controller.abort()
     return false
   }
 

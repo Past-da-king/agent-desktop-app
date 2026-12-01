@@ -24,6 +24,7 @@ import {
   type TriggerRow,
 } from '@agent/core'
 
+import { describeNextFire, formatFire, localZone } from '../../shared/next-fire'
 import { isBuiltinRoutine } from '../memory/routine'
 import { updateLive, type DataStore } from '../runtime/data'
 import { parseWhen } from './tasks'
@@ -33,7 +34,7 @@ export const DEFAULT_GATHER_SECONDS = 20
 const MIN_INTERVAL_MINUTES = 15
 
 export function routineTools(store: DataStore, now: () => Date = () => new Date()): Tool[] {
-  return [routineCreate(store, now), routineList(store), routineUpdate(store, now), routineDelete(store)]
+  return [routineCreate(store, now), routineList(store, now), routineUpdate(store, now), routineDelete(store)]
 }
 
 function routineCreate(store: DataStore, now: () => Date): Tool {
@@ -54,7 +55,7 @@ function routineCreate(store: DataStore, now: () => Date): Tool {
           device: str('Optional, not for event routines: which linked device runs it, by name. Leave out for the best one (a linked server when it can run it).'),
           event_id: str("Optional, 'at' only: the calendar event id of the meeting a follow-up job belongs to, so the job is brought forward when the meeting ends early"),
           delta_check: bool("Optional, 'interval' or 'daily' only: when Fast decisions is on in Settings, skip a run when nothing new reached the app (worker events) since the last run, and say nothing. Only for routines that react to worker events. Default false."),
-          catch_up: bool("Optional, 'daily' only: true runs a missed day's run when the app is back (closed or asleep at its time). Default false: a run more than 15 minutes late is skipped."),
+          catch_up: bool("Kept for older routines and no longer needed: a missed daily run always catches up now, as soon as there is a free slot, and says in its history that it was late."),
         },
       ),
     },
@@ -96,27 +97,31 @@ function routineCreate(store: DataStore, now: () => Date): Tool {
   }
 }
 
-function routineList(store: DataStore): Tool {
+function routineList(store: DataStore, now: () => Date): Tool {
   return {
     spec: {
       name: 'routine_list',
-      description: 'List the routines and when each one runs. Use it before suggesting changes.',
+      description:
+        'List the routines, when each one runs and when it fires next (with its zone named, so nothing has to be converted by hand). Use it before suggesting changes.',
       schema: schema([], {}),
     },
     run: async () => {
       const rows = await store.list('trigger')
       if (rows.length === 0) return 'No routines.'
+      const at = now().getTime()
+      // Said in this computer's own zone, and in UTC when that is not UTC (a server runs in UTC, he reads SAST).
+      const zone = localZone()
+      const alsoIn = zone === 'UTC' || zone === 'Etc/UTC' ? undefined : 'UTC'
       return rows
         .map((row) => {
           const paused = row.enabled ? '' : ' (paused)'
           const builtin = isBuiltinRoutine(row) ? ' (the app runs this memory pass itself; its prompt only describes it, so change its name, time or on/off)' : ''
+          const next = ` | next ${describeNextFire(row, at, { zone, ...(alsoIn === undefined ? {} : { alsoIn }) })}`
           const last =
             row.lastRunAt === null
               ? ''
-              : ` | last ${new Date(row.lastRunAt).toISOString().slice(0, 16).replace('T', ' ')}: ${
-                  row.lastResult === '' ? 'no result' : row.lastResult
-                }`
-          return `#${row.id} ${row.name} [${row.kind} ${row.spec}]${paused}${builtin}: ${clip(row.prompt, 100)}${last}`
+              : ` | last ${formatFire(row.lastRunAt, zone)}: ${row.lastResult === '' ? 'no result' : row.lastResult}`
+          return `#${row.id} ${row.name} [${row.kind} ${row.spec}]${paused}${builtin}: ${clip(row.prompt, 100)}${next}${last}`
         })
         .join('\n')
     },

@@ -600,6 +600,7 @@ function AgentsSection({ settings, put, resetRow }: SectionProps): JSX.Element {
       {limit('helpersAtOnce', 'Helpers at once', 'No limit')}
       {limit('helperMaxSteps', 'Steps per helper', 'No limit')}
       {limit('routinesAtOnce', 'Routines at once', 'No limit')}
+      {limit('routineRunsAtOnce', 'Scheduled routines at once', 'No limit')}
       <SettingRow
         spec={row('helperQuietMinutes')}
         changed={changedNow(row('helperQuietMinutes'), settings)}

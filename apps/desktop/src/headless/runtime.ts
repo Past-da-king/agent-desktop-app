@@ -684,6 +684,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     runEvent: async (trigger) => router.runNow(trigger),
     claim: async (trigger, slotKey) => (await wire.claimRoutine(trigger, slotKey)) ?? false,
     precheck: decisions.precheck,
+    maxRoutines: () => settings.get().routineRunsAtOnce,
   })
   if (options.quiet !== true) {
     scheduler.start()

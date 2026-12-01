@@ -175,24 +175,21 @@ describe('R2: the same rule for the other writers that finish after a wait', () 
   })
 })
 
-describe('R3: a slot is checked again inside the queue', () => {
-  it('a recurring routine that finished a manual run after the tick looked does not run again when its queued job reaches the front', async () => {
-    const blocker = await store.upsert('trigger', { name: 'Blocker', kind: 'interval', spec: '15', prompt: 'Block', enabled: false, lastRunAt: null, lastResult: '', createdAt: NOW - 600 * MIN })
+describe('R3: a slot is never taken twice', () => {
+  it('a routine already running here is not started again by a pass that arrives meanwhile', async () => {
     const due = await recurring({ name: 'Due one' })
     const runner = new GatedRunner()
     const scheduler = new Scheduler({ store, runner, now: () => NOW })
-    // Something already occupies the queue (a manual run of another routine).
-    const manual = scheduler.runNow(blocker.id)
+    // It is running now (run by hand, or by the pass before this one).
+    const manual = scheduler.runNow(due.id)
     await runner.entered
-    // The tick decides the due routine is due and queues it behind the manual run.
+    // A tick arrives while it runs: the same routine is never in two runs at once.
     const tick = scheduler.tick()
     await new Promise((resolve) => setTimeout(resolve, 20))
-    // Meanwhile the due routine finished a run by hand elsewhere (its lastRunAt is now).
-    await store.upsert('trigger', { id: due.id, lastRunAt: NOW, lastResult: 'ran by hand' })
     runner.finish()
     await manual
     await tick
-    expect(runner.calls).toEqual([blocker.id])
+    expect(runner.calls).toEqual([due.id])
   })
 
   it('Run now still runs a routine that is not due, and a paused one', async () => {
@@ -242,19 +239,19 @@ describe('F1: a daily routine runs at its wall-clock time on the days the clock 
     expect(isDue(daily('01:30', { lastRunAt: firstOneThirty + MIN }), firstOneThirty + 61 * MIN)).toBe(false)
   })
 
-  it('catch-up across the change: late by more than 15 minutes runs only when the routine says catch up', () => {
+  it('catch-up across the change: a late run catches up, whatever catch_up says (1 Dec 2026)', () => {
     process.env.TZ = 'America/New_York'
     const nineEdt = Date.UTC(2026, 2, 8, 13, 0, 0)
     expect(isDue(daily('09:00'), nineEdt + 10 * MIN)).toBe(true)
-    expect(isDue(daily('09:00'), nineEdt + 20 * MIN)).toBe(false)
-    expect(isDue(daily('09:00', { catchUp: true }), nineEdt + 20 * MIN)).toBe(true)
+    // Held up for twenty minutes by load: it still runs, and the run itself says it was late.
+    expect(isDue(daily('09:00'), nineEdt + 20 * MIN)).toBe(true)
+    expect(isDue(daily('09:00', { catchUp: false }), nineEdt + 20 * MIN)).toBe(true)
     // The app slept through the fall change and woke at 09:20 EST; the previous run was the day before.
     const nineEst = Date.UTC(2026, 10, 1, 14, 0, 0)
     const yesterday = Date.UTC(2026, 9, 31, 13, 0, 0)
-    expect(isDue(daily('09:00', { lastRunAt: yesterday }), nineEst + 20 * MIN)).toBe(false)
-    expect(isDue(daily('09:00', { lastRunAt: yesterday, catchUp: true }), nineEst + 20 * MIN)).toBe(true)
-    // Not before its time, even with catch up.
-    expect(isDue(daily('09:00', { lastRunAt: yesterday, catchUp: true }), nineEst - 30 * MIN)).toBe(false)
+    expect(isDue(daily('09:00', { lastRunAt: yesterday }), nineEst + 20 * MIN)).toBe(true)
+    // Not before its time.
+    expect(isDue(daily('09:00', { lastRunAt: yesterday }), nineEst - 30 * MIN)).toBe(false)
   })
 
   it('Johannesburg has no change: 09:00 SAST is 07:00 UTC all year', () => {

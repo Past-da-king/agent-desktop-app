@@ -17,7 +17,7 @@ import { runEnded } from '../src/main/browser/run-tabs'
 import { HelperManager } from '../src/main/runtime/helpers'
 import { liveRuns } from '../src/main/runtime/live-runs'
 import { Runner, routineCardId } from '../src/main/runtime/runner'
-import { CATCH_UP_MS, Scheduler, isDue } from '../src/main/runtime/scheduler'
+import { Scheduler, isDue } from '../src/main/runtime/scheduler'
 import { scriptCardId, watchBackgroundScripts } from '../src/main/runtime/script-runs'
 import { buildToolset, buildWorkerToolset } from '../src/main/runtime/toolset'
 import { helperCards } from '../src/shared/helper-cards'
@@ -132,7 +132,9 @@ describe('a routine run is a live run with a stop', () => {
     // Something else ends the card while it runs: its next step puts it back to working.
     const row = (await database.get('chat_item', routineCardId(ROUTINE.id)))!
     await database.upsert('chat_item', { id: row.id, kind: 'helper', text: row.text, meta: JSON.stringify({ ...meta(row), state: 'failed', summary: 'Failed: the app restarted' }) })
-    ;(runners[0] as unknown as { routineStep(text: string): void }).routineStep('Using browser open')
+    // Each run has its own card now (1 Dec 2026), so the step is said on that run.
+    const live = (runners[0] as unknown as { routineRuns: Map<string, unknown> }).routineRuns.get(ROUTINE.id)
+    ;(runners[0] as unknown as { routineStep(run: unknown, text: string): void }).routineStep(live, 'Using browser open')
     await waitFor(async () => (meta(await database.get('chat_item', routineCardId(ROUTINE.id)))['state'] === 'working' ? true : undefined), 5000)
     const card = helperCards(await database.list('chat_item'), []).find((each) => each.id === routineCardId(ROUTINE.id))
     expect(card?.state).toBe('working')
@@ -159,10 +161,11 @@ describe('a slot runs once, and a late one is skipped', () => {
     expect(calls).toBe(1)
   })
 
-  it('a daily run missed by more than 15 minutes is skipped unless it says catch up; an off routine never runs', () => {
+  it('a daily run missed by hours still catches up (1 Dec 2026); an off routine never runs', () => {
     const missed: TriggerRow = { ...ROUTINE, lastRunAt: day(20, 30) - 24 * 3600_000 }
-    expect(isDue(missed, day(20, 30) + CATCH_UP_MS - 1000)).toBe(true)
-    expect(isDue(missed, day(20, 30) + CATCH_UP_MS + 1000)).toBe(false)
+    expect(isDue(missed, day(20, 30) + 1000)).toBe(true)
+    // Hours late, not minutes (still the same day): a long run or a closed laptop never makes a slot vanish.
+    expect(isDue(missed, day(20, 30) + 3 * 3600_000)).toBe(true)
     expect(isDue({ ...missed, catchUp: true }, day(23, 0))).toBe(true)
   })
 

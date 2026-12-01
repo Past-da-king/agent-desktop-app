@@ -1,5 +1,7 @@
 import { describeEventFilter, type MemoryKind, type TaskRow, type TriggerRow } from '@agent/core'
 
+import { describeNextFire, localZone } from '../../shared/next-fire'
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
@@ -78,6 +80,16 @@ export function timeAgo(ms: number | null): string {
   if (diff < 86_400_000) return `${Math.round(diff / 3_600_000)} h`
   if (diff < 2 * 86_400_000) return 'Yesterday'
   return WEEKDAYS[new Date(ms).getDay()] ?? ''
+}
+
+/**
+ * When a routine fires next, said with its zone named (1 Dec 2026): "2 Dec 07:30 SAST", or
+ * "2 Dec 07:30 SAST (05:30 UTC)" when this computer's zone is not UTC, so nobody converts it in their head.
+ */
+export function nextFireLabel(trigger: Pick<TriggerRow, 'kind' | 'spec' | 'enabled' | 'lastRunAt' | 'createdAt'>): string {
+  const zone = localZone()
+  const alsoIn = zone === 'UTC' || zone === 'Etc/UTC' ? undefined : 'UTC'
+  return describeNextFire(trigger, Date.now(), { zone, ...(alsoIn === undefined ? {} : { alsoIn }) })
 }
 
 /** The next moment a routine should run, or null when it is off. */
