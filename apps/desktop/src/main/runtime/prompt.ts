@@ -524,6 +524,9 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push(
       `This is the routine${name === '' ? '' : ` "${name}"`} running in the background. Nobody is watching this run.`,
     )
+    // A routine works in a profile (3 Dec 2026, docs/routines-profile.md): the same accounts, learned apps and browser
+    // sign-ins a helper in it has, so it says which ones it may use instead of finding out by being refused.
+    if (input.profile !== undefined && input.profile !== null) lines.push(...helperProfileLines(input.profile, input.learnedNames))
     lines.push(
       'Do the job described in the instruction and finish with a short summary of what you found or did.',
     )

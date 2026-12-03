@@ -310,7 +310,7 @@ function workerTools(deps: ToolsetDeps, final: { tools: Tool[] } = { tools: [] }
     ...memoryTools(deps.store), // memory_search, memory_get, memory_save, memory_update
     ...(deps.searchChats === undefined ? [] : chatTools({ store: deps.store, search: deps.searchChats })), // chats_search, chat_read
     ...taskTools(deps.store), // task_add, task_list, task_update, goal_create
-    ...routineTools(deps.store, deps.now), // routine_create, routine_list, routine_update, routine_delete
+    ...routineTools(deps.store, deps.now, deps.apps?.profiles), // routine_create, routine_list, routine_update, routine_delete (each works in a profile)
     ...promptRuleTools(deps.store), // prompt_rules: the person's standing instructions, in every agent's prompt
     ...wakeTools(getWakeups), // wake_me, wake_withdraw, wake_list: ring his devices until he answers (no tool answers or silences)
     ...backgroundWorkerTools(deps.workers === undefined ? undefined : { commands: () => settings.get().shell, ...deps.workers }), // worker_guide, worker_create, worker_update, worker_test, worker_list, worker_logs, worker_events, worker_control, worker_delete, worker_secret_set

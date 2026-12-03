@@ -19,6 +19,7 @@ import { Skeleton } from '../ui/Skeleton'
 import { Switch } from '../ui/Switch'
 import { TimeField } from '../ui/TimeField'
 import { useWorkers } from '../state/useWorkers'
+import { useProfiles } from './Profiles'
 import { WorkersSection } from './Workers'
 
 interface Template {
@@ -116,6 +117,9 @@ function RoutineDialog({
   const [worker, setWorker] = useState(startParts.worker)
   const [eventName, setEventName] = useState(startParts.event)
   const [gather, setGather] = useState(String(trigger?.gatherSeconds ?? 20))
+  // The profile the routine works in (3 Dec 2026): its connected accounts and browser sign-ins, General for none.
+  const profiles = (useProfiles() ?? []).filter((each) => !each.general)
+  const [profile, setProfile] = useState(trigger?.profile ?? '')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -199,7 +203,8 @@ function RoutineDialog({
       enabled: trigger?.enabled ?? true,
       lastRunAt: trigger?.lastRunAt ?? null,
       lastResult: trigger?.lastResult ?? 'Not run yet',
-      ...(kind === 'event' ? { gatherSeconds, profile: trigger?.profile ?? '', deskId: trigger?.deskId ?? '' } : {}),
+      profile,
+      ...(kind === 'event' ? { gatherSeconds, deskId: trigger?.deskId ?? '' } : {}),
     }
     try {
       await agent.data.upsert('trigger', row)
@@ -323,6 +328,22 @@ function RoutineDialog({
             onChange={(event) => setPrompt(event.target.value)}
             placeholder="Tell the agent what to look at and what to report back."
           />
+        </div>
+      )}
+      {builtin ? null : (
+        <div className="field">
+          <label htmlFor="routine-profile">Profile</label>
+          <select id="routine-profile" className="input" value={profile} onChange={(event) => setProfile(event.target.value)}>
+            <option value="">General (none of your accounts)</option>
+            {profiles.map((each) => (
+              <option key={each.id} value={each.name}>
+                {each.name}
+              </option>
+            ))}
+            {/* A profile that was renamed or removed keeps its words here, so saving changes nothing by surprise. */}
+            {profile.trim() !== '' && !profiles.some((each) => each.name === profile) ? <option value={profile}>{profile} (gone)</option> : null}
+          </select>
+          <span className="small muted">Its connected accounts and browser sign-ins come from this profile.</span>
         </div>
       )}
       <div className="dialog-actions">
@@ -464,7 +485,10 @@ export function Routines(): JSX.Element {
                     <b>
                       {trigger.name}
                     </b>
-                    <span className="rt-when">{scheduleLabel(trigger, workerName)}</span>
+                    <span className="rt-when">
+                      {scheduleLabel(trigger, workerName)}
+                      {(trigger.profile ?? '').trim() === '' ? '' : `, in ${trigger.profile}`}
+                    </span>
                     <span className="rt-next">Next {nextLabel(trigger)}</span>
                     <span className="rt-last">{lastLabel(trigger)}</span>
                   </div>

@@ -151,6 +151,14 @@ const ROUTINE_STEP_MS = 1_500
 /** Who a card decision came from when the caller does not say (this window). */
 const THIS_DEVICE = 'this computer'
 
+/**
+ * Said at the front of a routine's result when the profile it names is not on this computer (3 Dec 2026): it ran in
+ * General, without the accounts it was made for, and the person should hear that instead of wondering why it failed.
+ */
+function noProfileNote(gone: string): string {
+  return gone === '' ? '' : `Ran in General: no profile called "${gone}" on this computer. `
+}
+
 /** A stopped routine's result in plain words: "Stopped by switching the routine off." */
 function stoppedText(why: string): string {
   const words = why.startsWith('stopped by ') ? `Stopped by ${why.slice('stopped by '.length)}` : `Stopped: ${why}`
@@ -1406,6 +1414,7 @@ export class Runner {
     if (!isBrain(brain)) return { text: brain.message, waiting: false, failed: true }
     if (brain.kind === 'plan') return this.runCliRoutine(run, trigger, brain)
     const resolved = { provider: brain.provider, model: brain.model, current: this.settings.get() }
+    const inProfile = this.routineProfile(trigger)
 
     try {
       const memories = await this.store.list('memory')
@@ -1426,10 +1435,12 @@ export class Runner {
         promptRules: await promptRulesFor(this.store),
         environment: this.environment(),
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
+        // The profile this run works in, said to the run itself, so it knows which accounts it has (3 Dec 2026).
+        ...(inProfile.profile === null ? {} : { profile: inProfile.profile, learnedNames: inProfile.learnedNames }),
       })
 
       const controller = run.controller
-      const context = this.toolContext(controller.signal, 'routine', MAIN_CHAT, run)
+      const context = this.toolContext(controller.signal, 'routine', MAIN_CHAT, run, inProfile.id)
       const loop = new AgentLoop({ provider: resolved.provider, model: resolved.model, tools: this.tools })
       const text = await loop.run(system, history, context, {
         signal: controller.signal,
@@ -1442,11 +1453,11 @@ export class Runner {
       if (run.waiting) return { text: WAITING_FOR_USER, waiting: true }
       const summary = text.trim()
       return {
-        text: summary === '' ? 'The routine finished without a summary.' : summary,
+        text: `${noProfileNote(inProfile.gone)}${summary === '' ? 'The routine finished without a summary.' : summary}`,
         waiting: false,
       }
     } catch (error) {
-      return { text: friendlyError(error), waiting: false, failed: true }
+      return { text: `${noProfileNote(inProfile.gone)}${friendlyError(error)}`, waiting: false, failed: true }
     }
   }
 
@@ -1892,11 +1903,11 @@ export class Runner {
     }
   }
 
-  private async cliSystem(text: string, role: 'main' | 'routine', routineName: string | undefined, chat: string, cli: CliId): Promise<string> {
-    return (await this.cliSystemBase(text, role, routineName, chat, cli)) + (role === 'main' ? await this.liveCallPrompt(chat) : '')
+  private async cliSystem(text: string, role: 'main' | 'routine', routineName: string | undefined, chat: string, cli: CliId, profile: AgentProfileInfo | null = null): Promise<string> {
+    return (await this.cliSystemBase(text, role, routineName, chat, cli, profile)) + (role === 'main' ? await this.liveCallPrompt(chat) : '')
   }
 
-  private async cliSystemBase(text: string, role: 'main' | 'routine', routineName: string | undefined, chat: string, cli: CliId): Promise<string> {
+  private async cliSystemBase(text: string, role: 'main' | 'routine', routineName: string | undefined, chat: string, cli: CliId, profile: AgentProfileInfo | null = null): Promise<string> {
     const current = role === 'main' ? this.settingsFor(chat) : this.settings.get()
     return buildSystemPrompt({
       settings: current,
@@ -1911,6 +1922,7 @@ export class Runner {
       helperModel: cli === 'codex' ? 'Codex' : 'Claude',
       helperModels: await this.helperModels(chat),
       liveHelpers: this.helpers?.live() ?? [],
+      ...(profile === null ? {} : { profile }),
       ...this.profilePrompt(),
       ...(role === 'main' ? await this.projectPrompt(chat) : {}),
       ...(role === 'main' ? await this.deviceLine(chat) : {}),
@@ -2055,6 +2067,7 @@ export class Runner {
 
   private async runCliRoutine(run: RoutineRunState, trigger: TriggerRow, brain: Brain & { kind: 'plan' }): Promise<RoutineRunResult> {
     if (this.cli === undefined) return { text: 'This build cannot run routines on a plan.', waiting: false }
+    const inProfile = this.routineProfile(trigger)
     const controller = run.controller
     const result = await this.cli.turn({
       cli: brain.cli,
@@ -2062,10 +2075,10 @@ export class Runner {
       failover: failoverIds(this.settings.get(), 'main', brain.account.id),
       thread: 'routine',
       tools: this.tools,
-      system: await this.cliSystem(trigger.prompt, 'routine', trigger.name, MAIN_CHAT, brain.cli),
+      system: await this.cliSystem(trigger.prompt, 'routine', trigger.name, MAIN_CHAT, brain.cli, inProfile.profile),
       prompt: trigger.prompt,
       ...(brain.model === '' ? {} : { model: brain.model }),
-      context: this.toolContext(controller.signal, 'routine', MAIN_CHAT, run),
+      context: this.toolContext(controller.signal, 'routine', MAIN_CHAT, run, inProfile.id),
       signal: controller.signal,
       // Its steps show on its own card (the engine's own tools and ours).
       onEvent: async (event) => {
@@ -2075,9 +2088,9 @@ export class Runner {
       onResult: async () => undefined,
     })
     if (run.waiting) return { text: WAITING_FOR_USER, waiting: true }
-    if (result.error !== undefined) return { text: result.error, waiting: false, failed: true }
+    if (result.error !== undefined) return { text: `${noProfileNote(inProfile.gone)}${result.error}`, waiting: false, failed: true }
     const summary = result.text.trim()
-    return { text: summary === '' ? 'The routine finished without a summary.' : summary, waiting: false }
+    return { text: `${noProfileNote(inProfile.gone)}${summary === '' ? 'The routine finished without a summary.' : summary}`, waiting: false }
   }
 
   /**
@@ -2387,9 +2400,34 @@ export class Runner {
     return { ...this.toolContext(signal, 'main', chat), ...this.deviceContext(chat, signal, command?.owner, command?.request), agentLabel: 'another device', owner: 'device', requestId: command?.request?.id ?? '' }
   }
 
-  private toolContext(signal: AbortSignal, role: 'main' | 'routine' = 'main', chat: string = MAIN_CHAT, run?: RoutineRunState): ToolContext {
+  /**
+   * The profile a routine runs in (3 Dec 2026, docs/routines-profile.md): the one kept on its row, the same field an
+   * event routine's desk works in. General when it names none. When the one it names is not on this computer the run
+   * still happens, in General, and says so in its result: a job never quietly runs without the accounts it needs.
+   */
+  private routineProfile(trigger: TriggerRow): { id: string; profile: AgentProfileInfo | null; gone: string; learnedNames: Record<string, string> } {
+    const wanted = (trigger.profile ?? '').trim()
+    const view = this.profilesView?.()
+    const learnedNames = view?.learnedNames ?? {}
+    // A caller with no profile list to read: the name it carries goes on to the profile gate, which decides.
+    if (view === undefined) return { id: wanted, profile: null, gone: '', learnedNames }
+    // No profile named: General, which holds none of the person's accounts, exactly as a desk or a helper in General.
+    if (wanted === '') {
+      const general = view.profiles.find((each) => each.general) ?? null
+      return { id: general?.id ?? '', profile: general, gone: '', learnedNames }
+    }
+    const hit = view.profiles.find((each) => each.id === wanted) ?? view.profiles.find((each) => each.name.toLowerCase() === wanted.toLowerCase())
+    if (hit === undefined) return { id: view.profiles.find((each) => each.general)?.id ?? '', profile: null, gone: wanted, learnedNames }
+    if (hit.general) return { id: '', profile: null, gone: '', learnedNames }
+    return { id: hit.id, profile: hit, gone: '', learnedNames }
+  }
+
+  private toolContext(signal: AbortSignal, role: 'main' | 'routine' = 'main', chat: string = MAIN_CHAT, run?: RoutineRunState, profile: string = ''): ToolContext {
     return {
       agentLabel: role === 'routine' ? 'routine' : 'main',
+      // The profile the run works in (3 Dec 2026): its accounts, learned apps and browser sign-ins follow it, exactly
+      // as a helper's and an event routine's desk do. Absent: General, which holds none of the person's accounts.
+      ...(profile === '' ? {} : { profile }),
       // Each chat drives its own browser tab, as each helper does.
       owner: browserOwnerOf(role, chat),
       requestId: role === 'routine' ? '' : this.line(chat).requestId ?? '',
