@@ -5,6 +5,7 @@
  */
 import { lookup } from 'node:dns/promises'
 
+import { heldAnswers, heldRefusal, type HeldSources } from '../runtime/held-answers'
 import {
   int,
   isLoopback,
@@ -32,12 +33,14 @@ export interface CoreToolDeps {
   /** Loopback is allowed by default (a local fake server in tests); private networks never are. */
   allowLoopback?: boolean
   timeoutMs?: number
+  /** The Vault's item names: looked at (never values) before a question is put to him. */
+  vault?: HeldSources['vault']
 }
 
 export function coreTools(deps: CoreToolDeps): Tool[] {
   return [
     nowTool(deps),
-    askUserTool(),
+    askUserTool(deps),
     requestApprovalTool(),
     notifyUserTool(),
     webFetchTool(deps),
@@ -56,7 +59,7 @@ function nowTool(deps: CoreToolDeps): Tool {
   }
 }
 
-function askUserTool(): Tool {
+function askUserTool(deps: CoreToolDeps): Tool {
   return {
     spec: {
       name: 'ask_user',
@@ -67,12 +70,18 @@ function askUserTool(): Tool {
         {
           question: str('The question, one short line'),
           options: strList('2 to 4 short button labels'),
+          checked: str('Only after a question was held back: one line saying why what was found does not answer it'),
         },
       ),
     },
     run: async (input, ctx) => {
       const given = strings(input['options'])
       const options = given.length === 0 ? ['Yes', 'No'] : given
+      if (text(input['checked']).trim() === '') {
+        // A failed look never stops a question.
+        const found = await heldAnswers(text(input['question']), { store: deps.store, vault: deps.vault, profile: ctx.profile }).catch(() => [])
+        if (found.length > 0) return heldRefusal(found)
+      }
       // There is always a way to say no, last (the owner's rule on the phone, agent/AskOptions.kt).
       const answer = await ctx.ask(text(input['question']), withNo(options))
       if (answer === null) {

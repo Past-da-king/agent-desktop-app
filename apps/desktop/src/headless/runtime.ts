@@ -1,4 +1,5 @@
 import { compareDeviceOrder } from '@agent/core'
+import { watchHolds } from '../main/runtime/holds'
 import { peerNoteAudio } from '../main/voice/peer-audio'
 import { ActsForMe } from '../main/runtime/acts-for-me'
 /**
@@ -557,6 +558,13 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     },
   })
   const router = eventRouter
+  watchHolds({
+    store,
+    helpers: () => helpers.live().map((each) => each.id).filter((id) => !helpers.isPlacedElsewhere(id)),
+    steer: (id, text) => helpers.steer(id, text),
+    chats: () => runner?.states().filter((each) => each.running).map((each) => each.chat) ?? [],
+    deliver: async (text, chat) => { await runner?.deliver(text, chat) },
+  })
   const theRunner = new Runner({
     acts,
     git: gitHook,

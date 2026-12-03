@@ -353,7 +353,7 @@ describe('a helper never ends silently', () => {
     expect(second.delivered).toHaveLength(0)
   })
 
-  it('the app restarted under it and its lease sends it back to work: its creator is told so, once', async () => {
+  it('the app restarted under it and its lease sends it back to work: its card says so and its creator is not pinged until there is an outcome', async () => {
     const db = new Store(':memory:')
     cleanups.push(() => db.close())
     const leases = new TurnLeases({ store: db, selfId: () => 'brain-x', resumeTurn: () => undefined, resumeJob: () => undefined })
@@ -367,8 +367,8 @@ describe('a helper never ends silently', () => {
     const { manager, delivered } = await harness({ db, leases })
     await manager.restore()
     await manager.restore()
-    expect(delivered).toHaveLength(1)
-    expect(delivered[0]?.note).toContain('"Resumed job" was cut off: the app restarted, after under a minute. It is going back to work by itself')
+    expect(delivered).toHaveLength(0)
+    expect((await db.get('chat_item', row.id))?.meta).toContain('Going back to work')
     // Its lease is left for crash recovery, which sends it back to work.
     expect((await db.get('turn_lease', `job-${row.id}`))?.status).toBe('running')
   })

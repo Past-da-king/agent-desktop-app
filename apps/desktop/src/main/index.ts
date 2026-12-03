@@ -1,4 +1,6 @@
 import { installChildPipeGuards, onPipeWarning, onPipeFault, isChildPipeError } from './runtime/safe-pipe'
+import { watchCards } from './runtime/card-alerts'
+import { watchHolds } from './runtime/holds'
 import { peerNoteAudio } from './voice/peer-audio'
 import { ActsForMe } from './runtime/acts-for-me'
 import { createWorkersChanged } from './workers/changed'
@@ -1491,6 +1493,14 @@ async function startServices(win: BrowserWindow): Promise<void> {
     // Locked or back: look at once rather than at the next poll.
     for (const event of ['lock-screen', 'unlock-screen', 'resume'] as const) powerMonitor.on(event as 'resume', () => wakeupService?.kick())
   }
+  watchCards({ store, alert: (id, title, body) => { if (settings.get().notifications) notifier.needsYou(id, title, body) }, settle: (id) => notifier.settleCard(id) })
+  watchHolds({
+    store,
+    helpers: () => helpers.live().map((each) => each.id).filter((id) => !helpers.isPlacedElsewhere(id)),
+    steer: (id, text) => helpers.steer(id, text),
+    chats: () => runner?.states().filter((each) => each.running).map((each) => each.chat) ?? [],
+    deliver: async (text, chat) => { await runner?.deliver(text, chat) },
+  })
   const tools = buildToolset({
     cards: { waiting: () => acts.waiting(), answer: (args) => acts.answer(args) },
     showMe: () => showMe?.service ?? null,

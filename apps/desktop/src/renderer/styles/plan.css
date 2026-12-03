@@ -178,3 +178,9 @@
 /* Composio apps or learned apps, one switch. */
 .apps-switch{margin:4px 0 14px}
 .learned-section{margin-bottom:28px}
+
+/* A card's progress: the last real thing it did and when, and the stall flag. The action truncates, the time never. */
+.hp-t .hp-stall{color:var(--tert);font-weight:600}
+.hp-t .hp-act{display:flex;align-items:baseline;gap:8px;min-width:0}
+.hp-act>span{flex:1;min-width:0}
+.hp-t .hp-act time{flex:none;font-size:11.5px;color:var(--on-sv);font-variant-numeric:tabular-nums}
