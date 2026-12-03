@@ -15,6 +15,22 @@ export const RULE_MAX_VERSIONS = 100
 
 export const RULES_HEADING = "THE USER'S STANDING INSTRUCTIONS"
 
+/** A pause or stop decision is a rule that starts like this: always in the prompt, announced to running work. */
+export const HOLD_PREFIX = 'PAUSED by Ayanda: '
+const HOLD_SUFFIX = '. Do no work on it, start nothing for it and resume nothing until he says so.'
+
+export function holdText(topic: string): string {
+  return `${HOLD_PREFIX}${topic.trim().replace(/[.\s]+$/, '')}${HOLD_SUFFIX}`
+}
+
+export function isHold(text: string): boolean {
+  return text.startsWith(HOLD_PREFIX)
+}
+
+export function holdTopic(text: string): string {
+  return text.slice(HOLD_PREFIX.length).replace(HOLD_SUFFIX, '')
+}
+
 /** The rule as a new row (without an id: the store makes one). */
 export function newRule(text: string, reason: string, by: string, now: number): Omit<PromptRuleRow, 'id' | 'createdAt'> {
   const clean = cleanText(text)
@@ -76,7 +92,8 @@ export function promptRuleLines(rows: PromptRuleRow[] | null | undefined): strin
   const kept: PromptRuleRow[] = []
   for (const rule of [...rules].reverse()) {
     used += rule.text.length
-    if (used > RULES_PROMPT_MAX_CHARS) {
+    // A pause is never cut for room.
+    if (used > RULES_PROMPT_MAX_CHARS && !isHold(rule.text)) {
       cut += 1
       continue
     }

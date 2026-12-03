@@ -1,4 +1,5 @@
 import { requestById, requestFor } from './request-source'
+import { leftBehindLine } from './left-behind'
 import type { ApprovalOrigin } from '@agent/core'
 import type { ActsForMe } from './acts-for-me'
 import { needsHim, isRoutedPending } from '../../shared/card-state'
@@ -338,6 +339,8 @@ interface HelperRun {
   lastStepAt: number
   /** What it was doing last, for its end notice. */
   lastStep?: string
+  /** The shell and code commands it ran, for the "left behind" line of its report. */
+  commands?: string[]
   /** The last thing it said, for "what it had" when it is cut off. */
   lastSaid?: string
   /** Who stopped it, in plain words. */
@@ -2150,10 +2153,16 @@ export class HelperManager implements HelperHost {
     if (desk && state === 'done' && /^\s*QUIET\b/i.test(input.result)) return true
     if (desk && input.restart === true) return true
     if (input.silent === true) return true
+    // Cut off and going back by itself: its card says so. Nothing for the main chat until there is an outcome.
+    if (input.resuming === true) return true
 
-    const note =
+    const written =
       input.note ??
-      (await this.endNote({ id: input.id, label, state, result: input.result, reason: input.reason, pushes, minutes: Math.max(0, Math.round((endedAt - startedAt) / MINUTE_MS)), lastStep, said: run?.lastSaid ?? '', resuming: input.resuming === true }))
+      (await this.endNote({ id: input.id, label, state, result: input.result, reason: input.reason, pushes, minutes: Math.max(0, Math.round((endedAt - startedAt) / MINUTE_MS)), lastStep, said: run?.lastSaid ?? '', resuming: false }))
+    // Kept in memory as the run goes: the end of a helper never reads its steps back.
+    const left = leftBehindLine(run?.commands ?? [])
+    const note = left === '' ? written : `${written}\n${left}`
+    if (left !== '' && input.keepRow !== true) await this.updateMeta(input.id, { leftBehind: left }).catch(() => undefined)
 
     if (away !== '') {
       const info = JSON.stringify({ state, reason: input.reason, run: input.key })
@@ -2662,6 +2671,7 @@ export class HelperManager implements HelperHost {
         const named = siteFromCall(event.call.name, event.call.input as Record<string, unknown>)
         if (named !== '') run.site = named
         const started = runStarted(event.call)
+        if (started !== null && (started.kind === 'shell' || started.kind === 'code')) run.commands = [...(run.commands ?? []).slice(-399), started.input]
         this.runStarts.set(event.call.id, Date.now())
         const row = await this.store.upsert('chat_item', {
           kind: 'activity',

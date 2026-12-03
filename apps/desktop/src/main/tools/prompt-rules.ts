@@ -11,9 +11,9 @@ import { enumOf, schema, str, type PromptRuleRow, type Tool } from '@agent/core'
 
 import type { DataStore } from '../runtime/data'
 import { agentWriter } from '../memory/history'
-import { activeRules, editedRule, findRule, newRule, removedRule, RULE_MAX_CHARS, shortId } from '../../shared/prompt-rules'
+import { activeRules, editedRule, findRule, holdText, holdTopic, isHold, newRule, removedRule, RULE_MAX_CHARS, shortId } from '../../shared/prompt-rules'
 
-const ACTIONS = ['list', 'add', 'edit', 'remove', 'history'] as const
+const ACTIONS = ['list', 'add', 'edit', 'remove', 'history', 'pause', 'resume'] as const
 
 export function promptRuleTools(store: DataStore, now: () => number = Date.now): Tool[] {
   return [
@@ -21,11 +21,11 @@ export function promptRuleTools(store: DataStore, now: () => number = Date.now):
       spec: {
         name: 'prompt_rules',
         description:
-          "The user's standing instructions, part of every agent's system prompt from the next run on (main agent, project chats, helpers, routines, on every device). Use it when the user says \"update the system prompt\", \"add a rule\", \"from now on always/never...\". action list: every rule with its id; add: a new rule (text, reason); edit: change one (id, text, reason); remove: take one out (id, reason); history: one rule's versions (id). Write a rule as a short instruction to every agent, in the user's own meaning. No approval needed; the chat shows what changed. Rules never switch off the app's own approvals.",
+          "The user's standing instructions, part of every agent's system prompt from the next run on (main agent, project chats, helpers, routines, on every device). Use it when the user says \"update the system prompt\", \"add a rule\", \"from now on always/never...\". action list: every rule with its id; add: a new rule (text, reason); edit: change one (id, text, reason); remove: take one out (id, reason); history: one rule's versions (id). Write a rule as a short instruction to every agent, in the user's own meaning. No approval needed; the chat shows what changed. Rules never switch off the app's own approvals. A PAUSE or STOP decision from the user (\"pause SEI\", \"stop all LondaCorp work\"): record it at once with action pause (text: what is paused); it reaches running work on every device. action resume (text: what, or id) lifts it.",
         schema: schema(['action'], {
           action: enumOf('What to do', ...ACTIONS),
           id: str('The rule id (or its first 8 characters) for edit, remove and history'),
-          text: str('add and edit: the rule, as an instruction to every agent'),
+          text: str('add and edit: the rule, as an instruction to every agent. pause and resume: what is paused, a few words'),
           reason: str('Why, in a few words (kept in its history)'),
         }),
       },
@@ -43,6 +43,27 @@ export function promptRuleTools(store: DataStore, now: () => number = Date.now):
           return active.map((row) => `#${shortId(row.id)} ${row.text}${row.reason === '' ? '' : ` (why: ${row.reason})`}`).join('\n')
         }
 
+        if (action === 'pause') {
+          if (text === '') return 'Pass what is paused in text.'
+          const wanted = holdText(text.slice(0, 300))
+          const same = activeRules(rows).find((row) => row.text.toLowerCase() === wanted.toLowerCase())
+          if (same !== undefined) return `That is already paused (#${shortId(same.id)}).`
+          const saved = await store.upsert('prompt_rule', newRule(wanted, reason, by, now()))
+          await ctx.activity(`Paused: ${clip(holdTopic(wanted), 120)}`, { tool: 'prompt_rules', line: true })
+          return `Paused (rule #${shortId(saved.id)}). Every device is told as it syncs; running work is told to stop.`
+        }
+
+        if (action === 'resume') {
+          const holds = activeRules(rows).filter((row) => isHold(row.text))
+          const byId = id === '' ? null : findRule(holds, id)
+          const matches = byId !== null ? [byId] : text === '' ? [] : holds.filter((row) => holdTopic(row.text).toLowerCase().includes(text.toLowerCase()))
+          if (matches.length !== 1) return holds.length === 0 ? 'Nothing is paused.' : `Say which pause to lift: ${holds.map((row) => `#${shortId(row.id)} ${holdTopic(row.text)}`).join('; ')}`
+          const change = removedRule(matches[0]!, reason, by, now())
+          if (change !== null) await store.upsert('prompt_rule', change)
+          await ctx.activity(`Resumed: ${clip(holdTopic(matches[0]!.text), 120)}`, { tool: 'prompt_rules', line: true })
+          return `The pause on "${holdTopic(matches[0]!.text)}" is lifted.`
+        }
+
         if (action === 'add') {
           if (text === '') return 'Pass the rule in text.'
           if (text.length > RULE_MAX_CHARS) return `A rule is at most ${RULE_MAX_CHARS} characters; split it or say it shorter.`
@@ -54,7 +75,7 @@ export function promptRuleTools(store: DataStore, now: () => number = Date.now):
         }
 
         const row = findRule(rows, id)
-        if (action !== 'edit' && action !== 'remove' && action !== 'history') return 'action must be list, add, edit, remove or history.'
+        if (action !== 'edit' && action !== 'remove' && action !== 'history') return 'action must be list, add, edit, remove, history, pause or resume.'
         if (id === '') return 'Pass the rule id (prompt_rules list shows them).'
         if (row === null) return `No rule #${id}. prompt_rules list shows the ids.`
 

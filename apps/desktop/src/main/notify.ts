@@ -54,13 +54,28 @@ export class Notifier {
   /** The notification showing for each chat, so a second reply in it replaces the first instead of stacking. */
   private readonly replies = new Map<string, NotificationHandle>()
 
+  private readonly alerted = new Set<string>()
+
   constructor(deps: NotifierDeps) {
     this.deps = deps
   }
 
   /** A question or approval card is waiting. */
   needsYou(itemId: string, title: string, body: string): boolean {
-    return this.show(title, body, { view: 'chat', id: itemId })
+    // One alert per card, however many paths tell of it (its run, its synced row).
+    const key = `card:${itemId}`
+    if (this.alerted.has(key)) return false
+    const shown = this.show(title, body, { view: 'chat', id: itemId }, key)
+    if (shown) {
+      this.alerted.add(key)
+      if (this.alerted.size > 500) this.alerted.delete(this.alerted.values().next().value as string)
+    }
+    return shown
+  }
+
+  /** The card was answered or closed, here or on another device: its alert leaves. */
+  settleCard(itemId: string): void {
+    this.drop(`card:${itemId}`)
   }
 
   /**

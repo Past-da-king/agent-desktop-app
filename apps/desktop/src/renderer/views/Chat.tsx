@@ -1,4 +1,5 @@
 import { senderBody } from '../../shared/sender'
+import { isCardRow, isLiveCard } from '../../shared/card-state'
 import { ApprovalContext } from '../ui/ApprovalContext'
 import { VoiceNote } from '../voice/VoiceNote'
 import { PROFILE_COLORS, fileSizeLabel, type Attachment, type ChatItem, type ProfileColor, type ProjectIcon } from '@agent/core'
@@ -149,16 +150,14 @@ function ActivityRow({ item, idle = false }: { item: ChatItem; /** Nothing is wo
 
 type Segment = { kind: 'item'; item: ChatItem } | { kind: 'tools'; id: string; items: ChatItem[] }
 
-/** An approval the person already answered: history, so it folds in with the tool steps. */
-function decidedApproval(item: ChatItem): boolean {
-  if (item.kind !== 'approval') return false
-  const decision = metaText(parseMeta(item.meta), 'decision')
-  return decision === 'approve' || decision === 'decline'
+/** A card that no longer stands (approved, declined, answered, or closed by itself): history, folded with the steps. */
+function settledCard(item: ChatItem): boolean {
+  return isCardRow(item) && !isLiveCard(item)
 }
 
-/** A step for the folded row: a tool step, or an answered approval. */
+/** A step for the folded row: a tool step, or a settled card. */
 function isStep(item: ChatItem): boolean {
-  return (item.kind === 'activity' && !isChangeLine(item)) || decidedApproval(item)
+  return (item.kind === 'activity' && !isChangeLine(item)) || settledCard(item)
 }
 
 /** An activity a tool marked `line` (prompt_rules: what changed in his standing instructions): shown on its own. */
@@ -166,7 +165,7 @@ export function isChangeLine(item: ChatItem): boolean {
   return item.kind === 'activity' && parseMeta(item.meta)['line'] === true
 }
 
-/** Back-to-back tool steps (and answered approvals) become ONE row: the live step while it runs, then a summary. */
+/** Back-to-back tool steps (and settled cards) become ONE row: the live step while it runs, then a summary. */
 function segmentsOf(messages: ChatItem[]): Segment[] {
   const out: Segment[] = []
   for (const item of messages) {
@@ -178,18 +177,30 @@ function segmentsOf(messages: ChatItem[]): Segment[] {
   return out
 }
 
-/** One answered approval, as a small line. */
-function ApprovalLine({ item }: { item: ChatItem }): JSX.Element {
+type CardEnd = 'approved' | 'declined' | 'answered' | 'closed'
+
+function cardEnd(item: ChatItem): CardEnd {
   const meta = parseMeta(item.meta)
-  const approved = metaText(meta, 'decision') === 'approve'
-  const details = metaText(meta, 'details').trim()
+  if (item.kind === 'question') return metaText(meta, 'answer') !== '' ? 'answered' : 'closed'
+  const decision = metaText(meta, 'decision')
+  return decision === 'approve' ? 'approved' : decision === 'decline' ? 'declined' : 'closed'
+}
+
+const END_WORD: Record<CardEnd, string> = { approved: 'Approved', declined: 'Declined', answered: 'Answered', closed: 'Closed' }
+
+/** One settled card, as a small line. What it asked and what was said stay one tap away. */
+function CardLine({ item }: { item: ChatItem }): JSX.Element {
+  const meta = parseMeta(item.meta)
+  const end = cardEnd(item)
+  const approved = end === 'approved' || end === 'answered'
+  const details = (end === 'answered' ? `You picked ${metaText(meta, 'answer')}.` : end === 'closed' ? [metaText(meta, 'closedWhy'), metaText(meta, 'details')].filter(Boolean).join('\n\n') : metaText(meta, 'details')).trim()
   const line = (
     <>
       <i>
         <Icon name={approved ? 'check' : 'x'} size={14} />
       </i>
       <span>
-        <b>{approved ? 'Approved' : 'Declined'}</b> {metaText(meta, 'summary') || item.text}
+        <b>{END_WORD[end]}</b> {metaText(meta, 'summary') || item.text}
       </span>
     </>
   )
@@ -207,25 +218,30 @@ function ApprovalLine({ item }: { item: ChatItem }): JSX.Element {
 }
 
 function StepRow({ item, idle }: { item: ChatItem; idle: boolean }): JSX.Element {
-  return item.kind === 'approval' ? <ApprovalLine item={item} /> : <ActivityRow item={item} idle={idle} />
+  return isCardRow(item) ? <CardLine item={item} /> : <ActivityRow item={item} idle={idle} />
 }
 
 const ToolSteps = memo(function ToolSteps({ items, live, idle }: { items: ChatItem[]; live: boolean; /** The chat neither works nor waits on a card. */ idle: boolean }): JSX.Element {
   const [open, setOpen] = useState(false)
-  const statuses = items.map((item) => (item.kind === 'approval' ? 'done' : metaText(parseMeta(item.meta), 'status') || 'done'))
+  const statuses = items.map((item) => (isCardRow(item) ? 'done' : metaText(parseMeta(item.meta), 'status') || 'done'))
   const running = live && statuses.includes('running')
   // A command that ran but exited non-zero failed too, even though the tool itself worked.
   const failed = items.filter(
     (item, index) => statuses[index] === 'error' || runFromMeta(parseMeta(item.meta))?.state === 'failed',
   ).length
-  const approvals = items.filter((item) => item.kind === 'approval')
-  const tools = items.length - approvals.length
-  const approvedCount = approvals.filter((item) => metaText(parseMeta(item.meta), 'decision') === 'approve').length
-  const declined = approvals.length - approvedCount
+  const cards = items.filter(isCardRow)
+  const tools = items.length - cards.length
+  const count = (end: CardEnd): number => cards.filter((item) => cardEnd(item as ChatItem) === end).length
+  const approvedCount = count('approved')
+  const declined = count('declined')
+  const answered = count('answered')
+  const closed = count('closed')
   const parts = [
     tools > 0 ? `Used ${tools} ${tools === 1 ? 'tool' : 'tools'}` : '',
     approvedCount > 0 ? `${approvedCount} approved` : '',
     declined > 0 ? `${declined} declined` : '',
+    answered > 0 ? `${answered} answered` : '',
+    closed > 0 ? `${closed} closed` : '',
     failed > 0 ? `${failed} failed` : '',
   ].filter((part) => part !== '')
   // The folded line still shows a snippet of what was run: a failed run first, else the last command or program.

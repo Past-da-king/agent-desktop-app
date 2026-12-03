@@ -1526,6 +1526,10 @@ export interface HelperCardInfo {
   steps: Array<{ text: string; status: string; at: number }>
   /** A project chat that is done and waits on the person (its agent spoke last). Absent from older computers. */
   waiting?: boolean
+  /** The last real thing it did and when (null or absent: nothing yet, or an older computer). */
+  action?: { kind: string; text: string; at: number } | null
+  /** Set after 10 minutes of nothing, or when handed-over work never started. */
+  stall?: { kind: 'stalled' | 'never-started'; minutes: number; label: string } | null
   /** When its group last moved; a card closed at or after this stays closed. Absent from older computers. */
   activityAt?: number
   /** A project chat card: the chat's name (the person's first message in it). Absent from older computers. */

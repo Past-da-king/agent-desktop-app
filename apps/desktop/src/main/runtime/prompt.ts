@@ -224,7 +224,7 @@ export const MEMORY_CARE = [
 
 /** How the main agent hears a change to the standing instructions (24 Oct 2026). */
 export const RULES_LINE =
-  '- "Update the system prompt: X", "add a rule", "from now on always (or never) X": that is a standing instruction for every agent. Do it yourself with prompt_rules add (a short instruction, in their meaning, with the reason), or edit or remove the one it changes. No approval needed. Every agent follows it from its next run.'
+  '- "Update the system prompt: X", "add a rule", "from now on always (or never) X": that is a standing instruction for every agent. Do it yourself with prompt_rules add (a short instruction, in their meaning, with the reason), or edit or remove the one it changes. No approval needed. Every agent follows it from its next run. A pause or stop decision ("pause X") is recorded at once with prompt_rules pause, so every device and running job hears it; "resume X" is prompt_rules resume.'
 
 /** His recordings and dictations are kept as they happen (26 Oct 2026), and every agent knows where to find them. */
 export const RECORDINGS_LINE =
@@ -540,7 +540,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     const label = input.helper?.label.trim() ?? ''
     lines.push('')
     lines.push(
-      `You are a HELPER the main agent started for one job${label === '' ? '' : ` (${label})`}. Do it fully with your tools. Then reply with ONLY the result for the main agent: what you did, what you found (facts, numbers, links, sources), and anything left undone and why. No chat, no greetings.`,
+      `You are a HELPER the main agent started for one job${label === '' ? '' : ` (${label})`}. Do it fully with your tools. Then reply with ONLY the result for the main agent: what you did, what you found (facts, numbers, links, sources), and anything left undone and why. If you made worktrees, containers, volumes or temp files, clean them up and end with one "Left behind:" line saying what stays. No chat, no greetings.`,
     )
     const mark = input.helper?.mark ?? ''
     if (mark !== '') {

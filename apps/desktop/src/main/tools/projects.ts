@@ -5,6 +5,9 @@ import { requestById, requestFor } from '../runtime/request-source'
  * project chat can write back to the main thread with message_main. A message between them shows in the receiving
  * chat labelled with who sent it, and runs that chat's turn like a message from the person.
  */
+import { NOISE_REFUSAL, isNoiseReport } from '../../shared/noise'
+import { commandsOf, leftBehindLine } from '../runtime/left-behind'
+import { listWhere } from '../runtime/data'
 import { mkdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -258,10 +261,20 @@ function messageMain(deps: ProjectToolDeps): Tool {
       if (project === null && !ctx.owner?.startsWith('helper:') && ctx.owner !== 'routine') return 'You are in the main thread already; just answer the user.'
       const message = text(input['message'])
       if (message === '') return 'Pass the message.'
-      await deps.post(MAIN_CHAT, message, project === null || ctx.owner?.startsWith('helper:') || ctx.owner === 'routine' ? toolVia(ctx) : { from: 'project', id: project.id, name: project.name, chat, title: await titleOfChat(deps.store, chat), icon: project.icon })
+      if (isNoiseReport(message)) return NOISE_REFUSAL
+      // A project chat's report carries what its commands left behind.
+      const left = project === null || ctx.owner?.startsWith('helper:') || message.includes('Left behind') ? '' : await leftBehindOfChat(deps.store, chat)
+      await deps.post(MAIN_CHAT, left === '' ? message : `${message}\n${left}`, project === null || ctx.owner?.startsWith('helper:') || ctx.owner === 'routine' ? toolVia(ctx) : { from: 'project', id: project.id, name: project.name, chat, title: await titleOfChat(deps.store, chat), icon: project.icon })
       return 'Sent to the main agent.'
     },
   }
+}
+
+async function leftBehindOfChat(store: ProjectToolDeps['store'], chat: string): Promise<string> {
+  const rows = await listWhere(store, 'chat_item', { kind: 'activity', chat }).catch(() => [])
+  const line = leftBehindLine(commandsOf(rows))
+  // Only worth a line when something is left.
+  return line.startsWith('Left behind (') ? line : ''
 }
 
 /** Who is sending: the main agent from the main thread, else the project the sending chat belongs to. */

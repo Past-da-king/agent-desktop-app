@@ -26,6 +26,12 @@ import { ProjectTile } from '../ui/ProjectTile'
 import { runFromMeta } from '../../shared/run-record'
 import { RunStep } from '../views/RunStep'
 
+/** "now", "4 min ago", "2 h ago": how long since its last real action. */
+export function ago(at: number, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000))
+  return minutes < 1 ? 'now' : minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`
+}
+
 function stateLabel(helper: HelperView): { label: string; tone: string; icon: IconName } {
   const held = helperHold(helper)
   if (held !== null) return held.kind === 'paused' ? { label: 'Paused', tone: 'warn', icon: 'clock' } : { label: 'Queued', tone: 'mute', icon: 'clock' }
@@ -95,10 +101,16 @@ function useStop(): { stopping: string | null; stop: (id: string) => void } {
 export function usePanelCards(): HelperCard[] {
   const items = useCalmEntity('chat_item')
   const projects = useEntity('project')
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setTick((value) => value + 1), 30_000)
+    return () => clearInterval(timer)
+  }, [])
   const runs = useChats((state) => state.runs)
   return useMemo(
     () => helperCards(items, projects, { running: (chat) => runs[chat]?.running === true, now: Date.now(), staleAfterMs: HELPER_STALE_MS }),
-    [items, projects, runs],
+    // `tick`: a stall appears when nothing changes, so the list is built again every 30 s.
+    [tick, items, projects, runs],
   )
 }
 
@@ -214,7 +226,13 @@ export function HelperCardList({
   )
 
   const cardRow = ({ card, level, subs, open: subsOpen }: FoldedCard<HelperCard>): JSX.Element => {
-    const s = asking.has(card.id) ? { label: 'Needs you', tone: 'warn' } : card.waiting ? { label: 'Your turn', tone: 'ok' } : stateLabel(card)
+    const s = asking.has(card.id)
+      ? { label: 'Needs you', tone: 'warn' }
+      : card.stall !== null
+        ? { label: card.stall.kind === 'stalled' ? 'Stalled' : 'Not started', tone: 'warn' }
+        : card.waiting
+          ? { label: 'Your turn', tone: 'ok' }
+          : stateLabel(card)
     const target = cardTarget(card)
     // Every run at work has its stop on its card (28 Oct 2026: a routine and a background script ran unseen and
     // could only be stopped by killing processes). A project chat stops its own run; anything else by its id.
@@ -238,7 +256,15 @@ export function HelperCardList({
                 {card.model !== '' ? <span className="hp-model" title={`Runs on ${card.model}`}>{card.model}</span> : null}
               </b>
               {where !== '' ? <span className="hp-where">{where}</span> : null}
-              <span className={card.state === 'working' ? 'hp-line' : 'hp-line idle'}>{card.line}</span>
+              {/* A card that shows its last action says the step once, there. */}
+              {card.action !== null && (card.state === 'working' || card.stall !== null) && !card.waiting ? null : <span className={card.state === 'working' ? 'hp-line' : 'hp-line idle'}>{card.line}</span>}
+              {card.stall !== null ? <span className="hp-stall">{card.stall.label}</span> : null}
+              {card.action !== null && (card.state === 'working' || card.stall !== null) && !card.waiting ? (
+                <span className="hp-act" data-kind={card.action.kind} title={card.action.text}>
+                  <span>{card.action.text}</span>
+                  <time dateTime={new Date(card.action.at).toISOString()}>{ago(card.action.at)}</time>
+                </span>
+              ) : null}
               {target.kind === 'project-chat' && card.state === 'working' && card.steps.length > 1 ? (
                 <span className="hp-steps-mini" aria-label="Its newest steps">
                   {card.steps

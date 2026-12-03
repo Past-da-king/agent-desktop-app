@@ -83,6 +83,7 @@ export class HelperFeed {
   private last: HelperCardsSnapshot = { seq: 0, at: 0, cards: [] }
   private lastJson = ''
   private disposed = false
+  private watch: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly deps: HelperFeedDeps) {}
 
@@ -106,6 +107,8 @@ export class HelperFeed {
     this.disposed = true
     this.offChange?.()
     this.offChange = null
+    if (this.watch !== null) clearInterval(this.watch)
+    this.watch = null
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
   }
@@ -114,6 +117,9 @@ export class HelperFeed {
     if (this.started === null) {
       this.offChange = this.deps.store.onChange((change) => this.onChange(change))
       this.started = this.load()
+      // A stall happens when nothing changes: the list is looked at again each minute.
+      this.watch = setInterval(() => this.schedule(), 60_000)
+      this.watch.unref?.()
     }
     return this.started
   }

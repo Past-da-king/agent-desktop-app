@@ -6,6 +6,8 @@
  */
 import { EARLIER_CHATS_PROJECT, MAIN_CHAT, type ChatItem, type HelperCardInfo, type HelperCardOwner, type HelperState, type ProjectIcon, type ProjectRow } from '@agent/core'
 
+import { lastAction, STALL_AFTER_MS, stallOf, type LastAction, type Stall } from './progress'
+
 type Meta = Record<string, unknown>
 
 const metaCache = new WeakMap<object, Meta>()
@@ -213,6 +215,10 @@ export interface HelperCard extends HelperView {
    * or finishing). A card closed with its X stays away until this passes the stamp it was closed at.
    */
   activityAt: number
+  /** The last real thing it did (commit, test, file, tool) and when; null when it has done nothing yet. */
+  action: LastAction | null
+  /** Set after 10 minutes of nothing, or when handed-over work never started. */
+  stall: Stall | null
   /** A project chat's name: the person's first message in it, one line ('' when there is none). */
   chatTitle: string
 }
@@ -597,7 +603,15 @@ export function helperCards(items: ChatItem[], projects: ProjectRow[], options: 
       waiting: false,
       chatTitle: '',
       activityAt: Math.max(view.startedAt, view.endedAt ?? 0),
+      ...progressOf(view.state === 'working', view, view.activity, view.startedAt),
     }
+  }
+  /** A paused card waits for a reason it states; a queued one that waits 10 minutes has not started. */
+  function progressOf(working: boolean, view: HelperView, steps: readonly ChatItem[], since: number): { action: LastAction | null; stall: Stall | null } {
+    const action = lastAction(steps, since)
+    const held = helperHold(view)
+    if (options.now === undefined || held?.kind === 'paused') return { action, stall: null }
+    return { action, stall: stallOf({ working, startedAt: since, action: held === null ? action : null, now: options.now }) }
   }
   const byStart = (a: HelperCard, b: HelperCard): number => Number(a.queued) - Number(b.queued) || a.startedAt - b.startedAt
 
@@ -611,7 +625,11 @@ export function helperCards(items: ChatItem[], projects: ProjectRow[], options: 
     const helperWorking = inChat.some((row) => liveOf(row))
     const running = options.running?.(chat) === true || (agentRow !== undefined && helperState(metaText(agentMeta, 'state')) === 'working') || helperWorking
     const waiting = !running && said.agent > 0 && said.agent >= said.user
-    if (!running && !waiting) continue
+    // Handed work, and 10 minutes later the last message in the chat is still the brief: it never started.
+    const handedAt = agentRow === undefined ? 0 : (metaNumber(agentMeta, 'startedAt') ?? agentRow.createdAt)
+    const neverStarted =
+      !running && !waiting && handedAt > 0 && options.now !== undefined && options.now - handedAt >= STALL_AFTER_MS && options.now - handedAt < WAITING_CARD_MS && !projectChatLines(items, chat).some((line) => line.createdAt >= handedAt)
+    if (!running && !waiting && !neverStarted) continue
     // The helpers this chat started: the working ones, and the ones of its latest turn that finished (the turn began
     // with the person's newest message, or when the main agent last handed the chat work).
     const turnAt = Math.max(said.user, agentRow === undefined ? 0 : (metaNumber(agentMeta, 'startedAt') ?? agentRow.createdAt))
@@ -663,7 +681,7 @@ export function helperCards(items: ChatItem[], projects: ProjectRow[], options: 
     // The row's own state can lag (a project agent row closes a moment after the reply): what the chat does wins.
     const view: HelperView = {
       ...base,
-      state: running ? 'working' : base.state === 'working' ? 'done' : base.state,
+      state: neverStarted ? 'failed' : running ? 'working' : base.state === 'working' ? 'done' : base.state,
       result: !running && answer !== undefined && answer.createdAt >= endedAtOf(agentMeta) ? answer.text : base.result,
     }
     const line = projectLine(view, lines)
@@ -680,6 +698,9 @@ export function helperCards(items: ChatItem[], projects: ProjectRow[], options: 
       waiting,
       chatTitle: oneLine(said.title, 60),
       activityAt,
+      // This turn's lines only: an older reply says nothing about the work handed over now.
+      ...progressOf(running && helpersWorking === 0, view, lines, turnAt),
+      ...(neverStarted ? { line: 'The brief has had no answer', action: null, stall: stallOf({ working: true, startedAt: handedAt, action: null, now: options.now ?? 0 }) } : {}),
     }
     groups.push({ head, children })
   }
@@ -736,7 +757,10 @@ export function cardInfo(card: HelperCard): HelperCardInfo {
     label: card.label,
     state: card.state,
     queued: card.queued,
-    line: oneLine(card.line),
+    // A linked device that does not draw the flag yet still reads it on the line.
+    line: card.stall === null ? oneLine(card.line) : oneLine(`${card.stall.label}. ${card.line}`),
+    action: card.action,
+    stall: card.stall,
     done: card.state === 'working' ? '' : oneLine(card.result) || oneLine(card.summary) || (card.state === 'done' ? 'Done' : 'Did not finish'),
     depth: card.depth,
     projectChat: card.projectChat,
