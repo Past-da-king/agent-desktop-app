@@ -18,7 +18,7 @@ import { Store } from '../src/main/db'
 import { HelperManager } from '../src/main/runtime/helpers'
 import { Runner } from '../src/main/runtime/runner'
 import { isBackgroundRow, rowVisibility } from '../src/shared/sender'
-import { backgroundLineAfter, backgroundLineLabel, backgroundRowsOf, threadRowsOf } from '../src/renderer/lib/chat-rows'
+import { backgroundLineAfter, backgroundLineLabel, backgroundRowsOf, splitThreadRows, threadRowsOf } from '../src/renderer/lib/chat-rows'
 import { secretsView, settingsView } from './support'
 
 const READY = { hasKey: true, mode: 'api_key' as const, provider: 'openai' as const, model: 'fake-model', allowHttp: true, notifications: false }
@@ -223,6 +223,14 @@ describe('the conversation the chat draws', () => {
   it('still leaves helper steps out of both (they live in the side panel)', () => {
     expect(threadRowsOf(all, MAIN_CHAT).some((item) => item.id === 's1')).toBe(false)
     expect(backgroundRowsOf(all, MAIN_CHAT).some((item) => item.id === 's1')).toBe(false)
+  })
+
+  it('the one pass the chat view makes agrees with the two pickers', () => {
+    // The view takes both lists from one pass over the rows (the real main chat holds 152,000); they must not drift.
+    const split = splitThreadRows(all, MAIN_CHAT)
+    expect(split.foreground.map((item) => item.id)).toEqual(threadRowsOf(all, MAIN_CHAT).map((item) => item.id))
+    expect(split.background.map((item) => item.id)).toEqual(backgroundRowsOf(all, MAIN_CHAT).map((item) => item.id))
+    expect(splitThreadRows(all, 'another-chat')).toEqual({ foreground: [], background: [] })
   })
 
   it('puts the quiet line where the rows were left out, and words it plainly', () => {

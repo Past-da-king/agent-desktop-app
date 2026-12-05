@@ -11,7 +11,7 @@ import { cardFailText, openCards } from '../lib/cards'
 import { attachmentsFromMeta, isImageFile } from '../lib/files'
 import { helperView, type HelperView } from '../lib/helpers'
 import { helperHold } from '../../shared/helper-cards'
-import { backgroundLineAfter, backgroundLineLabel, backgroundRowsOf, chatIsIdle, helperStepRowsOf, mergeRows, rowsSelector, shownStepStatus, threadRowsOf } from '../lib/chat-rows'
+import { backgroundLineAfter, backgroundLineLabel, chatIsIdle, helperStepRowsOf, mergeRows, pairSelector, rowsSelector, shownStepStatus, splitThreadRows } from '../lib/chat-rows'
 import { showWaitingCard } from '../lib/needs-you'
 import { countNewMessages, newBelowLabel } from '../lib/new-below'
 import { isDivider, threadItems, threadTitle } from '../lib/thread'
@@ -1011,8 +1011,7 @@ function EarlierRows({ above, earlier, onMore, onEarlier }: { above: number; ear
   return <EarlierChats count={earlier} onShow={onEarlier} />
 }
 
-const pickThread = rowsSelector(threadRowsOf)
-const pickBackground = rowsSelector(backgroundRowsOf)
+const pickThread = pairSelector(splitThreadRows)
 const pickSteps = rowsSelector(helperStepRowsOf)
 const NO_ROWS: ChatItem[] = []
 
@@ -1058,9 +1057,11 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
   // Only this chat's rows: every other chat keeps running on its own and shows in the rail.
   // Two selections of the window's rows (lib/chat-rows.ts): the conversation, and helper steps only while a side run
   // is shown. A helper's step, or a row of another chat, changes neither, so the thread is not worked out again.
-  const threadRows = useData(useShallow((state) => pickThread(state.rows.chat_item, openChat)))
+  // One pass over the window's rows gives both the conversation and its background (lib/chat-rows.ts).
+  const split = useData(useShallow((state) => pickThread(state.rows.chat_item, openChat)))
+  const threadRows = split.foreground
   // Kept out of the conversation, counted by one quiet line, drawn inline only when he asks (Settings, or that line).
-  const backgroundRows = useData(useShallow((state) => pickBackground(state.rows.chat_item, openChat)))
+  const backgroundRows = split.background
   const showsSideRun = useMemo(() => threadRows.some(isSideRun), [threadRows])
   const stepRows = useData(useShallow((state) => (showsSideRun ? pickSteps(state.rows.chat_item, openChat) : NO_ROWS)))
   const items = useMemo(() => mergeRows(threadRows, stepRows), [threadRows, stepRows])

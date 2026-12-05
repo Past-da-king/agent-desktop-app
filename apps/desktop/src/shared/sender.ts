@@ -226,8 +226,16 @@ export function viaVisibility(via: ChatVia): ChatVisibility {
 /**
  * Where one stored row belongs. The stored flag wins; with none, the sender decides: the anchored envelope the row
  * begins with (legacyVia), the meta's via, or an older build's flat meta.from. Anything else is foreground.
+ *
+ * The answer is remembered per row object: the chat filters its rows on every change and the real main chat holds
+ * 152,000 of them, while a row that did not change keeps its object (lib/patch.ts). Reading its meta again would cost
+ * a JSON.parse per row per change for an answer that cannot have moved.
  */
+const PLACES = new WeakMap<object, ChatVisibility>()
+
 export function rowVisibility(row: { text: string; meta?: string; visibility?: ChatVisibility }): ChatVisibility {
+  const known = PLACES.get(row)
+  if (known !== undefined) return known
   let meta: Record<string, unknown> = {}
   try {
     const parsed: unknown = JSON.parse(row.meta ?? '{}') as unknown
@@ -236,9 +244,14 @@ export function rowVisibility(row: { text: string; meta?: string; visibility?: C
     // A damaged meta still permits envelope recovery below, as senderOfRow does.
   }
   const stored = meta['visibility'] ?? row.visibility
-  if (stored === 'background' || stored === 'foreground') return stored
-  const via = legacyVia(row.text.trim()) ?? senderOfMeta(meta)
-  return via === null ? 'foreground' : viaVisibility(via)
+  let where: ChatVisibility
+  if (stored === 'background' || stored === 'foreground') where = stored
+  else {
+    const via = legacyVia(row.text.trim()) ?? senderOfMeta(meta)
+    where = via === null ? 'foreground' : viaVisibility(via)
+  }
+  PLACES.set(row, where)
+  return where
 }
 
 /** Is this row background (kept, given to the model, not drawn as part of the conversation)? */
