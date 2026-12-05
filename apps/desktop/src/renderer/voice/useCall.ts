@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import { agent } from '../bridge'
 import { refreshEntity } from '../state/useData'
 import { MicError, Player, startCapture, type Capture } from './audio'
+import { EchoGate } from './echo-gate'
 
 interface CallStore {
   open: boolean
@@ -25,6 +26,8 @@ interface CallStore {
 
 let capture: Capture | null = null
 let player: Player | null = null
+/** The agent's own voice through the speakers is not his: see echo-gate.ts. One per call. */
+let gate: EchoGate | null = null
 let off: (() => void) | null = null
 const preview = agent.platform === 'web' && agent.remote === undefined
 
@@ -69,6 +72,10 @@ function onEvent(event: CallEvent): void {
     case 'caption':
       set((current) => {
         const index = current.lines.findIndex((line) => line.id === event.line.id)
+        // An empty finished line is one the agent was hearing itself say: it goes, rather than sit there as his words.
+        if (event.final && event.line.text.trim() === '') {
+          return index < 0 ? {} : { lines: current.lines.filter((line) => line.id !== event.line.id) }
+        }
         if (index < 0) return { lines: [...current.lines, event.line] }
         const lines = current.lines.slice()
         lines[index] = event.line
@@ -87,6 +94,12 @@ function stopAudio(): void {
   capture = null
   player?.close()
   player = null
+  gate?.reset()
+}
+
+/** How many microphone chunks the echo gate kept back on this call. */
+export function echoDroppedChunks(): number {
+  return gate?.dropped ?? 0
 }
 
 export const useCall = create<CallStore>((set, get) => ({
@@ -115,9 +128,15 @@ export const useCall = create<CallStore>((set, get) => ({
       return
     }
     set({ startedAt: Date.now() })
+    gate = new EchoGate()
+    const current = gate
     try {
       capture = await startCapture((pcm) => {
-        if (!useCall.getState().muted) agent.voice.callAudio(pcm)
+        if (useCall.getState().muted) return
+        // Out loud, the speakers come back through the microphone. What follows the speaker is ours, not his, so it
+        // never reaches Gemini: no barge-in on its own sentence, no "you" turn he never said.
+        if (current.judge(pcm, player?.level() ?? 0) === 'own') return
+        agent.voice.callAudio(pcm)
       })
     } catch (error) {
       // The preview has no microphone to speak of; the scripted call runs without it.
@@ -129,10 +148,11 @@ export const useCall = create<CallStore>((set, get) => ({
 
   hangUp: async () => {
     if (!get().open) return
+    const dropped = echoDroppedChunks()
     stopAudio()
     set({ open: false })
     try {
-      await agent.voice.callEnd()
+      await agent.voice.callEnd(dropped)
     } finally {
       off?.()
       off = null

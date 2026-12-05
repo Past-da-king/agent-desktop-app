@@ -75,7 +75,7 @@ export function registerVoiceIpc(
   ipcMain.handle(CHANNELS.voice.callMute, async (_event, muted) => {
     voice.callMute(muted === true)
   })
-  ipcMain.handle(CHANNELS.voice.callEnd, async () => voice.callEnd())
+  ipcMain.handle(CHANNELS.voice.callEnd, async (_event, dropped) => voice.callEnd(typeof dropped === 'number' && Number.isFinite(dropped) ? dropped : 0))
 
   // A window that records by itself (a linked device's message box mic) keeps its recording here as it happens.
   ipcMain.handle(CHANNELS.voice.recordStart, async (_event, info) => {

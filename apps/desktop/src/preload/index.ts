@@ -280,7 +280,7 @@ const api: AgentApi = {
       ipcRenderer.send(CHANNELS.voice.callAudio, pcm)
     },
     callMute: (muted) => call<void>(CHANNELS.voice.callMute, muted),
-    callEnd: () => call<CallSummary | null>(CHANNELS.voice.callEnd),
+    callEnd: (droppedChunks) => call<CallSummary | null>(CHANNELS.voice.callEnd, droppedChunks),
     onCall: (callback) => on<CallEvent>(EVENTS.voiceCall, callback),
     recordStart: (info) => call<string | null>(CHANNELS.voice.recordStart, info),
     recordChunk: (id, pcm) => call<void>(CHANNELS.voice.recordChunk, id, pcm),

@@ -402,7 +402,11 @@ export class VoiceService {
     this.call?.mute(muted)
   }
 
-  async callEnd(): Promise<CallSummary | null> {
+  /**
+   * Ends the call and writes its transcript. `droppedChunks` is how many microphone chunks the window's echo gate
+   * (renderer/voice/echo-gate.ts) kept back as the agent's own voice; it is recorded with the call.
+   */
+  async callEnd(droppedChunks = 0): Promise<CallSummary | null> {
     const session = this.call
     if (session === null) return null
     this.call = null
@@ -423,6 +427,8 @@ export class VoiceService {
         lines: lines.map((line) => ({ who: line.who, text: line.text, at: line.at })),
         visuals: this.visuals.length,
         handoffs: this.handoffs,
+        // What the two echo belts kept out of this call (5 Dec 2026): his own voice back through the speakers.
+        echo: { transcripts: session.echoDropped, chunks: Math.max(0, Math.round(droppedChunks)) },
       }),
     })
     this.deps.emit({ type: 'state', state: 'ended' })
