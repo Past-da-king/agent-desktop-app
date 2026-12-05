@@ -34,6 +34,7 @@ import {
   type AgentEvent,
   type RowInput,
   type ChatEvent,
+  type ChatVisibility,
   type Decision,
   type LlmProvider,
   type Msg,
@@ -227,7 +228,7 @@ export interface HelperManagerDeps {
   /** Everything that acts: the worker toolset, without delegate and helper_*. */
   workerTools: Tool[]
   /** A finished helper's result, handed to the main agent of the chat that started it as a new turn. */
-  deliver: (text: string, chat?: string) => Promise<void> | void
+  deliver: (text: string, chat?: string, visibility?: ChatVisibility) => Promise<void> | void
   /** A separate run (alongside) finished: its summary block is in the chat; the chat's agent hears it next turn. */
   alongsideDone?: (chat: string, helperId: string) => Promise<void> | void
   /** `process.platform`, so the helper prompt names the computer's system. */
@@ -548,7 +549,7 @@ export class HelperManager implements HelperHost {
   private readonly profiles: ProfileLookup | null
   private readonly learnedNames: () => Record<string, string>
   private readonly workerTools: Tool[]
-  private readonly deliver: (text: string, chat?: string) => Promise<void> | void
+  private readonly deliver: (text: string, chat?: string, visibility?: ChatVisibility) => Promise<void> | void
   private readonly alongsideDone: (chat: string, helperId: string) => Promise<void> | void
   /** Passing changes to a helper's row waiting to be written (updateMeta). */
   private readonly pendingMeta = new Map<string, { patch: Record<string, unknown>; timer: NodeJS.Timeout | null }>()
@@ -2614,11 +2615,13 @@ export class HelperManager implements HelperHost {
           return
         }
       }
+      // A helper's result, its failure, its nudge and a desk's notice are agent-to-agent: background in the chat, and
+      // given to the model in full (5 Dec 2026).
       if (chat !== MAIN_CHAT && !(await this.chatExists(chat))) {
-        await this.deliver(`${note}\n\n(It was started from a chat that no longer exists, so this comes to you here.)`, MAIN_CHAT)
+        await this.deliver(`${note}\n\n(It was started from a chat that no longer exists, so this comes to you here.)`, MAIN_CHAT, 'background')
         return
       }
-      await this.deliver(note, chat)
+      await this.deliver(note, chat, 'background')
     } catch {
       // The result is already saved on the helper's card; the person can read it there.
     }

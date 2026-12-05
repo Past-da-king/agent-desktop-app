@@ -86,6 +86,13 @@
 .md-h.sub{font-size:17px;margin-top:8px}
 .u-row{align-self:flex-end;max-width:72%;display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:0}
 .u-row .u-msg{max-width:100%}
+/* A background row shown on request (Settings > Show background agent messages, or the quiet line): still there, muted
+   so it never competes with what he asked. Kept in the same place in the order, never moved to its own block. */
+.u-row.bg{opacity:.55}
+/* The one quiet line where background rows were left out: how many there are, nothing to click unless he wants them. */
+.bg-line{align-self:center;height:28px;padding:0 14px;border-radius:999px;border:1px solid var(--outline-v);background:transparent;color:var(--on-sv);font:500 12px/1 var(--font);cursor:pointer;transition:background .2s var(--effects)}
+.bg-line:hover{background:var(--s-mid)}
+.bg-line:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .u-files{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;min-width:0}
 .u-file{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:999px;background:var(--s-mid);color:var(--on-sv);font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .divider{display:flex;align-items:center;gap:12px;color:var(--on-sv);font-size:12px;padding:2px 0}

@@ -8,12 +8,44 @@
  */
 import type { ChatItem } from '@agent/core'
 
+import { isBackgroundRow } from '../../shared/sender'
+
 import { chatOf } from './chats'
 import { isHelperActivity } from './helpers'
 
-/** The rows of one chat that the conversation is made of: all of them but the steps helpers took. */
+/**
+ * The rows of one chat that the conversation is made of: all of them but the steps helpers took, and but the background
+ * rows (5 Dec 2026: a project chat's turn, a helper's result, a routine or a desk). A background row is kept, given to
+ * the model and synced exactly as before; it is simply not part of the conversation until the person asks for it
+ * (Settings > Show background agent messages, or the one quiet line under them).
+ */
 export function threadRowsOf(all: readonly ChatItem[], chat: string): ChatItem[] {
-  return all.filter((item) => chatOf(item) === chat && !isHelperActivity(item))
+  return all.filter((item) => chatOf(item) === chat && !isHelperActivity(item) && !isBackgroundRow(item))
+}
+
+/** The background rows of one chat, oldest first: kept out of the conversation, counted by its one quiet line. */
+export function backgroundRowsOf(all: readonly ChatItem[], chat: string): ChatItem[] {
+  return all.filter((item) => chatOf(item) === chat && !isHelperActivity(item) && isBackgroundRow(item))
+}
+
+/**
+ * Where the collapsed line goes: after the last drawn message that came before the newest background row (null = above
+ * them all), so it sits where the rows were left out rather than pinned to the bottom of the chat. Pure.
+ */
+export function backgroundLineAfter(drawn: readonly { id: string; createdAt: number }[], background: readonly { createdAt: number }[]): string | null {
+  const newest = background.reduce((top, row) => (row.createdAt > top ? row.createdAt : top), Number.NEGATIVE_INFINITY)
+  if (!Number.isFinite(newest)) return null
+  let after: string | null = null
+  for (const row of drawn) {
+    if (row.createdAt > newest) break
+    after = row.id
+  }
+  return after
+}
+
+/** "1 background update" / "6 background updates": the line's label, one wording for every count. */
+export function backgroundLineLabel(count: number): string {
+  return `${count} background update${count === 1 ? '' : 's'}`
 }
 
 /** The steps helpers took in one chat (drawn inside a side run's block). */

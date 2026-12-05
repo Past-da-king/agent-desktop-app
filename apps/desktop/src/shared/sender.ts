@@ -1,4 +1,4 @@
-import { PROFILE_COLORS, type ProjectIcon } from '@agent/core'
+import { PROFILE_COLORS, type ChatVisibility, type ProjectIcon } from '@agent/core'
 
 /**
  * Who really sent a message row (kind 'user'). A row with no `meta.via` is the person's own; any other sender writes
@@ -193,4 +193,55 @@ export function liveFromMeta(meta: Record<string, unknown>): LiveHandoff | null 
 export function liveLabel(live: LiveHandoff): string {
   const said = live.spoken === '' ? 'His exact words were not kept.' : `He actually said: "${live.spoken.replace(/\s+/g, ' ')}"`
   return `[Hand-off from his Live voice assistant. The request below is the assistant's own paraphrase, not his words. ${said} Your answer is read to him aloud by the assistant, so reply to him in plain spoken words.]\n`
+}
+
+// ---- background or foreground -------------------------------------------------------------------------------------
+//
+// Chat (5 Dec 2026, Ayanda): the messages the main agent gets from its own project chats, helpers, routines and desks
+// showed up as rows in HIS chat, noise like "[Helper #abc finished]" between what he actually said and the answer he
+// asked for. They are background: kept in the chat and given to the model exactly as before, but not drawn in the
+// conversation unless he turns Settings > Show background agent messages on.
+//
+// Who sent it decides, never what the text says. A message that happens to begin "From the routine list I pulled
+// earlier" is his agent talking to him, and stays visible (5 Dec 2026, measured on the real store); only the anchored
+// envelopes `legacyVia` already recovers, and the sender a row carries in its meta, decide. The flag is written where
+// the row is written (the main process, `meta.visibility`), so nothing here has to guess once it is there.
+
+/** The sender kinds that are background: the agent's own plumbing, never something he typed. */
+const BACKGROUND_SENDERS: ReadonlySet<SenderKind> = new Set<SenderKind>(['main', 'project', 'helper', 'routine', 'desk', 'worker'])
+
+/** The sender a stored row records: its meta's via, or the older build's flat `meta.from`. */
+function senderOfMeta(meta: Record<string, unknown>): ChatVia | null {
+  const via = viaFromMeta(meta)
+  if (via !== null) return via
+  const flat = meta['from']
+  return isKind(flat) ? { from: flat, name: '', chat: '' } : null
+}
+
+/** Where a row written by this sender belongs: his conversation, or the background of it. */
+export function viaVisibility(via: ChatVia): ChatVisibility {
+  return BACKGROUND_SENDERS.has(via.from) ? 'background' : 'foreground'
+}
+
+/**
+ * Where one stored row belongs. The stored flag wins; with none, the sender decides: the anchored envelope the row
+ * begins with (legacyVia), the meta's via, or an older build's flat meta.from. Anything else is foreground.
+ */
+export function rowVisibility(row: { text: string; meta?: string; visibility?: ChatVisibility }): ChatVisibility {
+  let meta: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(row.meta ?? '{}') as unknown
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) meta = parsed as Record<string, unknown>
+  } catch {
+    // A damaged meta still permits envelope recovery below, as senderOfRow does.
+  }
+  const stored = meta['visibility'] ?? row.visibility
+  if (stored === 'background' || stored === 'foreground') return stored
+  const via = legacyVia(row.text.trim()) ?? senderOfMeta(meta)
+  return via === null ? 'foreground' : viaVisibility(via)
+}
+
+/** Is this row background (kept, given to the model, not drawn as part of the conversation)? */
+export function isBackgroundRow(row: { text: string; meta?: string; visibility?: ChatVisibility }): boolean {
+  return rowVisibility(row) === 'background'
 }

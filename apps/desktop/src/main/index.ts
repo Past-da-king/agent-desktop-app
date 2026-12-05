@@ -1381,8 +1381,8 @@ async function startServices(win: BrowserWindow): Promise<void> {
     secrets,
     providerFactory: factory,
     workerTools: helperToolset,
-    deliver: async (note, chat) => {
-      if (runner !== null) await runner.deliver(note, chat)
+    deliver: async (note, chat, visibility) => {
+      if (runner !== null) await runner.deliver(note, chat, undefined, visibility)
     },
     alongsideDone: async (chat, helperId) => {
       if (runner !== null) await runner.alongsideDone(chat, helperId)
