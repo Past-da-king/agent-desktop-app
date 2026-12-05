@@ -1913,8 +1913,11 @@ export interface VoiceApi {
   /** One chunk of 16 kHz mono PCM16 from the microphone. Fire and forget. */
   callAudio(pcm: Uint8Array): void
   callMute(muted: boolean): Promise<void>
-  /** Ends the call and writes its transcript to the chat. Null when no call was live. */
-  callEnd(): Promise<CallSummary | null>
+  /**
+   * Ends the call and writes its transcript to the chat. Null when no call was live. `droppedChunks` is how many
+   * microphone chunks the window kept back as the agent's own voice through the speakers, recorded with the call.
+   */
+  callEnd(droppedChunks?: number): Promise<CallSummary | null>
   onCall(cb: (event: CallEvent) => void): Unsubscribe
   /**
    * A recording made in a window that records by itself (a linked device's message box mic) is written on the

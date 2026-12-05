@@ -12,6 +12,11 @@
  *   <- sessionResumptionUpdate { newHandle }, goAway
  *
  * The socket is injected, so tests drive the whole thing with a fake and no network.
+ *
+ * Self-echo (5 Dec 2026): out loud, the speakers feed the microphone, and Gemini transcribes the agent's own voice as
+ * the person's. On his phone that was 16 of 19 "you" turns. A finished "you" line that is the agent's own line said
+ * again within 30 s is therefore not a turn: it is dropped here, before it becomes captions, a recording or a chat row,
+ * and counted (see EchoGate in renderer/voice for the other belt, on the microphone itself).
  */
 import type { CallEvent, CallLine, CallState, JsonObject, ToolSpec } from '@agent/core'
 
@@ -48,6 +53,12 @@ export interface LiveOptions {
 
 const MAX_QUEUED_CHUNKS = 50
 const MAX_RECONNECTS = 3
+/** How many of the agent's own lines a returning "you" line is compared against. */
+export const SELF_ECHO_LINES = 8
+/** ...and how far back in time that comparison reaches. */
+export const SELF_ECHO_WINDOW_MS = 30_000
+/** A short answer of his own is always his, even a moment after the agent said the same word. */
+const ALWAYS_HIS = new Set(['yes', 'yeah', 'yep', 'no', 'nope', 'stop', 'wait', 'hold', 'ok', 'okay', 'what', 'hey', 'hi', 'hello', 'thanks', 'thank', 'please', 'sorry'])
 
 export class LiveSession {
   private readonly options: LiveOptions
@@ -65,6 +76,8 @@ export class LiveSession {
   private sequence = 0
   readonly lines: CallLine[] = []
   readonly startedAt: number
+  /** "you" lines recognised as the agent's own voice coming back through the speakers, and not treated as his. */
+  private own = 0
 
   constructor(options: LiveOptions) {
     this.options = options
@@ -82,6 +95,11 @@ export class LiveSession {
 
   get live(): boolean {
     return this.socket !== null && !this.closing
+  }
+
+  /** How many "you" lines were the agent hearing itself (reported on the call's record). */
+  get echoDropped(): number {
+    return this.own
   }
 
   /** One chunk of 16 kHz mono PCM16. Queued until the setup is accepted; dropped while muted. */
@@ -312,8 +330,47 @@ export class LiveSession {
     if (current === null) return
     const line = { ...current.line, text: current.line.text.trim() }
     if (line.text === '') return
+    if (line.who === 'you' && this.isOwnVoice(line.text)) {
+      this.own += 1
+      // The window already showed it while it was being transcribed: clear that line rather than leave it there.
+      this.options.emit({ type: 'caption', line: { ...line, text: '' }, final: true })
+      return
+    }
     this.lines.push(line)
     this.options.emit({ type: 'caption', line, final: true })
+  }
+
+  /**
+   * Is this "you" line the agent's own voice, heard back through the speakers? True when, within the last thirty
+   * seconds, one of the agent's last eight lines says the same thing: word for word, or as a piece of it (the start,
+   * the end, the middle), or nearly (most of its words, in order). A short answer of his own always passes.
+   */
+  private isOwnVoice(text: string): boolean {
+    const heard = words(text)
+    if (heard.length === 0) return false
+    if (heard.length <= 2 && heard.some((word) => ALWAYS_HIS.has(word))) return false
+    const now = this.now()
+    const said = this.agentLines()
+    for (const line of said) {
+      if (now - line.at > SELF_ECHO_WINDOW_MS) continue
+      if (sameWords(heard, words(line.text))) return true
+    }
+    return false
+  }
+
+  /** The agent's own last lines, newest first, with the one it is saying right now at the front. */
+  private agentLines(): Array<{ text: string; at: number }> {
+    const out: Array<{ text: string; at: number }> = []
+    if (this.current !== null && this.current.line.who === 'agent') {
+      out.push({ text: this.current.line.text, at: this.current.line.at })
+    }
+    for (let index = this.lines.length - 1; index >= 0 && out.length < SELF_ECHO_LINES; index -= 1) {
+      const line = this.lines[index]
+      if (line === undefined || line.who !== 'agent') continue
+      out.push({ text: line.text, at: line.at })
+      if (out.length >= SELF_ECHO_LINES) break
+    }
+    return out.slice(0, SELF_ECHO_LINES)
   }
 
   private setState(state: CallState, message?: string): void {
@@ -326,6 +383,44 @@ export class LiveSession {
     this.sequence += 1
     return `line-${this.startedAt}-${this.sequence}`
   }
+}
+
+/** The words of a line, lower case and without punctuation, for comparing one said line against another. */
+export function words(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(' ')
+    .filter((word) => word !== '')
+}
+
+/**
+ * Are these the same words? Word for word, or one a piece of the other (the start, the end, the middle), or nearly:
+ * most of the shorter one's words found in the longer, in the same order.
+ */
+export function sameWords(heard: string[], said: string[]): boolean {
+  if (heard.length === 0 || said.length === 0) return false
+  const a = heard.join(' ')
+  const b = said.join(' ')
+  if (a === b) return true
+  // A piece of the line: the transcribers cut the return into fragments, front, middle and back.
+  const shorter = a.length <= b.length ? a : b
+  const longer = a.length <= b.length ? b : a
+  if (shorter.length >= 6 && longer.includes(shorter)) return true
+  // Nearly the same: most of the shorter one's words, in order, inside the longer.
+  const small = heard.length <= said.length ? heard : said
+  const big = heard.length <= said.length ? said : heard
+  if (small.length < 2) return false
+  let at = 0
+  let found = 0
+  for (const word of small) {
+    const index = big.indexOf(word, at)
+    if (index < 0) continue
+    found += 1
+    at = index + 1
+  }
+  return found / small.length >= 0.6 && found >= 2
 }
 
 /** Transcription arrives in fragments, some with their own leading space and some without. */

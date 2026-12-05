@@ -8,6 +8,9 @@
  *     speech that already sounds like the training data (and for calls, not dictation): they pump quiet syllables up,
  *     swallow the ends of words, and squash the pitch changes an isiZulu speaker leans on. They were on by default and
  *     no test ever looked at the sound. Echo cancellation stays on, so dictating while the app is speaking still works.
+ *     (5 Dec 2026: on a Live call out loud that is not enough on its own, so the call also gates the microphone against
+ *     what the speakers are playing, echo-gate.ts, and filters the transcripts, live.ts. Here it is asked for
+ *     explicitly, including Chromium's own switches, because a constraint that is silently dropped is no cancellation.)
  *  2. Sound is taken from an AudioWorklet on its own thread, so a busy window (a chat streaming in, a repaint) can no
  *     longer stall the microphone and drop a block. The old ScriptProcessorNode ran on the main thread and lost whole
  *     buffers silently when it was busy: words that were simply never sent.
@@ -120,6 +123,9 @@ export async function startCapture(onChunk: (pcm: Uint8Array) => void): Promise<
         autoGainControl: false,
         // On: so dictating while the app reads something aloud does not put the app's own voice in the transcript.
         echoCancellation: true,
+        // Chromium's own names for the same thing: a machine whose echo cancellation is quietly a no-op is exactly the
+        // machine that hears itself on a live call, and a constraint nobody implements fails silently.
+        ...({ googEchoCancellation: true, googEchoCancellation2: true } as Record<string, unknown>),
       },
     })
   } catch {
