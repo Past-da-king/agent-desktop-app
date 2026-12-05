@@ -1068,7 +1068,7 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
   // The conversation as he asked to see it: his own rows and the agent's, plus the background ones while the setting is
   // on or the quiet line is open (in their own place in the order, muted).
   const showBackground = settings?.showBackgroundMessages ?? false
-  const conversation = useMemo(() => (showBackground || peekBackground ? mergeRows(threadRows, backgroundRows) : threadRows), [showBackground, peekBackground, threadRows, backgroundRows])
+  const conversation = useMemo(() => (showBackground || (openChat !== MAIN_CHAT && peekBackground) ? mergeRows(threadRows, backgroundRows) : threadRows), [showBackground, peekBackground, openChat, threadRows, backgroundRows])
   useEffect(() => {
     if (!loaded) void useData.getState().load('chat_item')
   }, [loaded])
@@ -1090,7 +1090,7 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
   }, [items])
   const segments = useMemo(() => segmentsOf(foldLiveHandoffs(messages)), [messages])
   // The one quiet line: nothing while the setting shows them anyway, otherwise where the rows were left out.
-  const backgroundLine = backgroundRows.length > 0 && !showBackground
+  const backgroundLine = openChat !== MAIN_CHAT && backgroundRows.length > 0 && !showBackground
   const lineAfter = useMemo(() => (backgroundLine ? backgroundLineAfter(messages, backgroundRows) : null), [backgroundLine, messages, backgroundRows])
   const lineAt = useMemo(() => {
     if (!backgroundLine) return -1

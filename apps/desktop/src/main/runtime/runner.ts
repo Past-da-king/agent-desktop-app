@@ -11,6 +11,7 @@ import { needsHim, isRoutedPending } from '../../shared/card-state'
  * show, suspends tools on question and approval cards, and keeps going across a restart: an activity
  * left running becomes "Interrupted", and a card answered later starts a fresh turn with the answer.
  */
+import { rowVisibility } from '../../shared/sender'
 import { sendScope } from './send-once'
 import { createHash, randomUUID } from 'node:crypto'
 import { liveCallSection } from './live-calls'
@@ -333,6 +334,10 @@ interface ChatLine {
   lastTurnId: string
   /** What the agent last said in this chat's running turn, for the notification when the turn ends. */
   lastSaid: string
+  /** Audience of the model turn's input; background joins do not become replies to the person. */
+  replyVisibility?: ChatVisibility
+  replyTo?: string
+  audienceReady?: Promise<void>
   sentToMain: string[]
   blockedTasks: Set<string>
 }
@@ -413,7 +418,20 @@ export class Runner {
       keyFor: (id) => keyFor({ get: (name) => this.secrets.get(name) }, id),
       now: () => this.now(),
     })
-    this.tools = deps.tools
+    this.tools = [...deps.tools, {
+      spec: {
+        name: 'message_user',
+        description: 'Address the person in the main conversation explicitly. Use only for a finished result they asked for, a decision they must make, or a problem that changes their plans. Replies to other agents stay background. Do not repeat this text in your final reply.',
+        schema: { type: 'object', properties: { text: { type: 'string', description: 'The exact user-facing message' } }, required: ['text'], additionalProperties: false },
+      },
+      run: async (input, ctx) => {
+        if ((ctx.chat ?? MAIN_CHAT) !== MAIN_CHAT || ctx.agentLabel !== 'main') return 'Only the main agent in the main chat can address the person here.'
+        const text = typeof input['text'] === 'string' ? input['text'].trim() : ''
+        if (text === '') return 'No message: text is empty.'
+        await this.render({ type: 'said', text, userFacing: true }, MAIN_CHAT)
+        return 'Message delivered to the person. Do not repeat it.'
+      },
+    }]
     this.notify = deps.notify ?? (() => undefined)
     this.notifyCard =
       deps.notifyCard ?? ((_itemId, title, body) => this.notify(title, body))
@@ -921,7 +939,19 @@ export class Runner {
   /** The notes handed over are in the run's transcript now: their rows say delivered, so a restart never resends them. */
   private async delivered(line: ChatLine): Promise<void> {
     const entries = line.taken.splice(0)
+    await this.adoptAudience(line, entries)
     await this.markDelivered(entries)
+  }
+
+  private async adoptAudience(line: ChatLine, entries: Steer[]): Promise<void> {
+    if (line.chat !== MAIN_CHAT) return
+    const rows = await Promise.all(entries.filter((entry) => entry.itemId !== undefined).map((entry) => this.store.get('chat_item', entry.itemId!)))
+    const own = rows.find((row) => row !== null && rowVisibility(row) === 'foreground')
+    const origin = own ?? [...rows].reverse().find((row) => row !== null)
+    if (origin !== null && origin !== undefined) {
+      line.replyVisibility = rowVisibility(origin)
+      line.replyTo = origin.id
+    }
   }
 
   private async markDelivered(entries: Steer[]): Promise<void> {
@@ -1501,6 +1531,15 @@ export class Runner {
       if (once !== undefined) once.viaBegin = true
       const userRow = user !== null ? await this.addUserItem(line.chat, user.text, user.meta) : null
       this.turnRow.set(line.chat, userRow?.id ?? posted?.id ?? '')
+      let origin = userRow ?? (posted === undefined ? null : await this.store.get('chat_item', posted.id))
+      if (origin === null && line.replyTo === undefined) {
+        origin = (await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'user', newestFirst: true, limit: 1 }))[0] ?? null
+      }
+      if (origin !== null) {
+        line.replyVisibility = rowVisibility(origin)
+        line.replyTo = origin.id
+      }
+
       if (userRow !== null) line.requestId = (await requestFromMessage(this.store, userRow.id))?.id ?? ''
       const fixedLease = leaseId ?? once?.leaseId
       lease = this.devices?.leases?.begin({ kind: 'turn', chatId: line.chat, messageId: userRow?.id ?? posted?.id ?? '', prompt: user?.text ?? text, ...(fixedLease === undefined ? {} : { id: fixedLease }) }) ?? null
@@ -1557,6 +1596,7 @@ export class Runner {
       void this.delivered(line)
       if (leftover.length > 0) {
         void this.markDelivered(leftover)
+        await this.adoptAudience(line, leftover)
         void this.begin(
           line,
           leftover.map((entry) => entry.text).join('\n\n'),
@@ -1593,7 +1633,9 @@ export class Runner {
       this.emitFor(chat, { type: 'chat_changed' })
       return
     }
-    void this.begin(line, note, [], null, leaseId)
+    const lease = await this.store.get('turn_lease', leaseId)
+    const origin = lease?.messageId ? await this.store.get('chat_item', lease.messageId) : null
+    void this.begin(line, note, [], null, leaseId, origin === null ? undefined : { id: origin.id, createdAt: origin.createdAt })
   }
 
   /**
@@ -1655,6 +1697,7 @@ export class Runner {
       if (signal.aborted) break
       const queued = line.steer.splice(0)
       if (queued.length === 0) break
+      await this.adoptAudience(line, queued)
       await this.markDelivered(queued)
       const paused = line.paused
       line.paused = false
@@ -2229,12 +2272,18 @@ export class Runner {
       case 'thinking':
         this.emitFor(chat, { type: 'thinking', step: event.step })
         return
-      case 'said':
-        await this.store.upsert('chat_item', { kind: 'agent', text: event.text, meta: JSON.stringify(chatTag(chat)) })
-        // Kept for the notification a finished turn sends when the window is not in front of the person.
-        this.line(chat).lastSaid = event.text
+      case 'said': {
+        if (event.text.trim() === '') return
+        const line = this.line(chat)
+        await line.audienceReady
+        const visibility = event.userFacing === true ? 'foreground' : line.replyVisibility ?? 'foreground'
+        const audience = chat === MAIN_CHAT ? { visibility, replyTo: line.replyTo ?? '', ...(event.userFacing === true ? { userFacing: true } : {}) } : {}
+        await this.store.upsert('chat_item', { kind: 'agent', text: event.text, meta: JSON.stringify({ ...chatTag(chat), ...audience }) })
+        // Only a reply addressed to the person may announce a finished main-chat turn.
+        if (chat !== MAIN_CHAT || visibility === 'foreground') line.lastSaid = event.text
         this.emitFor(chat, { type: 'chat_changed' })
         return
+      }
       case 'tool_started':
         if (this.git !== null && !isInterruptible(event.call.name, (event.call.input ?? {}) as Record<string, unknown>)) await this.git.touch(`chat:${chat}`, event.call.input).catch(() => undefined)
         await this.startActivity(event.call, chat)
@@ -2353,6 +2402,7 @@ export class Runner {
     const entries = line.steer.splice(0)
     if (entries.length === 0) return []
     line.pauseWhenSafe = false
+    line.audienceReady = this.adoptAudience(line, entries)
     void this.markDelivered(entries)
     return entries.map((entry) => entry.text)
   }

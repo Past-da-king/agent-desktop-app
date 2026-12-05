@@ -10,7 +10,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { DEFAULT_SETTINGS, MAIN_CHAT, providerFor, type ChatItem, type ChatVisibility } from '@agent/core'
+import { DEFAULT_SETTINGS, MAIN_CHAT, providerFor, type ChatItem, type ChatVisibility, type Tool } from '@agent/core'
 
 import { startFakeAi, type FakeAi } from '../../../packages/core/test/fake-ai'
 import { sleep, waitFor } from '../../../packages/core/test/helpers'
@@ -39,14 +39,14 @@ function metaOf(item: ChatItem): Record<string, unknown> {
   return JSON.parse(item.meta) as Record<string, unknown>
 }
 
-async function runnerOn(): Promise<{ store: Store; runner: Runner; fake: FakeAi }> {
+async function runnerOn(script: Parameters<typeof startFakeAi>[0] = () => ({ text: 'Done.' }), tools: Tool[] = []): Promise<{ store: Store; runner: Runner; fake: FakeAi }> {
   const store = new Store(':memory:')
-  const fake = await startFakeAi(() => ({ text: 'Done.' }))
+  const fake = await startFakeAi(script)
   const runner = new Runner({
     store,
     settings: settingsView({ ...DEFAULT_SETTINGS, ...READY }),
     secrets: secretsView('test-key'),
-    tools: [],
+    tools,
     providerFactory: (_current, key) => providerFor({ provider: 'openai', key, baseUrl: fake.url, allowHttp: true }),
     emit: () => undefined,
     notify: () => undefined,
@@ -159,9 +159,9 @@ describe('the flag is written where the row is written', () => {
     await waitFor(() => asked.some((body) => body.includes('The evidence went to 539B and the log is clean.')))
     const reply = await waitFor(async () => (await store.list('chat_item')).find((item) => item.kind === 'agent' && item.text.includes('539B')))
     expect(reply).toBeDefined()
-    // The agent's own reply stays foreground: what he asked for is what he reads.
-    expect(metaOf(reply as ChatItem)['visibility']).toBeUndefined()
-    expect(rowVisibility(reply as ChatItem)).toBe('foreground')
+    // An answer to another agent stays background, even though the model still receives and answers it.
+    expect(metaOf(reply as ChatItem)['visibility']).toBe('background')
+    expect(rowVisibility(reply as ChatItem)).toBe('background')
   })
 })
 
@@ -206,7 +206,7 @@ describe('the conversation the chat draws', () => {
   const all: ChatItem[] = [
     row('u1', 'user', 'What did the helper say?'),
     row('h1', 'user', '[Helper #abc "Audit" finished]\nThe evidence went to 539B.', { visibility: 'background' }),
-    row('a1', 'agent', 'The evidence went to 539B.'),
+    row('a1', 'agent', 'The evidence went to 539B.', { userFacing: true, visibility: 'foreground' }),
     row('p1', 'user', '[From project Example, chat Build it (pc1), finished] Done.', { visibility: 'background' }),
     row('s1', 'activity', 'shell_run', { helper: 'h1', status: 'done' }),
     row('u2', 'user', 'Thanks.'),
@@ -243,4 +243,78 @@ describe('the conversation the chat draws', () => {
     expect(backgroundLineLabel(1)).toBe('1 background update')
     expect(backgroundLineLabel(6)).toBe('6 background updates')
   })
+})
+
+
+describe('main-chat turn audience', () => {
+  it('hides legacy replies to other agents, keeps tools and explicit messages, then restores his turn', () => {
+    const all = [
+      row('u', 'user', 'Ship the fix'),
+      row('a', 'agent', 'I will ship it.'),
+      row('p', 'user', '[From project Example, chat Build (pc1)] One deployer.', { visibility: 'background' }),
+      row('tool', 'activity', 'Checked helpers', { tool: 'helpers_status', status: 'done' }),
+      row('noise', 'agent', 'Correct, one deployer only.'),
+      row('important', 'agent', 'The fix is ready to install.', { userFacing: true }),
+      row('still-noise', 'agent', 'Standing by.'),
+      row('empty', 'agent', '  \n  ', { userFacing: true }),
+      row('u2', 'user', 'What changed?'),
+      row('answer', 'agent', 'Only this main conversation.'),
+    ]
+    expect(threadRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['u', 'a', 'tool', 'important', 'u2', 'answer'])
+    expect(backgroundRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['p', 'noise', 'still-noise'])
+    const project = all.map(x => ({ ...x, meta: JSON.stringify({ ...metaOf(x), chat: 'project' }) }))
+    expect(threadRowsOf(project, 'project').some(x => x.id === 'noise')).toBe(true)
+  })
+
+  it('a reply after an agent note joins a running session is background too', () => {
+    const all = [row('u', 'user', 'Status?'), row('p', 'user', 'Internal note', { visibility: 'background', route: 'join' }), row('a', 'agent', 'Your release is ready.')]
+    expect(threadRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['u'])
+  })
+
+  it('stores the response origin, hides background replies, and foregrounds his next answer', async () => {
+    const { store, runner } = await runnerOn()
+    await runner.deliver('[Helper #test "Build" finished] Ready.')
+    await waitFor(() => !runner.state(MAIN_CHAT).running)
+    const reply = (await store.list('chat_item')).find(x => x.kind === 'agent')!
+    expect(metaOf(reply)['visibility']).toBe('background')
+    expect(typeof metaOf(reply)['replyTo']).toBe('string')
+    await runner.send('What is ready?')
+    await waitFor(() => !runner.state(MAIN_CHAT).running)
+    const replies = (await store.list('chat_item')).filter(x => x.kind === 'agent')
+    expect(metaOf(replies.at(-1)!)['visibility']).toBe('foreground')
+  })
+})
+
+
+it('message_user explicitly addresses the person during a background turn without exposing its final plumbing reply', async () => {
+  const { store, runner } = await runnerOn((_body, n) => n === 0 ? { toolCalls: [{ name: 'message_user', input: { text: 'Your installer is ready.' } }] } : { text: 'Correct, one deployer only.' })
+  await runner.deliver('[Helper #test "Build" finished] Ready.')
+  await waitFor(() => !runner.state(MAIN_CHAT).running)
+  const rows = await store.list('chat_item')
+  const addressed = rows.find(x => x.text === 'Your installer is ready.')!
+  expect(metaOf(addressed)['userFacing']).toBe(true)
+  expect(metaOf(addressed)['visibility']).toBe('foreground')
+  const drawn = threadRowsOf(rows, MAIN_CHAT)
+  expect(drawn.some(x => x.id === addressed.id)).toBe(true)
+  expect(drawn.some(x => x.text === 'Correct, one deployer only.')).toBe(false)
+  expect(drawn.some(x => x.kind === 'activity')).toBe(true)
+})
+
+
+it('a background message delivered with an in-flight tool result marks the next reply as background', async () => {
+  let entered = false
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const tool: Tool = { spec: { name: 'hold', description: 'Hold the tool result', schema: { type: 'object', properties: {} } }, run: async () => { entered = true; await gate; return 'Done' } }
+  const { store, runner } = await runnerOn((_body, n) => n === 0 ? { toolCalls: [{ name: 'hold', input: {} }] } : { text: 'Correct, one deployer only.' }, [tool])
+  const sent = runner.send('Ship it')
+  await waitFor(() => entered)
+  await runner.deliver('[Helper #test "Build" finished] One deployer.')
+  release()
+  await sent
+  await waitFor(() => !runner.state(MAIN_CHAT).running)
+  const rows = await store.list('chat_item')
+  const reply = rows.find(x => x.kind === 'agent')!
+  expect(metaOf(reply)['visibility']).toBe('background')
+  expect(threadRowsOf(rows, MAIN_CHAT).some(x => x.id === reply.id)).toBe(false)
 })

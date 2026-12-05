@@ -42,7 +42,7 @@ export const NOT_RUN_RESULT =
 
 export type AgentEvent =
   | { type: 'thinking'; step: number }
-  | { type: 'said'; text: string }
+  | { type: 'said'; text: string; userFacing?: boolean }
   | { type: 'tool_started'; call: ToolCallBlock }
   | { type: 'tool_finished'; call: ToolCallBlock; result: string; isError: boolean }
   /** A step in flight was cut off so a new message could be read now: the model's answer, or a read-only tool. */

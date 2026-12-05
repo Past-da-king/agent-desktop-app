@@ -6,7 +6,7 @@
  * not change keep their identity in the store (lib/patch.ts), so a shallow compare of a selection says whether the
  * view has anything new to draw. Pure, so the view and the test share one definition.
  */
-import type { ChatItem } from '@agent/core'
+import { MAIN_CHAT, type ChatItem } from '@agent/core'
 
 import { isBackgroundRow } from '../../shared/sender'
 
@@ -39,12 +39,32 @@ export function backgroundRowsOf(all: readonly ChatItem[], chat: string): ChatIt
 export function splitThreadRows(all: readonly ChatItem[], chat: string): { foreground: ChatItem[]; background: ChatItem[] } {
   const foreground: ChatItem[] = []
   const background: ChatItem[] = []
+  let backgroundTurn = false
   for (const item of all) {
     if (chatOf(item) !== chat || isHelperActivity(item)) continue
-    if (isBackgroundRow(item)) background.push(item)
+    // Old replies have no origin. The latest input identifies the audience of their model turn,
+    // including another agent's note delivered into a running session. Never classify reply wording.
+    const meta = chat === MAIN_CHAT ? readMeta(item) : {}
+    if (chat === MAIN_CHAT && item.kind === 'user') backgroundTurn = isBackgroundRow(item)
+    if (chat === MAIN_CHAT && item.kind === 'agent' && item.text.trim() === '') continue
+    const inherited = chat === MAIN_CHAT && item.kind === 'agent' && backgroundTurn && meta['visibility'] === undefined && meta['userFacing'] !== true
+    if (isBackgroundRow(item) && meta['userFacing'] !== true || inherited) background.push(item)
     else foreground.push(item)
   }
   return { foreground, background }
+}
+
+const META = new WeakMap<ChatItem, Record<string, unknown>>()
+function readMeta(item: ChatItem): Record<string, unknown> {
+  const known = META.get(item)
+  if (known !== undefined) return known
+  let meta: Record<string, unknown> = {}
+  try {
+    const value: unknown = JSON.parse(item.meta)
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) meta = value as Record<string, unknown>
+  } catch { /* A damaged row still permits sender-envelope recovery. */ }
+  META.set(item, meta)
+  return meta
 }
 
 /**
