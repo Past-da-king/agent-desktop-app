@@ -314,6 +314,12 @@ export interface Settings {
   showMeSkipHotkey: string
   /** Show me how: the shortcut that says "I did it", held only while a walk runs ('' = none). */
   showMeDoneHotkey: string
+  /**
+   * Chat (5 Dec 2026): draw the background rows in the conversation too (a project chat writing to the main thread, a
+   * helper's result, a routine or a desk), muted. OFF by default: they stay in the chat and in the model's context, and
+   * the conversation shows one quiet line with how many there are.
+   */
+  showBackgroundMessages: boolean
 }
 
 /** The node row's `cap` for "no limit": older brains read cap <= 0 as "takes no work", so no limit is a big number. */
@@ -397,6 +403,7 @@ export const DEFAULT_SETTINGS: Settings = {
   guideModel: { account: '', model: '' },
   showMeSkipHotkey: 'CommandOrControl+Alt+Right',
   showMeDoneHotkey: 'CommandOrControl+Alt+Down',
+  showBackgroundMessages: false,
 }
 
 export interface ModelOption {
@@ -502,10 +509,24 @@ export interface RowBase {
 }
 
 /** kind: user | agent | activity | helper | question | approval | notice | report | branch. `meta` is JSON text. */
+/**
+ * Whether a chat row belongs in the conversation the person reads. 'background' is agent-to-agent plumbing (a project
+ * chat writing to the main thread, a helper's result, a routine or a desk): it is kept, given to the model and synced
+ * as it always was, and the chat only draws it when the person asks to see background messages. Only the main process
+ * sets it; anything reading a row treats a missing value as 'foreground' unless its text is one of the old envelopes
+ * (shared/sender.ts, backgroundTextOf).
+ */
+export type ChatVisibility = 'foreground' | 'background'
+
 export interface ChatItem extends RowBase {
   kind: string
   text: string
   meta: string
+  /**
+   * Optional and additive: rows written before this field (or by an older node) have none, and every reader must work
+   * without it. Never sent as its own field over the link: it rides in the row's payload like the rest.
+   */
+  visibility?: ChatVisibility
 }
 
 /** One provider-neutral model message (JSON of `Msg`), the model's own transcript. `thread` is "main" or a helper id. */

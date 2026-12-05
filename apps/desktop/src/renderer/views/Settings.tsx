@@ -620,6 +620,17 @@ function AgentsSection({ settings, put, resetRow }: SectionProps): JSX.Element {
           onChange={(value) => put({ helperQuietMinutes: Number(value) })}
         />
       </SettingRow>
+      <SettingRow
+        spec={row('showBackgroundMessages')}
+        changed={changedNow(row('showBackgroundMessages'), settings)}
+        onReset={() => resetRow(row('showBackgroundMessages'))}
+      >
+        <Switch
+          on={settings?.showBackgroundMessages ?? false}
+          label="Show background agent messages"
+          onToggle={(next) => put({ showBackgroundMessages: next })}
+        />
+      </SettingRow>
       {limit('helperMinFreeRamGb', 'Pause helpers when memory is low, GB', 'No check', true, 'GB')}
       {limit('helperMinFreeDiskGb', 'Pause helpers when disk is low, GB', 'No check', true, 'GB')}
       {limit('helperBusyCpu', 'Busy processor use, percent', 'Off', false, '%')}

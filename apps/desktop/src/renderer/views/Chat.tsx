@@ -1,17 +1,17 @@
-import { senderBody } from '../../shared/sender'
+import { isBackgroundRow, senderBody } from '../../shared/sender'
 import { isCardRow, isLiveCard } from '../../shared/card-state'
 import { ApprovalContext } from '../ui/ApprovalContext'
 import { VoiceNote } from '../voice/VoiceNote'
 import { PROFILE_COLORS, fileSizeLabel, type Attachment, type ChatItem, type ProfileColor, type ProjectIcon } from '@agent/core'
 import { useShallow } from 'zustand/react/shallow'
-import { Suspense, createContext, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
+import { Fragment, Suspense, createContext, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 
 import { agent, chat } from '../bridge'
 import { cardFailText, openCards } from '../lib/cards'
 import { attachmentsFromMeta, isImageFile } from '../lib/files'
 import { helperView, type HelperView } from '../lib/helpers'
 import { helperHold } from '../../shared/helper-cards'
-import { chatIsIdle, helperStepRowsOf, mergeRows, rowsSelector, shownStepStatus, threadRowsOf } from '../lib/chat-rows'
+import { backgroundLineAfter, backgroundLineLabel, chatIsIdle, helperStepRowsOf, mergeRows, pairSelector, rowsSelector, shownStepStatus, splitThreadRows } from '../lib/chat-rows'
 import { showWaitingCard } from '../lib/needs-you'
 import { countNewMessages, newBelowLabel } from '../lib/new-below'
 import { isDivider, threadItems, threadTitle } from '../lib/thread'
@@ -611,7 +611,7 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
     void agent.voice.takeAudio({ id: dictation.id, retry: true }).finally(() => setRetrying(false))
   }
   return (
-    <div className={`u-row${via === null ? '' : ' via'}`}>
+    <div className={`u-row${via === null ? '' : ' via'}${isBackgroundRow(item) ? ' bg' : ''}`}>
       {via === null ? null : (
         <div className="u-via">
           {via.icon === undefined ? <Icon name={viaIcon(via)} size={14} /> : <ProjectTile icon={via.icon} size={22} />}
@@ -1011,7 +1011,7 @@ function EarlierRows({ above, earlier, onMore, onEarlier }: { above: number; ear
   return <EarlierChats count={earlier} onShow={onEarlier} />
 }
 
-const pickThread = rowsSelector(threadRowsOf)
+const pickThread = pairSelector(splitThreadRows)
 const pickSteps = rowsSelector(helperStepRowsOf)
 const NO_ROWS: ChatItem[] = []
 
@@ -1042,6 +1042,8 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
   const dragDepth = useRef(0)
 
   const [showEarlier, setShowEarlier] = useState(false)
+  /** The one quiet line under the conversation was tapped: the background rows show inline, muted, until he taps again. */
+  const [peekBackground, setPeekBackground] = useState(false)
   // Only the newest rows are drawn; Show earlier widens the window in steps, keeping the place on screen.
   const [drawn, setDrawn] = useState(THREAD_WINDOW)
   const keepPlace = useRef<number | null>(null)
@@ -1055,16 +1057,25 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
   // Only this chat's rows: every other chat keeps running on its own and shows in the rail.
   // Two selections of the window's rows (lib/chat-rows.ts): the conversation, and helper steps only while a side run
   // is shown. A helper's step, or a row of another chat, changes neither, so the thread is not worked out again.
-  const threadRows = useData(useShallow((state) => pickThread(state.rows.chat_item, openChat)))
+  // One pass over the window's rows gives both the conversation and its background (lib/chat-rows.ts).
+  const split = useData(useShallow((state) => pickThread(state.rows.chat_item, openChat)))
+  const threadRows = split.foreground
+  // Kept out of the conversation, counted by one quiet line, drawn inline only when he asks (Settings, or that line).
+  const backgroundRows = split.background
   const showsSideRun = useMemo(() => threadRows.some(isSideRun), [threadRows])
   const stepRows = useData(useShallow((state) => (showsSideRun ? pickSteps(state.rows.chat_item, openChat) : NO_ROWS)))
   const items = useMemo(() => mergeRows(threadRows, stepRows), [threadRows, stepRows])
+  // The conversation as he asked to see it: his own rows and the agent's, plus the background ones while the setting is
+  // on or the quiet line is open (in their own place in the order, muted).
+  const showBackground = settings?.showBackgroundMessages ?? false
+  const conversation = useMemo(() => (showBackground || peekBackground ? mergeRows(threadRows, backgroundRows) : threadRows), [showBackground, peekBackground, threadRows, backgroundRows])
   useEffect(() => {
     if (!loaded) void useData.getState().load('chat_item')
   }, [loaded])
+  const drawnItems = useMemo(() => mergeRows(conversation, stepRows), [conversation, stepRows])
   const all = useMemo(
-    () => [...threadItems(items), ...items.filter(isSideRun)].sort((a, b) => a.createdAt - b.createdAt),
-    [items],
+    () => [...threadItems(drawnItems), ...drawnItems.filter(isSideRun)].sort((a, b) => a.createdAt - b.createdAt),
+    [drawnItems],
   )
   // New chat clears the screen: older stretches of this chat stay in the history, one tap away (views/ChatDivider.tsx).
   const stretch = useMemo(() => visibleThread(all, showEarlier), [all, showEarlier])
@@ -1078,6 +1089,24 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
     return views
   }, [items])
   const segments = useMemo(() => segmentsOf(foldLiveHandoffs(messages)), [messages])
+  // The one quiet line: nothing while the setting shows them anyway, otherwise where the rows were left out.
+  const backgroundLine = backgroundRows.length > 0 && !showBackground
+  const lineAfter = useMemo(() => (backgroundLine ? backgroundLineAfter(messages, backgroundRows) : null), [backgroundLine, messages, backgroundRows])
+  const lineAt = useMemo(() => {
+    if (!backgroundLine) return -1
+    if (lineAfter === null) return 0
+    const at = segments.findIndex((segment) => segment.kind === 'item' && segment.item.id === lineAfter)
+    return at === -1 ? segments.length : at + 1
+  }, [backgroundLine, segments, lineAfter])
+  /**
+   * The one quiet line where the background rows were left out. Small and muted, never a feed, no badge: it says how
+   * many there are and opens them in their own place (muted) when he taps. Once open it closes the same way.
+   */
+  const backgroundLineView = backgroundLine ? (
+    <button type="button" className="bg-line" aria-expanded={peekBackground} onClick={() => setPeekBackground((now) => !now)}>
+      {peekBackground ? 'Hide background updates' : backgroundLineLabel(backgroundRows.length)}
+    </button>
+  ) : null
   // The same name the rail shows for it.
   const title = chatTitleOf(items)
   const cards = openCards(items, true)
@@ -1129,9 +1158,9 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
     const el = thread.current
     if (el === null) return
     if (stuck.current) el.scrollTop = el.scrollHeight
-  }, [items, running, loaded])
+  }, [drawnItems, running, loaded])
   // Only messages count (his and the agent's replies), never tool steps, helper events, cards or notices.
-  const newBelow = useMemo(() => (away && seenBelow.current !== null ? countNewMessages(items, seenBelow.current) : 0), [away, items])
+  const newBelow = useMemo(() => (away && seenBelow.current !== null ? countNewMessages(drawnItems, seenBelow.current) : 0), [away, drawnItems])
 
   useEffect(() => {
     if (scrollToken === 0) return
@@ -1324,20 +1353,23 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
                 setDrawn(Number.POSITIVE_INFINITY)
               }}
             />
-            {segments.map((segment, index) =>
-              segment.kind === 'tools' ? (
-                <ToolSteps key={segment.id} items={segment.items} live={running && index === segments.length - 1} idle={idle} />
-              ) : (
-                <Row
-                  key={segment.item.id}
-                  item={segment.item}
-                  agentName={agentName}
-                  onOpenReport={openReader}
-                  helper={helperViews.get(segment.item.id)}
-                  asked={segment.item.kind === 'helper' ? (items.find((row) => row.id === metaText(parseMeta(segment.item.meta), 'ask'))?.text ?? '') : ''}
-                />
-              ),
-            )}
+            {segments.map((segment, index) => (
+              <Fragment key={segment.kind === 'tools' ? segment.id : segment.item.id}>
+                {index === lineAt ? backgroundLineView : null}
+                {segment.kind === 'tools' ? (
+                  <ToolSteps items={segment.items} live={running && index === segments.length - 1} idle={idle} />
+                ) : (
+                  <Row
+                    item={segment.item}
+                    agentName={agentName}
+                    onOpenReport={openReader}
+                    helper={helperViews.get(segment.item.id)}
+                    asked={segment.item.kind === 'helper' ? (items.find((row) => row.id === metaText(parseMeta(segment.item.meta), 'ask'))?.text ?? '') : ''}
+                  />
+                )}
+              </Fragment>
+            ))}
+            {lineAt >= segments.length ? backgroundLineView : null}
             {thinking ? (
               <div className="a-msg think" role="status" aria-live="polite">
                 <Mascot id={settings?.mascot ?? 'scout'} size={30} busy />

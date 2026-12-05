@@ -32,6 +32,7 @@ import {
   type ChatEvent,
   type ChatItem,
   type ChatRunInfo,
+  type ChatVisibility,
   type Decision,
   type EnvironmentReport,
   type JsonObject,
@@ -84,7 +85,7 @@ import {
 } from './chat-route'
 import { describeRun, finishRun, runStarted } from './run-detail'
 import { viaLabel, type ChatVia } from '../tools/projects'
-import { callVia, legacyVia, viaFromMeta, senderOfRow, isOwnMessage, liveFromInput, liveLabel } from '../../shared/sender'
+import { callVia, legacyVia, viaFromMeta, senderOfRow, isOwnMessage, liveFromInput, liveLabel, viaVisibility } from '../../shared/sender'
 import { redactSecrets } from '../logger'
 import { latestDividerAt } from '../memory/chats'
 import { replyText } from '../notify'
@@ -760,12 +761,15 @@ export class Runner {
    * the main thread (tools/projects.ts). It shows in `chat` labelled with who sent it and runs that chat's turn like
    * a message from the person; while the chat is busy it joins the running work. Never waits for the turn.
    */
-  async receive(chat: string, text: string, via: ChatVia): Promise<void> {
+  async receive(chat: string, text: string, via: ChatVia, visibility?: ChatVisibility): Promise<void> {
     const clean = text.trim()
     if (clean === '') return
     const line = this.line(chat)
     const projectForward = sendScope.getStore()?.rowId.startsWith('project-end-') === true
-    const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(projectForward ? { route: 'pending' } : {}) })
+    // Background or not rides in the meta the row already keeps its sender in; on a foreground row the key is simply
+    // absent, so an older node reads exactly the row it always did. The model's context is this text, whole, either way.
+    const where = visibility ?? viaVisibility(via)
+    const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(where === 'background' ? { visibility: 'background' } : {}), ...(projectForward ? { route: 'pending' } : {}) })
     const said = `${viaLabel(via)} ${clean}`
     if (!line.running) {
       void this.begin(line, said, [], { text: clean, meta })
@@ -981,13 +985,16 @@ export class Runner {
    * An internal result retains a sender row and enters the model as a labelled user turn.
    * While the chat is running it joins at the next boundary and can be recovered after a restart.
    */
-  async deliver(text: string, chat: string = MAIN_CHAT, via?: ChatVia): Promise<void> {
+  async deliver(text: string, chat: string = MAIN_CHAT, via?: ChatVia, visibility?: ChatVisibility): Promise<void> {
     const clean = text.trim()
     if (clean === '') return
     // Completion notes are not his directives and never borrow the last turn's authorization (request-carried approvals).
     const line = this.line(chat)
     if (!line.running) line.requestId = ''
-    await this.receive(chat, clean, via ?? legacyVia(clean) ?? { from: 'system', name: 'Agent update', chat: '' })
+    const from = via ?? legacyVia(clean) ?? { from: 'system', name: 'Agent update', chat: '' }
+    // Background or foreground is decided by WHO sent it, here, where the row is written: a project chat's turn, a
+    // helper's result, a routine or a desk is background; anything else is his conversation. Never by the text.
+    await this.receive(chat, clean, from, visibility ?? viaVisibility(from))
   }
 
   /** A separate run (a different job sent while the chat was busy) finished; its summary block is in the chat. */
@@ -1524,7 +1531,7 @@ export class Runner {
           const saved = activities.map((row) => parseMeta(row.meta)).filter((meta) => meta['projectTurn'] === turn).map((meta) => meta['messageMainHash']).filter((value): value is string => typeof value === 'string')
           await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
             sendScope.run({ rowId, leaseId: 'lease-' + rowId, rowUsed: false, viaBegin: false, accepted: resolve }, () => {
-              void this.deliver(note).catch(reject)
+              void this.deliver(note, MAIN_CHAT, undefined, 'background').catch(reject)
             })
           }) }).catch(() => undefined)
         }
