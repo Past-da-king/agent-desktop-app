@@ -129,6 +129,40 @@ describe('the flag is written where the row is written', () => {
     const turns = await store.list('turn')
     expect(turns.some((turn) => turn.json.includes('[From the helper Audit]'))).toBe(true)
   })
+
+  it('the main agent hears a background row and answers it from context', async () => {
+    const store = new Store(':memory:')
+    const asked: string[] = []
+    const fake = await startFakeAi((body) => {
+      asked.push(JSON.stringify(body))
+      return { text: 'Noted: the evidence went to 539B and the log is clean.' }
+    })
+    const runner = new Runner({
+      store,
+      settings: settingsView({ ...DEFAULT_SETTINGS, ...READY }),
+      secrets: secretsView('test-key'),
+      tools: [],
+      providerFactory: (_current, key) => providerFor({ provider: 'openai', key, baseUrl: fake.url, allowHttp: true }),
+      emit: () => undefined,
+      notify: () => undefined,
+      isFocused: () => false,
+      timeZone: 'UTC',
+    })
+    cleanups.push(async () => {
+      runner.dispose()
+      await sleep(100)
+      store.close()
+      await fake.close()
+    })
+    await runner.deliver('[Helper #abc "Audit" finished]\nThe evidence went to 539B and the log is clean.')
+    // The model was asked with the row in front of it, in full, and its answer lands in the chat as a normal reply.
+    await waitFor(() => asked.some((body) => body.includes('The evidence went to 539B and the log is clean.')))
+    const reply = await waitFor(async () => (await store.list('chat_item')).find((item) => item.kind === 'agent' && item.text.includes('539B')))
+    expect(reply).toBeDefined()
+    // The agent's own reply stays foreground: what he asked for is what he reads.
+    expect(metaOf(reply as ChatItem)['visibility']).toBeUndefined()
+    expect(rowVisibility(reply as ChatItem)).toBe('foreground')
+  })
 })
 
 describe('a row with no flag: the sender decides, never the prose', () => {
