@@ -187,17 +187,30 @@ const CLI_RULES = [
 /** A human message for an SDK failure. */
 export function explainCliFailure(cli: CliId, text: string): string {
   const name = cli === 'claude' ? 'Claude' : 'Codex'
-  const t = text.toLowerCase()
+  // The SDK may throw after yielding turn.failed, with only the harmless stdin banner in its error.
+  // Prefer structured failure messages when present and never present the banner as the cause.
+  const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
+  const structured: string[] = []
+  if (cli === 'codex') for (const line of lines) {
+    try {
+      const event = JSON.parse(line) as { type?: string; message?: unknown; error?: { message?: unknown } }
+      if ((event.type === 'error' || event.type === 'turn.failed') && typeof (event.error?.message ?? event.message) === 'string')
+        structured.push(String(event.error?.message ?? event.message))
+    } catch { /* stderr and SDK exceptions need not be JSON */ }
+  }
+  const useful = lines.filter((line) => !/^(?:Codex Exec exited with code \d+:\s*)?Reading prompt from stdin\.{0,3}$/i.test(line))
+  const detail = structured.at(-1) ?? useful.at(-1) ?? ''
+  const t = (structured.length > 0 ? structured.join('\n') : text).toLowerCase()
   if (/log ?in|logged out|not authenticated|authentication|invalid api key|\/login|oauth|credentials|unauthori[sz]ed|401/.test(t)) {
     return cli === 'claude'
       ? 'Claude is not signed in on this computer for this account. Open Settings > AI, choose the account and press Sign in, then try again.'
       : 'Codex is not signed in on this computer for this account. Open Settings > AI, choose the account and press Sign in, then try again.'
   }
   if (/usage limit|rate limit|limit reached|quota|too many requests|429/.test(t)) {
-    return `Your ${name} plan has reached its limit for now. It resets on its own; try again later.`
+    return `Your ${name} plan has reached its limit for now. It resets on its own; try again later.${cli === 'codex' && detail !== '' ? ` ${detail.slice(0, 400)}` : ''}`
   }
   if (/no conversation found|session.*not found|thread.*not found|no rollout found/.test(t)) return 'SESSION_LOST'
-  const line = text.trim().split('\n').find((part) => part.trim() !== '') ?? ''
+  const line = cli === 'codex' ? detail : (text.trim().split('\n').find((part) => part.trim() !== '') ?? '')
   return line === '' ? `${name} stopped without an answer.` : `${name} said: ${line.slice(0, 240)}`
 }
 
@@ -564,7 +577,12 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
       } catch (error) {
         // As for Claude: a paused or stopped turn keeps its thread id so the next turn carries on in it.
         if (turn.signal.aborted) return { sessionId, text: lastSaid }
-        if (!pausing) throw error
+        if (!pausing) {
+          const thrown = error instanceof Error ? error.message : String(error)
+          // Retain streamed error events when SDK exit handling throws after turn.failed.
+          failure = failure === undefined ? thrown : `${thrown}\n${failure}`
+          break
+        }
       } finally {
         offBell?.()
         if (timer !== null) clearTimeout(timer)
