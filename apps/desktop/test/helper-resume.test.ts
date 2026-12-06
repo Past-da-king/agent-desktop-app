@@ -27,13 +27,14 @@ import { secretsView, settingsView, testContext } from './support'
 
 // ---- the real plan host, with the engine itself scripted -------------------------------------------------------
 
-const engine: { calls: CliTurn[]; hang: boolean } = { calls: [], hang: false }
+const engine: { calls: CliTurn[]; hang: boolean; lostId?: string } = { calls: [], hang: false }
 vi.mock('../src/main/runtime/cli-agent', async (original) => {
   const real = await original<typeof import('../src/main/runtime/cli-agent')>()
   return {
     ...real,
     runCliTurn: async (turn: CliTurn) => {
       engine.calls.push(turn)
+      if (turn.sessionId === engine.lostId) return { sessionId: turn.sessionId, text: '', error: real.explainCliFailure('codex', 'Error: thread/resume: thread/resume failed: failed to read thread: thread-store internal error: failed to read session metadata /tmp/empty.jsonl') }
       const named = turn.sessionId ?? `sess-${engine.calls.length}`
       turn.onSession?.(named)
       // The app stops mid-turn: the turn never comes back.
@@ -49,6 +50,7 @@ afterEach(async () => {
   for (const clean of cleanups.splice(0).reverse()) await clean()
   engine.calls.length = 0
   engine.hang = false
+  engine.lostId = undefined
 })
 
 function tempDir(): string {
@@ -247,6 +249,26 @@ describe('a helper resumed after a restart keeps its brief and history', () => {
     expect(engine.calls[1]!.sessionId).toBe('sess-1')
     expect(engine.calls[1]!.prompt).toBe('CARRY-ON')
   }, 20_000)
+
+  it('restarts a corrupt Codex session with the full rebuilt brief', async () => {
+    const work = tempDir()
+    const signal = new AbortController().signal
+    const request: CliTurnRequest = {
+      cli: 'codex', thread: 'helper:corrupt', tools: [], system: 's', prompt: 'CARRY-ON', freshPrompt: 'FULL-BRIEF-AND-STEPS',
+      context: { agentLabel: 'helper', activity: async () => 0, updateActivity: async () => undefined, ask: async () => null, approve: async () => true, notify: async () => undefined, signal },
+      signal, onEvent: async () => undefined, onCall: async () => undefined, onResult: async () => undefined,
+    }
+    const host = new RealCliHost(work, () => ({ ...DEFAULT_SETTINGS }), process.cwd())
+    cleanups.push(() => host.close())
+    await host.turn(request)
+    engine.lostId = engine.calls[0]!.sessionId ?? 'sess-1'
+    const result = await host.turn(request)
+    expect(result).toEqual({ text: 'ok' })
+    expect(engine.calls[1]!.sessionId).toBe('sess-1')
+    expect(engine.calls[2]!.sessionId).toBeNull()
+    expect(engine.calls[2]!.prompt).toBe('FULL-BRIEF-AND-STEPS')
+  }, 20_000)
+
 })
 
 describe('a helper pinned to a device keeps it', () => {

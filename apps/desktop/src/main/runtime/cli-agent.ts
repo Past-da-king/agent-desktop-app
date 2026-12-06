@@ -209,7 +209,8 @@ export function explainCliFailure(cli: CliId, text: string): string {
   if (/usage limit|rate limit|limit reached|quota|too many requests|429/.test(t)) {
     return `Your ${name} plan has reached its limit for now. It resets on its own; try again later.${cli === 'codex' && detail !== '' ? ` ${detail.slice(0, 400)}` : ''}`
   }
-  if (/no conversation found|session.*not found|thread.*not found|no rollout found/.test(t)) return 'SESSION_LOST'
+  if (/no conversation found|session.*not found|thread.*not found|no rollout found/.test(t) ||
+      (cli === 'codex' && /thread\/resume[\s\S]*failed to read session metadata/.test(t))) return 'SESSION_LOST'
   const line = cli === 'codex' ? detail : (text.trim().split('\n').find((part) => part.trim() !== '') ?? '')
   return line === '' ? `${name} stopped without an answer.` : `${name} said: ${line.slice(0, 240)}`
 }

@@ -15,4 +15,12 @@ describe('Codex failure diagnostics', () => {
   it('does not describe the stdin banner as the cause', () => {
     expect(explainCliFailure('codex', 'Codex Exec exited with code 1: Reading prompt from stdin...')).toBe('Codex stopped without an answer.')
   })
+  it('recovers an unreadable Codex session on resume', () => {
+    const error = 'Codex Exec exited with code 1: Reading prompt from stdin...\\nError: thread/resume: thread/resume failed: failed to read thread: thread-store internal error: failed to read session metadata C:/Users/test/.codex/sessions/empty.jsonl'
+    expect(explainCliFailure('codex', error)).toBe('SESSION_LOST')
+  })
+  it('does not discard a session for an unrelated metadata read error', () => {
+    expect(explainCliFailure('codex', 'failed to read session metadata: permission denied')).not.toBe('SESSION_LOST')
+  })
+
 })
