@@ -841,6 +841,11 @@ export function withDeviceArg(tools: Tool[], hub: () => DeviceToolHub | null): T
         // A notification goes to the device the user wrote from, like open_url and send_file.
         const target = device !== '' ? device : name === 'notify_user' && active !== null ? ((await active.originWith(ctx.chat ?? MAIN_CHAT, name)) ?? '') : ''
         if (target !== '' && active !== null) {
+          // The chat is the record (7 Dec 2026): a note that rings on another device is written here as a chat row
+          // first, so it can never exist only in a notification shade.
+          if (name === 'notify_user') {
+            await ctx.recordNote?.(typeof rest['title'] === 'string' ? rest['title'] : '', typeof rest['body'] === 'string' ? rest['body'] : '')
+          }
           const outcome = await active.call(target, name, rest, ctx.chat ?? MAIN_CHAT, ctx)
           if (outcome.state !== 'done') return outcome.text
           return phrase(name, outcome)

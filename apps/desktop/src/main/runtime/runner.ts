@@ -1642,7 +1642,7 @@ export class Runner {
    * How a tool another brain runs on this node reaches the person here (devices/device-tools.ts, s11): its question
    * and approval cards show in the same chat on this node and wait for an answer; a notification shows here.
    */
-  deviceContext(chat: string, signal: AbortSignal, owner = '', request?: RequestSource): Pick<ToolContext, 'ask' | 'approve' | 'notify'> {
+  deviceContext(chat: string, signal: AbortSignal, owner = '', request?: RequestSource): Pick<ToolContext, 'ask' | 'approve' | 'notify' | 'recordNote'> {
     const context = this.toolContext(signal, 'main', chat)
     const asker: Asker = owner.startsWith('helper:') ? 'helper' : owner === 'routine' ? 'routine' : owner === 'main' ? 'main' : owner.startsWith('chat:') ? 'project' : 'device'
     const actor = { asker, key: owner, request }
@@ -1650,6 +1650,7 @@ export class Runner {
       ask: async (question, options, card, origin) => this.ask(question, options, signal, chat, card, origin, { ...actor, request: request === undefined ? undefined : await requestById(this.store, request.id) ?? undefined }),
       approve: async (summary, details, scope, origin) => this.approve(summary, details, signal, scope, chat, origin, { ...actor, request: request === undefined ? undefined : await requestById(this.store, request.id) ?? undefined }),
       notify: context.notify,
+      recordNote: (title, body) => this.recordNote(title, body),
     }
   }
 
@@ -2524,7 +2525,8 @@ export class Runner {
         role === 'routine'
           ? this.approveInRoutine(run ?? null, summary, details, origin)
           : this.approve(summary, details, signal, scope, chat, origin),
-      notify: async (title, body) => this.sendNotification(title, body, false),
+      notify: (title, body) => this.notePerson(title, body),
+      recordNote: (title, body) => this.recordNote(title, body),
       signal,
       ...this.placedShell(role, chat),
     }
@@ -2651,6 +2653,39 @@ export class Runner {
     if (!isRoutedPending(row)) this.sendCardNotification(row.id, 'Approve?', clip(summary, MAX_NOTIFICATION_CHARS))
     run?.controller.abort()
     return false
+  }
+
+  /**
+   * A note to the person: the words go into the main chat as an agent row, then a notification rings (7 Dec 2026).
+   * Ayanda's phone got a reply as a notification that was nowhere in his chat, because a notification was the only
+   * copy of it and a notification is not the conversation. Every device hears the row, so the chat is the record.
+   */
+  private async notePerson(title: string, body: string): Promise<void> {
+    await this.recordNote(title, body)
+    this.sendNotification(title, body, false)
+  }
+
+  /**
+   * The same note as a chat row, written once. A turn that already said these words keeps the one row it has (a
+   * finished reply followed by notify_user with the same text is not two messages). Never throws: a row that cannot
+   * be written must not take the run or the notification down with it.
+   */
+  async recordNote(title: string, body: string): Promise<void> {
+    const words = noteText(title, body)
+    if (words === '') return
+    try {
+      const [newest] = await listWhere(this.store, 'chat_item', { chat: MAIN_CHAT, kind: 'agent', newestFirst: true, limit: 1 })
+      const now = this.now()
+      if (newest !== undefined && newest.text.trim() === words && now - newest.createdAt < NOTE_ROW_DEDUPE_MS) return
+      await this.store.upsert('chat_item', {
+        kind: 'agent',
+        text: words,
+        meta: JSON.stringify({ ...chatTag(MAIN_CHAT), visibility: 'foreground', notify: true }),
+      })
+      this.emitFor(MAIN_CHAT, { type: 'chat_changed' })
+    } catch {
+      // Nothing to do: the notification itself still goes out.
+    }
   }
 
   private sendNotification(title: string, body: string, onlyWhenUnfocused: boolean): void {
@@ -2854,4 +2889,16 @@ export function toolStepLabel(name: string): string {
 
 function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}...`
+}
+
+/** How long the same words count as the note already in the chat (a reply and its notify_user, one message). */
+export const NOTE_ROW_DEDUPE_MS = 120_000
+
+/** A notification's words as one chat message: its title, then its body. Empty when the agent gave neither. */
+export function noteText(title: string, body: string): string {
+  const head = title.trim()
+  const rest = body.trim()
+  if (head === '') return rest
+  if (rest === '' || rest === head) return head
+  return `${head}\n\n${rest}`
 }

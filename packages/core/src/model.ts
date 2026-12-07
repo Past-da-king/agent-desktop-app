@@ -191,6 +191,12 @@ export interface ToolContext {
    */
   approve(summary: string, details?: string, scope?: 'computer', origin?: ApprovalOrigin): Promise<boolean>
   notify(title: string, body: string): Promise<void>
+  /**
+   * The same words as a row in the person's main chat, without ringing: for a note that will ring on another
+   * device (devices/device-tools.ts). The chat is the record, so a notification is never the only copy of a
+   * message (7 Dec 2026). Absent: this node has nowhere to write it.
+   */
+  recordNote?(title: string, body: string): Promise<void>
   signal: AbortSignal
   /**
    * Commands and files for this run, when it is not this computer's own setting: a helper another computer placed
