@@ -943,6 +943,20 @@ export class Runner {
     await this.markDelivered(entries)
   }
 
+  /**
+   * "Stopped" only when he stopped it (7 Dec 2026). A turn his next message paused, or one a newer message overtook, is
+   * superseded: the notice said nothing he asked for and left two bare "Stopped" labels where an answer belonged.
+   */
+  private async stoppedNotice(line: ChatLine): Promise<void> {
+    if (line.paused) return
+    const origin = line.replyTo === undefined ? null : await this.store.get('chat_item', line.replyTo).catch(() => null)
+    if (origin !== null) {
+      const [newest] = await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'user', newestFirst: true, limit: 1 }).catch(() => [])
+      if (newest !== undefined && newest.createdAt > origin.createdAt) return
+    }
+    await this.notice('Stopped', line.chat)
+  }
+
   private async adoptAudience(line: ChatLine, entries: Steer[]): Promise<void> {
     if (line.chat !== MAIN_CHAT) return
     const rows = await Promise.all(entries.filter((entry) => entry.itemId !== undefined).map((entry) => this.store.get('chat_item', entry.itemId!)))
@@ -1870,11 +1884,11 @@ export class Runner {
         notePrefix: '',
         signal,
       })
-      if (signal.aborted) await this.notice('Stopped', chat)
+      if (signal.aborted) await this.stoppedNotice(line)
       return undefined
     } catch (error) {
       if (signal.aborted) {
-        await this.notice('Stopped', chat)
+        await this.stoppedNotice(line)
         return undefined
       }
       const message = friendlyError(error, this.imageFacts(brain))
@@ -2051,7 +2065,7 @@ export class Runner {
       line.pauseWhenSafe = false
     }
     if (signal.aborted) {
-      await this.notice('Stopped', chat)
+      await this.stoppedNotice(line)
       return undefined
     }
     // Paused for a joined message: the drive loop resumes the same session with it next.
