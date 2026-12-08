@@ -139,6 +139,7 @@ export const CHANNELS = {
   voice: {
     setKey: 'agent:voice.setKey',
     check: 'agent:voice.check',
+    dictationModels: 'agent:voice.dictationModels',
     transcribe: 'agent:voice.transcribe',
     speak: 'agent:voice.speak',
     noteAudio: 'agent:voice.noteAudio',

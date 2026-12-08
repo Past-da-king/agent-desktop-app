@@ -293,6 +293,80 @@ export async function checkKey(deps: GeminiDeps): Promise<{ ok: boolean; message
   return { ok: true, message: `That key works. Calls use ${choice.live}.`, choice }
 }
 
+/** One entry of GET /v1beta/models, as much of it as dictation needs. */
+export interface ListedGeminiModel {
+  name?: unknown
+  displayName?: unknown
+  supportedGenerationMethods?: unknown
+}
+
+/** A model the dictation picker may offer: its id and Google's own name for it. */
+export interface DictationListed {
+  id: string
+  label: string
+}
+
+const SPEECH_DICTATION = /transcribe|hydrogen/
+const GENERAL_DICTATION = /^gemini-\d+(?:\.\d+)?-(?:pro|flash|flash-lite)(?:-preview(?:-[\w-]+)?)?$/
+const NOT_DICTATION = /tts|live|image|embedding|robotics|translate|native-audio|customtools/
+
+/**
+ * Which listed models can write a dictated take down (9 Dec 2026): ones that answer generateContent and read audio. That
+ * is the speech models (`transcribe`, `hydrogen`) and the general Gemini pro / flash / flash-lite models; speech
+ * generation, live, image, embedding, robotics and translate models are left out. Speech models come first, then the
+ * newest version, a stable model before its preview, pro before flash before flash-lite. The label is Google's own.
+ */
+export function dictationModelsFrom(listed: ListedGeminiModel[]): DictationListed[] {
+  const seen = new Set<string>()
+  const out: DictationListed[] = []
+  for (const model of listed) {
+    if (typeof model.name !== 'string') continue
+    const id = model.name.replace(/^models\//, '').trim()
+    if (id === '' || seen.has(id)) continue
+    const methods = Array.isArray(model.supportedGenerationMethods) ? model.supportedGenerationMethods : null
+    if (methods !== null && !methods.includes('generateContent')) continue
+    if (NOT_DICTATION.test(id)) continue
+    if (!SPEECH_DICTATION.test(id) && !GENERAL_DICTATION.test(id)) continue
+    seen.add(id)
+    const label = typeof model.displayName === 'string' && model.displayName.trim() !== '' ? model.displayName.trim().slice(0, 80) : id
+    out.push({ id, label })
+  }
+  const speech = (id: string): number => (SPEECH_DICTATION.test(id) ? 0 : 1)
+  const preview = (id: string): number => (/preview|exp/.test(id) ? 1 : 0)
+  const tier = (id: string): number => (/-pro\b/.test(id) ? 0 : /flash-lite/.test(id) ? 2 : /flash/.test(id) ? 1 : 3)
+  return out.sort(
+    (a, b) =>
+      speech(a.id) - speech(b.id) ||
+      version(b.id) - version(a.id) ||
+      preview(a.id) - preview(b.id) ||
+      tier(a.id) - tier(b.id) ||
+      a.id.localeCompare(b.id),
+  )
+}
+
+/**
+ * The dictation models the voice key can see, from Google's own list (GET /v1beta/models). Null when there is no key,
+ * Gemini cannot be reached, or the key is refused: the caller falls back to its fixed list.
+ */
+export async function listDictationModels(deps: GeminiDeps, signal?: AbortSignal): Promise<DictationListed[] | null> {
+  const key = keysFor(deps)[0]
+  if (key === undefined) return null
+  const fetcher = deps.fetchImpl ?? fetch
+  try {
+    const response = await fetcher(`${GEMINI_BASE}/v1beta/models?pageSize=1000`, {
+      headers: { 'x-goog-api-key': key },
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (!response.ok) return null
+    const body = (await response.json().catch(() => ({}))) as { models?: unknown }
+    if (!Array.isArray(body.models)) return null
+    const models = dictationModelsFrom(body.models as ListedGeminiModel[])
+    return models.length > 0 ? models : null
+  } catch {
+    return null
+  }
+}
+
 function inlineAudio(body: Record<string, unknown>): string | null {
   const candidates = body['candidates']
   if (!Array.isArray(candidates)) return null
@@ -494,22 +568,46 @@ async function transcribeRecording(
     (names.length === 0 ? '' : ` Names the speaker may say, spelled as they should be written: ${names.join(', ')}. Use this list only to spell a name that is clearly spoken; never write a name that is not said.`) +
     (languageCodes.length === 0 ? '' : ` He speaks ${languageCodes.join(', ')}, often mixing languages inside one sentence (English and isiZulu especially). Write exactly what was said, each word in the language he said it in; never translate and never leave a language out.`) +
     ' Write nothing for silence, breathing or noise.'
-  const general = preferring(chosen !== '' && !/transcribe/.test(chosen) ? chosen : choice.transcribe, [...TRANSCRIBE_FALLBACKS, ...TRANSCRIBE_MODELS]).filter((model) => !/transcribe/.test(model))
+  const chosenGeneral = chosen !== '' && !/transcribe/.test(chosen) ? chosen : ''
+  const general = preferring(chosenGeneral !== '' ? chosenGeneral : choice.transcribe, [...TRANSCRIBE_FALLBACKS, ...TRANSCRIBE_MODELS]).filter((model) => !/transcribe/.test(model))
+  let speechTried = false
   try {
-    return await generalPass(general)
+    if (chosenGeneral !== '') {
+      try {
+        return await generalPass([chosenGeneral])
+      } catch (error) {
+        if (options.signal?.aborted === true || !(error instanceof GeminiError) || ![404, 429, 503].includes(error.status)) throw error
+        // A chosen model this key cannot use (a 404: never served to it, or retired since it was listed): the speech model
+        // gets the same audio, rather than the dictation failing (9 Dec 2026). Quota or busy: the next general model.
+        if (error.status === 404) {
+          speechTried = true
+          const text = await speechFallback()
+          if (text !== null) return text
+        }
+      }
+    }
+    return await generalPass(general.filter((model) => model !== chosenGeneral))
   } catch (error) {
     // The chosen general model could not (quota, busy): the speech model gets the same audio before giving up.
-    if (options.signal?.aborted === true || speechModels.length > 0) throw error
+    if (options.signal?.aborted === true || speechModels.length > 0 || speechTried) throw error
+    const text = await speechFallback()
+    if (text !== null) return text
+    throw error
+  }
+
+  /** The speech model (gemini-3.5-transcribe) on the same audio: its words, or null when it had none to give. */
+  async function speechFallback(): Promise<string | null> {
     const fallback = TRANSCRIBE_MODELS.filter((model) => /transcribe/.test(model) && !/live/.test(model))
     for (const model of fallback) {
       try {
         const text = await transcribeWithSpeechModel(deps, model, uploaded === null ? wav.toString('base64') : '', { ...(uploaded === null ? {} : { fileUri: uploaded.uri }), languageCodes, vocabulary, mode: options.mode ?? 'verbatim', ...(options.signal === undefined ? {} : { signal: options.signal }) })
         if (text !== '') return text
-      } catch {
+      } catch (error) {
+        if (options.signal?.aborted === true) throw error
         // The next one, then the first error is the answer.
       }
     }
-    throw error
+    return null
   }
 
   function generalPass(models: string[]): Promise<string> {

@@ -1772,16 +1772,37 @@ export interface VoiceOption {
 export interface DictationModelOption {
   id: string
   label: string
-  /** About what one minute of speech costs on the paid tier, in US cents. */
-  centsPerMinute: number
+  /** About what one minute of speech costs on the paid tier, in US cents. Absent when no price is known (never guessed). */
+  centsPerMinute?: number
 }
 
+/** The models offered when the voice key cannot be asked (no key, offline), each with a known price. */
 export const DICTATION_MODELS: DictationModelOption[] = [
   { id: 'gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe (made for speech)', centsPerMinute: 0.54 },
   { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', centsPerMinute: 0.11 },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', centsPerMinute: 0.1 },
   { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', centsPerMinute: 0.8 },
 ]
+
+/** The dictation picker's list: from Google's own model list when the voice key could be asked, else DICTATION_MODELS. */
+export interface DictationModelList {
+  models: DictationModelOption[]
+  /** True when the list came from the key's own model list (GET /v1beta/models). */
+  live: boolean
+}
+
+/**
+ * Whether a dictation model id may be saved (9 Dec 2026): one of the fixed models, or anything shaped like a Gemini model
+ * id, so a model Google lists after this build (gemini-4-hydrogen) can be chosen and synced to the phone.
+ */
+export function isDictationModelId(id: string): boolean {
+  return DICTATION_MODELS.some((model) => model.id === id) || /^gemini-[a-z0-9.-]+$/.test(id)
+}
+
+/** The known price of a dictation model, in US cents a minute; undefined when none is known. */
+export function dictationCentsPerMinute(id: string): number | undefined {
+  return DICTATION_MODELS.find((model) => model.id === id)?.centsPerMinute
+}
 
 /** Gemini's prebuilt voices, the ones worth offering first. */
 export const VOICES: VoiceOption[] = [
@@ -1924,6 +1945,11 @@ export interface VoiceApi {
   setKey(key: string): Promise<void>
   /** One tiny real call with the stored key. */
   check(): Promise<{ ok: boolean; message: string }>
+  /**
+   * The models dictation can use, from Google's own list for the voice key (cached for the session); the fixed
+   * DICTATION_MODELS when there is no key or Google could not be asked.
+   */
+  dictationModels(): Promise<DictationModelList>
   /** 16 kHz mono PCM16 audio of a whole dictation, as bytes. */
   transcribe(pcm: Uint8Array): Promise<VoiceResult<{ text: string }>>
   /** Speak text with Gemini TTS. Returns 24 kHz mono PCM16, base64. */

@@ -16,6 +16,7 @@ import type {
   CallVisual,
   ChatItem,
   DeviceCall,
+  DictationModelList,
   LiveTokenResult,
   EnvironmentReport,
   RunState,
@@ -23,6 +24,7 @@ import type {
   ToolContext,
   VoiceResult,
 } from '@agent/core'
+import { DICTATION_MODELS, dictationCentsPerMinute } from '@agent/core'
 
 import { buildSystemPrompt } from '../runtime/prompt'
 import { mergeTurn, sessionOf, type LiveTurn } from '../runtime/live-calls'
@@ -37,6 +39,7 @@ import {
   mintLiveToken,
   checkKey,
   explain,
+  listDictationModels,
   speak as speakText,
   transcribe as transcribeAudio,
   voiceNoteAudio,
@@ -141,6 +144,8 @@ export class VoiceService {
   private readonly now: () => number
   private choice: ModelChoice = DEFAULT_CHOICE
   private checked = false
+  /** The dictation models Google listed for the voice key, asked once a session (null until a listing worked). */
+  private dictationList: DictationModelList | null = null
   private call: LiveSession | null = null
   /** The call's microphone on disk, with its words as they come. */
   private callRec: RecordingHandle | null = null
@@ -185,7 +190,27 @@ export class VoiceService {
     if (value === '') this.deps.secrets.delete(KEY)
     else this.deps.secrets.set(KEY, value)
     this.choice = DEFAULT_CHOICE
+    this.dictationList = null
     this.deps.settings.save({ hasVoiceKey: value !== '' })
+  }
+
+  /**
+   * The dictation picker's models (9 Dec 2026): what Google lists for the voice key, so a model it adds (gemini-4-hydrogen)
+   * shows up without a new build. Asked once and kept for the session; with no key, or when Google cannot be asked, the
+   * fixed DICTATION_MODELS (not kept, so the next look tries again). A known price stays on its model; no price is guessed.
+   */
+  async dictationModels(): Promise<DictationModelList> {
+    if (this.dictationList !== null) return this.dictationList
+    const fallback: DictationModelList = { models: DICTATION_MODELS.map((model) => ({ ...model })), live: false }
+    if (!this.anyKey()) return fallback
+    const listed = await listDictationModels(this.gemini(), AbortSignal.timeout(15_000))
+    if (listed === null) return fallback
+    const models = listed.map((model) => {
+      const cents = dictationCentsPerMinute(model.id)
+      return cents === undefined ? { id: model.id, label: model.label } : { id: model.id, label: model.label, centsPerMinute: cents }
+    })
+    this.dictationList = { models, live: true }
+    return this.dictationList
   }
 
   async check(): Promise<{ ok: boolean; message: string }> {
