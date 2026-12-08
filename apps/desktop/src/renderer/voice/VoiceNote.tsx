@@ -111,10 +111,15 @@ export function VoiceNote({ item, agentName }: { item: ChatItem; agentName: stri
   }, [])
 
   const toggle = async (): Promise<void> => {
+    // A live note: Pause holds it where it is, Play carries on (9 Dec 2026, "the ability to pause it").
     if (liveRun.current !== null) {
-      liveRun.current.stop()
-      liveRun.current = null
-      setState('idle')
+      if (state === 'playing') {
+        liveRun.current.pause()
+        setState('paused')
+      } else {
+        liveRun.current.resume()
+        setState('playing')
+      }
       return
     }
     const noteLive = agent.voice.noteLive

@@ -19,7 +19,10 @@ class FakeContext {
       start(at: number) { self.started.push({ at, samples: this.buffer?.length ?? 0 }) },
     }
   }
+  suspended = false
   async close() { this.closed = true }
+  async suspend() { this.suspended = true }
+  async resume() { this.suspended = false }
 }
 
 describe('playing a live note as it comes', () => {
@@ -43,6 +46,23 @@ describe('playing a live note as it comes', () => {
   it('nothing being spoken: says so, so the saved note plays instead', async () => {
     const run = playLive('n.wav', async () => null, () => new FakeContext() as unknown as AudioContext)
     expect(await run.finished).toBe(false)
+  })
+
+  it('pauses where it is and carries on', async () => {
+    const ctx = new FakeContext()
+    let given = false
+    const run = playLive('n.wav', async () => {
+      if (given) return { data: new Uint8Array(0), done: true, rate: 24_000 }
+      given = true
+      return { data: new Uint8Array(4_800), done: false, rate: 24_000 }
+    }, () => ctx as unknown as AudioContext)
+    await new Promise((r) => setTimeout(r, 50))
+    run.pause()
+    expect(ctx.suspended).toBe(true)
+    run.resume()
+    expect(ctx.suspended).toBe(false)
+    run.stop()
+    expect(await run.finished).toBe(true)
   })
 
   it('reads little-endian 16-bit samples', () => {

@@ -9,6 +9,9 @@ export interface LivePlayback {
   /** True when it played (some or all); false when nothing was being spoken: play the saved note instead. */
   finished: Promise<boolean>
   stop(): void
+  /** Holds it where it is (9 Dec 2026); what is still being spoken keeps coming and waits. */
+  pause(): void
+  resume(): void
 }
 
 const POLL_MS = 250
@@ -24,6 +27,7 @@ export function toFloats(bytes: Uint8Array): Float32Array {
 
 export function playLive(file: string, fetch: LiveFetch, makeContext: () => AudioContext = () => new AudioContext()): LivePlayback {
   let stopped = false
+  let paused = false
   let ctx: AudioContext | null = null
   let wake: () => void = () => undefined
   const finished = (async (): Promise<boolean> => {
@@ -37,7 +41,10 @@ export function playLive(file: string, fetch: LiveFetch, makeContext: () => Audi
       if (piece === null) break
       const usable = piece.data.length - (piece.data.length % 2)
       if (usable > 0) {
-        ctx ??= makeContext()
+        if (ctx === null) {
+          ctx = makeContext()
+          if (paused) void ctx.suspend().catch(() => undefined)
+        }
         const floats = toFloats(piece.data.subarray(0, usable))
         const buffer = ctx.createBuffer(1, floats.length, piece.rate)
         buffer.getChannelData(0).set(floats)
@@ -60,6 +67,14 @@ export function playLive(file: string, fetch: LiveFetch, makeContext: () => Audi
   })()
   return {
     finished,
+    pause: () => {
+      paused = true
+      void ctx?.suspend().catch(() => undefined)
+    },
+    resume: () => {
+      paused = false
+      void ctx?.resume().catch(() => undefined)
+    },
     stop: () => {
       stopped = true
       void ctx?.close().catch(() => undefined)

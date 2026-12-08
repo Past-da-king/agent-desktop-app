@@ -1,6 +1,6 @@
 {
   "name": "@agent/desktop",
-  "version": "0.2.174",
+  "version": "0.2.175",
   "private": true,
   "main": "out/main/index.js",
   "scripts": {
