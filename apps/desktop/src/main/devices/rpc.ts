@@ -13,6 +13,12 @@ import type { WsConnection } from './ws'
 
 const HELLO_WAIT_MS = 15_000
 const PING_MS = 25_000
+/**
+ * A link nothing came in on for this long (three pings unanswered) is dead: its path went without a close (the PC
+ * slept, the phone lost its network). Until now it stayed "connected" here until TCP gave up, minutes or hours later,
+ * so work was placed on a PC that could not hear it and events went to a phone that was gone (8 Dec 2026).
+ */
+export const SILENT_MS = 3 * PING_MS + 15_000
 const MAX_ERROR = 400
 
 export interface RpcSessionDeps {
@@ -43,7 +49,14 @@ export class RpcSession {
       clearTimeout(this.helloTimer)
       deps.onClose(this, code)
     })
-    this.pinger = setInterval(() => conn.ping(), PING_MS)
+    this.pinger = setInterval(() => {
+      const heard = conn.lastHeardAt
+      if (typeof heard === 'number' && Date.now() - heard > SILENT_MS) {
+        conn.close(4008, 'silent')
+        return
+      }
+      conn.ping()
+    }, PING_MS)
     this.pinger.unref?.()
     this.helloTimer = setTimeout(() => {
       if (this.facts === null) conn.close(4000, 'hello first')
