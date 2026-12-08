@@ -118,7 +118,7 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'chat.stop': free('Stop a chat that is working (Stop button)', 'chatId'),
   'chat.state': free('Is a chat working, and what is it waiting on', 'chatId'),
   'chat.states': free('Every chat that is working now'),
-  'chat.branch': free('Start a new chat from a message (Branch)', 'itemId'),
+  'chat.branch': free('Start a new project chat from a message of a project chat (Branch from here). Not for the main chat: it is refused there', 'itemId'),
   'chat.answer': no('Answer a question card', PERSON_ANSWERS),
   'chat.decide': no('Approve or decline an approval card', PERSON_ANSWERS),
   'chat.tap': no('Tap a button on a card', PERSON_ANSWERS),

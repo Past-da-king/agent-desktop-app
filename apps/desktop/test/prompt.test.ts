@@ -152,3 +152,26 @@ describe('buildSystemPrompt', () => {
     expect(text.match(/Lerato/g)?.length).toBe(MEMORY_LIMIT)
   })
 })
+
+describe('messages mid-task, the hard cap and the fork helper (8 Dec 2026)', () => {
+  const project = { id: 'p1', name: 'Acme', description: '', path: '', profile: 'General' }
+
+  it('tells the main and project agents they may be messaged mid-task, never a helper', () => {
+    const line = "The user may message you mid-task. Fold it into what you're doing, or delegate it to a helper if it's separate work."
+    expect(prompt({ role: 'main' })).toContain(line)
+    expect(prompt({ role: 'main', project })).toContain(line)
+    expect(prompt({ role: 'main', canDelegate: false })).toContain("The user may message you mid-task. Fold it into what you're doing.")
+    expect(prompt({ role: 'helper', helper: { label: 'x', brief: 'y' } })).not.toContain('mid-task')
+  })
+
+  it('states the hard cap only to the main chat agent', () => {
+    expect(prompt({ role: 'main', toolCap: 5 })).toContain('HARD LIMIT: at most 5 tool calls per turn')
+    expect(prompt({ role: 'main', project })).not.toContain('HARD LIMIT')
+  })
+
+  it('discourages the fork helper', () => {
+    const text = prompt({ role: 'main' })
+    expect(text).toContain('withContext true')
+    expect(text).toContain('Rarely needed: it costs context and usage')
+  })
+})

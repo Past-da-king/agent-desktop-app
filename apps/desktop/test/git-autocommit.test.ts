@@ -496,7 +496,6 @@ describe('a project chat turn', () => {
       tools: [...buildToolset({ store: db }), writer],
       providerFactory: (_current, key) => providerFor({ provider: 'openai', key, baseUrl: fake.url, allowHttp: true }),
       timeZone: 'UTC',
-      classifier: null,
       git: new RunGitHook({ settings: gitSettings(), kv: kv() }),
     })
     try {

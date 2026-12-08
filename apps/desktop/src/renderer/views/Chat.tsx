@@ -9,9 +9,7 @@ import { Fragment, Suspense, createContext, lazy, memo, useCallback, useContext,
 import { agent, chat } from '../bridge'
 import { cardFailText, openCards } from '../lib/cards'
 import { attachmentsFromMeta, isImageFile } from '../lib/files'
-import { helperView, type HelperView } from '../lib/helpers'
-import { helperHold } from '../../shared/helper-cards'
-import { backgroundLineAfter, backgroundLineLabel, chatIsIdle, helperStepRowsOf, mergeRows, pairSelector, rowsSelector, shownStepStatus, splitThreadRows } from '../lib/chat-rows'
+import { backgroundLineAfter, backgroundLineLabel, chatIsIdle, mergeRows, pairSelector, shownStepStatus, splitThreadRows } from '../lib/chat-rows'
 import { showWaitingCard } from '../lib/needs-you'
 import { countNewMessages, newBelowLabel } from '../lib/new-below'
 import { isDivider, threadItems, threadTitle } from '../lib/thread'
@@ -20,7 +18,7 @@ import { mentionNoticeOf, mentionReplyOf } from '../../shared/mentions'
 import { toneStyle } from '../lib/profiles'
 import { projectOfChat, viaIcon, viaOf } from '../lib/projects'
 import { ProjectTile } from '../ui/ProjectTile'
-import { chatTitleOf, isSideRun, routeLine } from '../lib/chats'
+import { chatTitleOf } from '../lib/chats'
 import { MAIN_CHAT } from '@agent/core'
 import { startChatTracking, useChatRunning, useChats } from '../state/useChats'
 import { CopyButton } from '../ui/CopyButton'
@@ -39,7 +37,7 @@ import { useCall } from '../voice/useCall'
 import { VisualCard, visualFromMeta } from '../voice/VisualCard'
 import { VoiceIcon } from '../voice/VoiceIcon'
 import { Button } from '../ui/Button'
-import { IconButton, Pill } from '../ui/bits'
+import { IconButton } from '../ui/bits'
 import { Chip } from '../ui/Chip'
 import { Dialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
@@ -597,8 +595,6 @@ function MessageActions({ item, align }: { item: ChatItem; align: 'start' | 'end
 
 function UserRow({ item }: { item: ChatItem }): JSX.Element {
   const files = attachmentsFromMeta(parseMeta(item.meta)['attachments'])
-  const route = routeLine(item)
-  const pending = parseMeta(item.meta)['route'] === 'pending'
   // A message from another chat (the main agent, or a project chat) says who sent it.
   const via = viaOf(item)
   const body = via === null ? item.text : senderBody(item.text)
@@ -627,12 +623,12 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
         </div>
       ) : null}
       {dictation?.pending === true ? (
-        <div className="u-route pending refining" role="status" title="Written down from the whole recording in a moment">
+        <div className="u-take refining" role="status" title="Written down from the whole recording in a moment">
           <Icon name="clock" size={14} />
           Refining
         </div>
       ) : dictation?.failed === true ? (
-        <div className="u-route failed" role="status">
+        <div className="u-take failed" role="status">
           <Icon name="mic" size={14} />
           Sent as heard
           <button type="button" className="u-retry" onClick={retryTake} disabled={retrying}>
@@ -640,166 +636,7 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
           </button>
         </div>
       ) : null}
-      {route !== '' ? (
-        <div className={`u-route${pending ? ' pending' : ''}`} role="status">
-          <Icon name={pending ? 'clock' : parseMeta(item.meta)['route'] === 'join' ? 'check' : 'branch'} size={14} />
-          {route}
-        </div>
-      ) : null}
       <MessageActions item={item} align="end" />
-    </div>
-  )
-}
-
-/**
- * A different job sent while the chat was busy, done as its own run. While it works it shows its latest step;
- * when it is done it shows a short summary, and opens to the full transcript (what was asked, every step, the
- * whole result).
- */
-function SideRunRow({ helper, asked }: { helper: HelperView; asked: string }): JSX.Element {
-  const [open, setOpen] = useState(false)
-  const [stopping, setStopping] = useState(false)
-  const live = helper.state === 'working'
-  const done = helper.state === 'done'
-  const held = helperHold(helper)
-  const label = held !== null ? held.line : live ? 'Working' : done ? 'Done' : helper.state === 'failed' ? 'Failed' : 'Stopped'
-  const tone = live ? 'pri' : done ? 'ok' : 'warn'
-  const result = helper.result.trim()
-  const lines = result.split('\n').filter((line) => line.trim() !== '')
-  const preview = lines.slice(0, 4).join('\n')
-  const bodyId = `side-${helper.id.replace(/[^a-zA-Z0-9_-]/g, '')}`
-  return (
-    <section className={`side-run ${helper.state}`} aria-label={`Separate job: ${asked || helper.label}`}>
-      <div className="side-top">
-        <span className={`side-i${live ? ' work' : ''}`}>
-          <Icon name={live ? 'branch' : done ? 'check' : helper.state === 'failed' ? 'x' : 'stop'} size={18} />
-        </span>
-        <div className="side-head">
-          <span className="eyebrow">{live ? 'RUNNING ALONGSIDE' : 'DONE ALONGSIDE'}</span>
-          <b>{asked === '' ? helper.label : asked}</b>
-        </div>
-        <Pill tone={tone}>{label}</Pill>
-      </div>
-      {live ? (
-        <div className="side-now">{helper.summary || 'Thinking'}</div>
-      ) : result !== '' ? (
-        <div className="side-sum">
-          <Markdown text={open || lines.length <= 4 ? result : `${preview}...`} />
-        </div>
-      ) : (
-        <div className="side-now">{helper.summary || label}</div>
-      )}
-      <div className="side-acts">
-        <button type="button" className="copy-btn" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)}>
-          <Icon name={open ? 'chevd' : 'chev'} size={16} />
-          <span>{open ? 'Hide what it did' : `Show what it did (${helper.activity.length} ${helper.activity.length === 1 ? 'step' : 'steps'})`}</span>
-        </button>
-        {result !== '' && !live ? <CopyButton text={result} label="Copy summary" /> : null}
-        {live ? (
-          <button
-            type="button"
-            className="copy-btn"
-            disabled={stopping}
-            onClick={() => {
-              setStopping(true)
-              void agent.helpers.stop(helper.id).catch(() => setStopping(false))
-            }}
-          >
-            <Icon name="stop" size={16} />
-            <span>Stop this job</span>
-          </button>
-        ) : null}
-      </div>
-      {open ? (
-        <div className="side-body" id={bodyId}>
-          <div className="side-label">What it was asked</div>
-          <div className="hbrief">{asked === '' ? helper.brief : asked}</div>
-          <div className="side-label">Steps</div>
-          {helper.activity.length === 0 ? (
-            <div className="hbrief">No steps yet.</div>
-          ) : (
-            <div className="hacts">
-              {helper.activity.map((activity) => (
-                <ActivityRow key={activity.id} item={activity} idle={!live} />
-              ))}
-            </div>
-          )}
-        </div>
-      ) : null}
-    </section>
-  )
-}
-
-function HelperRow({ helper }: { helper: HelperView }): JSX.Element {
-  const [open, setOpen] = useState(false)
-  const [stopping, setStopping] = useState(false)
-  const live = helper.state === 'working'
-  const held = helperHold(helper)
-  const tone = held !== null ? (held.kind === 'paused' ? 'warn' : 'mute') : live ? 'pri' : helper.state === 'done' ? 'ok' : 'warn'
-  const label = held !== null ? (held.kind === 'paused' ? 'Paused' : 'Queued') : live ? 'Working' : helper.state === 'done' ? 'Done' : helper.state === 'failed' ? 'Failed' : 'Stopped'
-  const icon: IconName = live ? 'globe' : helper.state === 'done' ? 'check' : helper.state === 'failed' ? 'x' : 'stop'
-  const bodyId = `helper-steps-${helper.id.replace(/[^a-zA-Z0-9_-]/g, '')}`
-
-  const stop = (): void => {
-    if (stopping) return
-    setStopping(true)
-    void agent.helpers
-      .stop(helper.id)
-      .then((ok) => {
-        if (!ok) setStopping(false)
-      })
-      .catch(() => setStopping(false))
-  }
-
-  return (
-    <div className="hcard">
-      <div className={`hrow${open ? ' open' : ''}`}>
-        <button
-          type="button"
-          className="hmain"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <span className={`hs${live ? ' work' : ''}`}>
-            <Icon name={icon} size={20} />
-          </span>
-          <span className="hn">
-            <b>{helper.label}</b>
-            <Pill tone={tone}>{label}</Pill>
-            <div>{held !== null ? held.line : helper.summary || (live ? 'Working' : 'Finished')}</div>
-          </span>
-          <span className="hchev">
-            <Icon name="chev" size={20} />
-          </span>
-        </button>
-        {live ? (
-          <Button
-            variant="text"
-            size="sm"
-            className="hstop"
-            disabled={stopping}
-            aria-label={`Stop ${helper.label}`}
-            onClick={stop}
-          >
-            Stop
-          </Button>
-        ) : null}
-      </div>
-      {open ? (
-        <div className="hbody" id={bodyId}>
-          <div className="hbrief">{helper.brief}</div>
-          {helper.activity.length === 0 ? (
-            <div className="hbrief">No steps yet.</div>
-          ) : (
-            <div className="hacts">
-              {helper.activity.map((activity) => (
-                <ActivityRow key={activity.id} item={activity} idle={!live} />
-              ))}
-            </div>
-          )}
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -809,17 +646,11 @@ const Row = memo(function Row({
   item,
   agentName,
   onOpenReport,
-  helper,
-  asked,
 }: {
   item: ChatItem
   agentName: string
   onOpenReport: (item: ChatItem) => void
-  /** For a helper row: its live view, worked out by the thread. */
-  helper?: HelperView | undefined
-  /** For a side run: the message that asked for it. */
-  asked: string
-}): JSX.Element {
+}): JSX.Element | null {
   switch (item.kind) {
     case 'user':
       return <UserRow item={item} />
@@ -857,9 +688,9 @@ const Row = memo(function Row({
     case 'approval':
       return <Waiting item={item} full={<ApprovalRow item={item} />} />
     case 'helper':
-      if (helper === undefined) return <div className="from">{item.text}</div>
-      if (isSideRun(item)) return <SideRunRow helper={helper} asked={asked} />
-      return <HelperRow helper={helper} />
+      // Helpers live in the side panel. A "side" run from a build before 8 Dec 2026 (a job started alongside a busy
+      // chat) is kept in the data and hidden here.
+      return null
     case 'report':
       return <ReportRow item={item} onOpen={onOpenReport} />
     case 'media': {
@@ -986,14 +817,8 @@ function sameItem(a: ChatItem, b: ChatItem): boolean {
   return a === b || (a.id === b.id && a.text === b.text && a.meta === b.meta && a.kind === b.kind && a.createdAt === b.createdAt)
 }
 
-function sameRow(a: { item: ChatItem; agentName: string; onOpenReport: unknown; helper?: HelperView | undefined; asked: string }, b: typeof a): boolean {
-  return sameItem(a.item, b.item) && a.agentName === b.agentName && a.onOpenReport === b.onOpenReport && a.asked === b.asked && sameHelper(a.helper, b.helper)
-}
-
-function sameHelper(a: HelperView | undefined, b: HelperView | undefined): boolean {
-  if (a === b) return true
-  if (a === undefined || b === undefined) return false
-  return a.id === b.id && a.state === b.state && a.summary === b.summary && a.result === b.result && a.queued === b.queued && a.activity.length === b.activity.length && a.activity.every((row, i) => sameItem(row, b.activity[i] as ChatItem))
+function sameRow(a: { item: ChatItem; agentName: string; onOpenReport: unknown }, b: typeof a): boolean {
+  return sameItem(a.item, b.item) && a.agentName === b.agentName && a.onOpenReport === b.onOpenReport
 }
 
 /** Above the window: more of this stretch, then the earlier stretches of this chat. */
@@ -1012,8 +837,6 @@ function EarlierRows({ above, earlier, onMore, onEarlier }: { above: number; ear
 }
 
 const pickThread = pairSelector(splitThreadRows)
-const pickSteps = rowsSelector(helperStepRowsOf)
-const NO_ROWS: ChatItem[] = []
 
 /** `dock`: the chat is docked beside the browser (shell/Panel.tsx BrowserStage): it gets a fold button and reads reports in a dialog. */
 export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } = {}): JSX.Element {
@@ -1055,16 +878,13 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
     setFar(false)
   }, [])
   // Only this chat's rows: every other chat keeps running on its own and shows in the rail.
-  // Two selections of the window's rows (lib/chat-rows.ts): the conversation, and helper steps only while a side run
-  // is shown. A helper's step, or a row of another chat, changes neither, so the thread is not worked out again.
-  // One pass over the window's rows gives both the conversation and its background (lib/chat-rows.ts).
+  // One pass over the window's rows gives both the conversation and its background (lib/chat-rows.ts). A helper's
+  // step, or a row of another chat, changes neither, so the thread is not worked out again.
   const split = useData(useShallow((state) => pickThread(state.rows.chat_item, openChat)))
   const threadRows = split.foreground
   // Kept out of the conversation, counted by one quiet line, drawn inline only when he asks (Settings, or that line).
   const backgroundRows = split.background
-  const showsSideRun = useMemo(() => threadRows.some(isSideRun), [threadRows])
-  const stepRows = useData(useShallow((state) => (showsSideRun ? pickSteps(state.rows.chat_item, openChat) : NO_ROWS)))
-  const items = useMemo(() => mergeRows(threadRows, stepRows), [threadRows, stepRows])
+  const items = threadRows
   // The conversation as he asked to see it: his own rows and the agent's, plus the background ones while the setting is
   // on or the quiet line is open (in their own place in the order, muted).
   const showBackground = settings?.showBackgroundMessages ?? false
@@ -1072,22 +892,13 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
   useEffect(() => {
     if (!loaded) void useData.getState().load('chat_item')
   }, [loaded])
-  const drawnItems = useMemo(() => mergeRows(conversation, stepRows), [conversation, stepRows])
-  const all = useMemo(
-    () => [...threadItems(drawnItems), ...drawnItems.filter(isSideRun)].sort((a, b) => a.createdAt - b.createdAt),
-    [drawnItems],
-  )
+  // What is drawn: the conversation, with the background rows while they are shown.
+  const drawnItems = conversation
+  const all = useMemo(() => threadItems(drawnItems), [drawnItems])
   // New chat clears the screen: older stretches of this chat stay in the history, one tap away (views/ChatDivider.tsx).
   const stretch = useMemo(() => visibleThread(all, showEarlier), [all, showEarlier])
   const shown = useMemo(() => windowThread(stretch.rows, drawn), [stretch.rows, drawn])
   const messages = shown.rows
-  // Helper rows need the whole chat (their steps and results live in other rows); worked out once per change.
-  const helperViews = useMemo(() => {
-    const views = new Map<string, HelperView>()
-    // Only side runs are drawn in the thread; every other helper lives in the side panel.
-    for (const item of items) if (isSideRun(item)) views.set(item.id, helperView(item, items))
-    return views
-  }, [items])
   const segments = useMemo(() => segmentsOf(foldLiveHandoffs(messages)), [messages])
   // The one quiet line: nothing while the setting shows them anyway, otherwise where the rows were left out.
   const backgroundLine = openChat !== MAIN_CHAT && backgroundRows.length > 0 && !showBackground
@@ -1359,13 +1170,7 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
                 {segment.kind === 'tools' ? (
                   <ToolSteps items={segment.items} live={running && index === segments.length - 1} idle={idle} />
                 ) : (
-                  <Row
-                    item={segment.item}
-                    agentName={agentName}
-                    onOpenReport={openReader}
-                    helper={helperViews.get(segment.item.id)}
-                    asked={segment.item.kind === 'helper' ? (items.find((row) => row.id === metaText(parseMeta(segment.item.meta), 'ask'))?.text ?? '') : ''}
-                  />
+                  <Row item={segment.item} agentName={agentName} onOpenReport={openReader} />
                 )}
               </Fragment>
             ))}

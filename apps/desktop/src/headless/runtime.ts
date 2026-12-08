@@ -65,7 +65,6 @@ import { MemoryTidy, TidyFile } from '../main/memory/tidy'
 import { UpkeepFile } from '../main/memory/upkeep-log'
 import { savePastedFile } from '../main/pasted'
 import { adoptEarlierChats } from '../main/projects/earlier'
-import { StepBudget } from '../main/runtime/budget'
 import { CliHost } from '../main/runtime/cli-host'
 import { hostEnvironment } from '../main/runtime/environment-host'
 import { HelperManager } from '../main/runtime/helpers'
@@ -326,7 +325,6 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     options.providerFactory ??
     ((current: ReturnType<SettingsStore['get']>, key: string): ReturnType<typeof providerFor> =>
       providerFor({ provider: current.provider, key, baseUrl: current.baseUrl.trim() || undefined, allowHttp: current.allowHttp }))
-  const budget = new StepBudget()
   const cliHost = new CliHost(join(dir, 'cli'), () => settings.get(), options.appDir)
   // Late-bound: the runner needs the tools, the tools need the helpers, the helpers deliver to the runner.
   let runner: Runner | null = null
@@ -463,9 +461,6 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     deliver: async (note, chat) => {
       if (runner !== null) await runner.deliver(note, chat)
     },
-    alongsideDone: async (chat, helperId) => {
-      if (runner !== null) await runner.alongsideDone(chat, helperId)
-    },
     platform: process.platform,
     emit: (event) => broadcast(EVENTS.chat, event),
     notify,
@@ -519,8 +514,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
       filePicks,
       agentName: () => settings.get().agentName,
       helpers,
-      mainBudget: budget,
-      environment,
+        environment,
       apps,
       learned,
       searchChats: async (query, limit) => (memory === null ? [] : memory.searchChats(query, limit)),
@@ -606,7 +600,6 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     openUrl: (url) => {
       void actions.openUrl(url)
     },
-    budget,
     locks: brainLocks,
     profiles: () => ({ profiles: apps.profiles.all(), learnedNames: learnedNames() }),
     environment: () => environment.current(),

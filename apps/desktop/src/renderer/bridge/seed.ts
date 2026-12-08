@@ -600,7 +600,7 @@ export function demoRows(): SeedResult['rows'] {
     ...runsDemo(now),
     // Answers drawn as cards (OpenUI), the way the agent writes them.
     ...openUiDemo(now),
-    // Several chats at once (rail statuses, a message that joined, a job done alongside).
+    // Several chats at once (rail statuses, messages sent while a chat worked).
     ...multiChatDemo(now),
   ]
 

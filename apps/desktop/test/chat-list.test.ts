@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
-import { chatList, chatOf, chatStatus, chatTitleOf, isSideRun, itemsOfChat, routeLine } from '../src/renderer/lib/chats'
+import { chatList, chatOf, chatStatus, chatTitleOf, itemsOfChat } from '../src/renderer/lib/chats'
 import { Markdown } from '../src/renderer/ui/Markdown'
 
 function row(id: string, kind: string, createdAt: number, meta: Record<string, unknown> = {}, text = id): ChatItem {
@@ -42,7 +42,8 @@ describe('several chats in the rail', () => {
     expect(chatStatus(entry, run({ running: true, waiting: ['q'] }), 0, false)).toBe('waiting')
     expect(chatStatus(entry, run({ running: true }), 0, false, 1)).toBe('waiting')
     expect(chatStatus(entry, run({ running: true }), 0, false)).toBe('working')
-    expect(chatStatus(entry, run({ alongside: 1 }), 0, false)).toBe('working')
+    // `alongside` is always 0 from a current brain; an older one's count no longer makes a chat look busy.
+    expect(chatStatus(entry, run({ alongside: 1 }), 950, false)).toBe('idle')
     expect(chatStatus(entry, undefined, 500, false)).toBe('unread')
     expect(chatStatus(entry, undefined, 950, false)).toBe('idle')
     expect(chatStatus(entry, undefined, 500, true)).toBe('idle')
@@ -55,15 +56,15 @@ describe('several chats in the rail', () => {
   })
 })
 
-describe('messages sent while busy', () => {
-  it('says which way each one went', () => {
-    expect(routeLine(row('u', 'user', 1, { route: 'join' }))).toBe('Added to the current task')
-    expect(routeLine(row('u', 'user', 1, { route: 'alongside' }))).toBe('Started alongside as its own job')
-    expect(routeLine(row('u', 'user', 1, { route: 'alongside', routeWhy: 'slow' }))).toMatch(/taking a while/)
-    expect(routeLine(row('u', 'user', 1, { route: 'pending' }))).toBe('Reading this next to the current task')
-    expect(routeLine(row('u', 'user', 1))).toBe('')
-    expect(isSideRun(row('h', 'helper', 1, { side: true }))).toBe(true)
-    expect(isSideRun(row('h', 'helper', 1, {}))).toBe(false)
+describe('rows from the days of busy-message routing (before 8 Dec 2026)', () => {
+  it('still list as an ordinary chat: an old side run is not a reply, a routed message is a message', () => {
+    const old = [
+      row('r1', 'user', 100, { chat: O, route: 'alongside', helper: 's1' }, 'Weather on Friday?'),
+      row('s1', 'helper', 200, { chat: O, side: true, ask: 'r1', state: 'done', endedAt: 300 }, 'Weather on Friday?'),
+      row('r2', 'user', 400, { chat: O, route: 'join', delivered: true }, 'Also the totals'),
+    ]
+    const entry = chatList(old).find((chat) => chat.id === O)
+    expect(entry).toMatchObject({ title: 'Weather on Friday?', lastReplyAt: 0, at: 400 })
   })
 })
 

@@ -78,7 +78,6 @@ async function node(id: string, skew: number, priority: number, reply: (n: numbe
     tools: buildToolset({ store }),
     providerFactory: () => null,
     timeZone: 'UTC',
-    classifier: null,
     cli,
     devices: { leases },
     local: { get: (key) => store.localValue(key), set: (key, value) => store.setLocalValue(key, value) },

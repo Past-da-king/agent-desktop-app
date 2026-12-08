@@ -19,7 +19,6 @@ import { startFakeAi, type FakeAi, type FakeReply } from '../../../packages/core
 import { sleep, waitFor } from '../../../packages/core/test/helpers'
 import { Store } from '../src/main/db'
 import type { CliHost, CliTurnRequest } from '../src/main/runtime/cli-host'
-import type { Classifier } from '../src/main/runtime/chat-route'
 import { HelperManager } from '../src/main/runtime/helpers'
 import { Runner, type RunnerDeps } from '../src/main/runtime/runner'
 import { buildToolset, buildWorkerToolset } from '../src/main/runtime/toolset'
@@ -75,16 +74,14 @@ function messagesOf(body: JsonObject): Array<{ role: string; text: string }> {
 }
 
 /**
- * The fake AI: classifier calls answer from `verdict`; a separate run's brief gets a summary; a main turn whose
- * last message asks for SLOW calls the gate tool; a tool result or any other message gets "Done: <last words>".
+ * The fake AI: a main turn whose last message asks for SLOW calls the gate tool; a tool result gets "Finished the slow
+ * part." (or, with a message sent while it worked riding after it, "Done: <last words>"); anything else gets
+ * "Done: <last words>".
  */
-function script(verdict: () => string = () => 'SAME') {
+function script() {
   return (body: JsonObject): FakeReply => {
-    const all = JSON.stringify(body)
     const messages = messagesOf(body)
     const last = messages[messages.length - 1]
-    if (all.includes('You sort one message')) return { text: verdict() }
-    if (last !== undefined && last.text.includes('were already busy with another task')) return { text: 'Side done: Friday is sunny, 26 degrees.' }
     if (last !== undefined && last.role === 'tool') return { text: 'Finished the slow part.' }
     if (last !== undefined && last.text.includes('DELEGATE')) {
       return { toolCalls: [{ name: 'delegate', input: { tasks: [{ label: 'Lookup', brief: 'HELPER BRIEF find the price' }] } }] }
@@ -102,7 +99,7 @@ interface Harness {
   manager: HelperManager | null
 }
 
-function make(options: { helpers?: boolean; classifier?: Classifier | null; joinPickupMs?: number; settings?: Partial<Settings>; cli?: CliHost } = {}): Harness {
+function make(options: { helpers?: boolean; settings?: Partial<Settings>; cli?: CliHost } = {}): Harness {
   store ??= new Store(':memory:')
   const db = store
   const events: ChatEvent[] = []
@@ -121,9 +118,6 @@ function make(options: { helpers?: boolean; classifier?: Classifier | null; join
           deliver: async (note, chat) => {
             await runner?.deliver(note, chat)
           },
-          alongsideDone: async (chat, id) => {
-            await runner?.alongsideDone(chat, id)
-          },
         })
       : null
   if (manager !== null) managers.push(manager)
@@ -136,8 +130,6 @@ function make(options: { helpers?: boolean; classifier?: Classifier | null; join
     emit: (event) => events.push(event),
     timeZone: 'UTC',
     ...(manager === null ? {} : { helpers: manager }),
-    ...(options.classifier === undefined ? {} : { classifier: options.classifier }),
-    ...(options.joinPickupMs === undefined ? {} : { joinPickupMs: options.joinPickupMs }),
     ...(options.cli === undefined ? {} : { cli: options.cli }),
   }
   runner = new Runner(deps)
@@ -213,12 +205,12 @@ describe('several chats at once', () => {
     expect(all.filter((row) => row.kind === 'agent' && chatOf(row) === OTHER).at(-1)?.text).toContain('R 42.')
   })
 
-  it('branches a chat from a message: history up to there, transcript included, the old chat untouched', async () => {
+  it('branches a project chat from a message: history up to there, transcript included, the old chat untouched', async () => {
     fake = await startFakeAi(script())
     const { runner, store: db } = make()
 
-    await runner.send('first question about tax')
-    await runner.send('second question about leave')
+    await runner.send('first question about tax', [], OTHER)
+    await runner.send('second question about leave', [], OTHER)
     const before = await rows(db)
     const firstReply = before.find((row) => row.kind === 'agent' && row.text.includes('first question about tax'))
     expect(firstReply).toBeDefined()
@@ -229,7 +221,7 @@ describe('several chats at once', () => {
     expect(copied.map((row) => row.kind)).toEqual(['user', 'agent', 'notice'])
     expect(copied[0]?.text).toBe('first question about tax')
     expect(meta(copied[2])['title']).toBe('Branch: first question about tax')
-    expect(after.filter((row) => chatOf(row) === MAIN_CHAT)).toHaveLength(before.length)
+    expect(after.filter((row) => chatOf(row) === OTHER)).toHaveLength(before.length)
 
     const branchTurns = (await db.list('turn')).filter((turn) => turn.thread === `chat:${branch}`)
     expect(branchTurns.length).toBe(2)
@@ -239,7 +231,17 @@ describe('several chats at once', () => {
     const sent = JSON.stringify(last?.body)
     expect(sent).toContain('first question about tax')
     expect(sent).not.toContain('second question about leave')
-    expect((await rows(db)).filter((row) => chatOf(row) === MAIN_CHAT)).toHaveLength(before.length)
+    expect((await rows(db)).filter((row) => chatOf(row) === OTHER)).toHaveLength(before.length)
+  })
+
+  it('never branches the main chat (8 Dec 2026): it is one conversation, New chat starts it fresh', async () => {
+    fake = await startFakeAi(script())
+    const { runner, store: db } = make()
+    await runner.send('a question in the main chat')
+    const reply = (await rows(db)).find((row) => row.kind === 'agent')
+    const before = (await rows(db)).length
+    await expect(runner.branch(reply?.id ?? '')).rejects.toThrow(/main chat cannot be branched/)
+    expect((await rows(db)).length).toBe(before)
   })
 })
 
@@ -258,72 +260,73 @@ describe('New chat dividers, per chat', () => {
   })
 })
 
-describe('a message sent while the chat is busy', () => {
-  it('joins the running work when it is about the same task, and says so', async () => {
+describe('a message sent while the chat is busy (8 Dec 2026: no routing, no branching)', () => {
+  it('is stored queued at once and handed to the running agent at its next step, with nothing cut off and no separate run', async () => {
     fake = await startFakeAi(script())
     const { runner, store: db } = make({ helpers: true })
 
     const running = runner.send('SLOW tidy the invoices')
     await waitFor(() => gates.length === 1)
-    await runner.send('Also flag anything over R 10,000')
-    const user = (await rows(db)).find((row) => row.text === 'Also flag anything over R 10,000')
-    expect(meta(user)['route']).toBe('join')
-
-    for (const release of gates.splice(0)) release()
-    await running
-    // The words alone decided it: no classifier call, and the note reached the same run with its framing.
-    expect(requestsWith('You sort one message')).toBe(0)
-    expect(requestsWith('It is about the task you are on')).toBeGreaterThan(0)
-    expect(requestsWith('Also flag anything over R 10,000')).toBeGreaterThan(0)
-    expect((await rows(db)).filter((row) => row.kind === 'helper')).toHaveLength(0)
-  })
-
-  it('runs different work alongside, leaves a summary block, and tells the agent on its next turn', async () => {
-    fake = await startFakeAi(script(() => 'DIFFERENT'))
-    const { runner, store: db } = make({ helpers: true })
-
-    const running = runner.send('SLOW reconcile the statements')
-    await waitFor(() => gates.length === 1)
     await runner.send("What's the weather in Durban on Friday?")
-
+    // Stored before the agent has it, saying so: a restart now would still hand it over.
     const user = (await rows(db)).find((row) => row.text === "What's the weather in Durban on Friday?")
-    expect(meta(user)['route']).toBe('alongside')
-    expect(requestsWith('You sort one message')).toBe(1)
-    const side = await waitFor(async () => {
-      const helper = (await rows(db)).find((row) => row.kind === 'helper')
-      return helper !== undefined && meta(helper)['state'] === 'done' ? helper : null
-    }, 5000)
-    expect(meta(side)['side']).toBe(true)
-    expect(meta(side)['ask']).toBe(user?.id)
-    expect(String(meta(side)['result'])).toContain('Side done')
-    // The first job is still going: the separate one did not wait for it, and did not start a new main turn.
+    expect(meta(user)).toMatchObject({ queued: true, delivered: false })
+    expect(meta(user)['route']).toBeUndefined()
+    // The step in flight is not cut off for it: the gate is still waiting, the run still going.
+    expect(gates).toHaveLength(1)
     expect(runner.state(MAIN_CHAT).running).toBe(true)
+    expect(runner.states().every((info) => info.alongside === 0)).toBe(true)
 
     for (const release of gates.splice(0)) release()
     await running
-    // Merged back into the conversation while it was still running (26 Oct 2026), once: not again on the next turn.
-    expect(requestsWith('Done alongside while you were busy')).toBeGreaterThan(0)
-    const merged = requestsWith('Done alongside while you were busy')
-
-    await runner.send('thanks, what next?')
-    expect(requestsWith('Done alongside while you were busy')).toBe(merged + 1)
-    expect(JSON.stringify(fake.requests.at(-1)?.body).split('Done alongside while you were busy').length - 1).toBe(1)
-    expect(meta((await rows(db)).find((row) => row.id === side.id))['told']).toBe(true)
+    // The same run read it at its next step, right after the gate's result, as his own words (no framing note).
+    const reached = (fake?.requests ?? []).find((request) => JSON.stringify(request.body).includes('weather in Durban'))
+    const body = JSON.stringify(reached?.body)
+    expect(body).toContain('gate opened')
+    expect(body.indexOf('gate opened')).toBeLessThan(body.indexOf('weather in Durban'))
+    expect(body).not.toContain('You sort one message')
+    expect(meta((await rows(db)).find((row) => row.id === user?.id))).toMatchObject({ queued: true, delivered: true })
+    // No separate run: no helper row, and one turn thread.
+    expect((await rows(db)).filter((row) => row.kind === 'helper')).toHaveLength(0)
+    expect(new Set((await db.list('turn')).map((turn) => turn.thread))).toEqual(new Set(['main']))
   })
 
-  it('joins when the classifier is unsure, and when there is no way to run work alongside', async () => {
-    fake = await startFakeAi(script(() => 'UNSURE'))
-    const unsure = make({ helpers: true })
-    const running = unsure.runner.send('SLOW plan the trip')
+  it('keeps the order of several messages sent while it works', async () => {
+    fake = await startFakeAi(script())
+    const { runner } = make()
+
+    const running = runner.send('SLOW write the report')
     await waitFor(() => gates.length === 1)
-    await unsure.runner.send('Book the hotel near the beach')
-    expect(meta((await rows(unsure.store)).find((row) => row.text === 'Book the hotel near the beach'))['route']).toBe('join')
+    await runner.send('ORDER-ONE make it short')
+    await runner.send('ORDER-TWO and add a table')
+    await runner.send('ORDER-THREE then send it to me')
     for (const release of gates.splice(0)) release()
     await running
-    expect(requestsWith('Book the hotel near the beach')).toBeGreaterThan(1)
+
+    const body = JSON.stringify((fake?.requests ?? []).find((request) => JSON.stringify(request.body).includes('ORDER-ONE'))?.body)
+    expect(body.indexOf('ORDER-ONE')).toBeGreaterThan(-1)
+    expect(body.indexOf('ORDER-ONE')).toBeLessThan(body.indexOf('ORDER-TWO'))
+    expect(body.indexOf('ORDER-TWO')).toBeLessThan(body.indexOf('ORDER-THREE'))
   })
 
-  it('never loses a joined message when the person presses Stop: it starts the next turn', async () => {
+  it('the typed word "stop" is only a message: the run is not stopped for it', async () => {
+    fake = await startFakeAi(script())
+    const { runner, store: db } = make()
+
+    const running = runner.send('SLOW a long job')
+    await waitFor(() => gates.length === 1)
+    await runner.send('stop')
+    expect(gates).toHaveLength(1)
+    expect(runner.state().running).toBe(true)
+    for (const release of gates.splice(0)) release()
+    await running
+    const all = await rows(db)
+    expect(all.some((row) => row.kind === 'notice' && row.text === 'Stopped')).toBe(false)
+    // The agent read it as his words, after the gate's result.
+    expect((fake?.requests ?? []).some((request) => /"(content|text)":"stop"/.test(JSON.stringify(request.body)))).toBe(true)
+  })
+
+  it('never loses a message when the person presses Stop: it starts the next turn', async () => {
     fake = await startFakeAi(script())
     const { runner, store: db } = make()
 
@@ -335,84 +338,95 @@ describe('a message sent while the chat is busy', () => {
     await waitFor(async () => (await rows(db)).some((row) => row.kind === 'agent' && row.text.includes('only do the first half')), 4000)
 
     const all = await rows(db)
-    expect(all.some((row) => row.kind === 'notice' && row.text === 'Stopped')).toBe(true)
-    expect(runner.state().running).toBe(false)
+    expect(meta(all.find((row) => row.text === 'Actually, only do the first half'))['delivered']).toBe(true)
+    await waitFor(() => !runner.state().running, 4000)
   })
 
-  it('moves a joined message alongside when the run has not read it for too long', async () => {
+  it('a message from another chat (a project agent, a helper result) waits for the running turn the same way', async () => {
     fake = await startFakeAi(script())
-    const { runner, store: db } = make({ helpers: true, joinPickupMs: 150 })
+    const { runner, store: db } = make()
 
-    const running = runner.send('SLOW a step that hangs')
+    const running = runner.send('SLOW plan the trip')
     await waitFor(() => gates.length === 1)
-    await runner.send('also add the totals at the bottom')
-    expect(meta((await rows(db)).find((row) => row.text === 'also add the totals at the bottom'))['route']).toBe('join')
-
-    const moved = await waitFor(async () => {
-      const row = (await rows(db)).find((item) => item.text === 'also add the totals at the bottom')
-      return meta(row)['route'] === 'alongside' ? row : null
-    }, 3000)
-    expect(meta(moved)['routeWhy']).toBe('slow')
-    expect((await rows(db)).some((row) => row.kind === 'helper' && meta(row)['ask'] === moved.id)).toBe(true)
-
+    await runner.deliver('[Helper #h1 "Lookup" finished]\nPRICE-IS-42', MAIN_CHAT, { from: 'helper', name: 'Lookup', chat: '' })
+    const row = (await rows(db)).find((item) => item.text.includes('PRICE-IS-42'))
+    expect(meta(row)).toMatchObject({ queued: true, delivered: false })
     for (const release of gates.splice(0)) release()
     await running
-    // The run never got it as well: it went one way only.
-    const mainCalls = (fake?.requests ?? []).filter(
-      (request) =>
-        !JSON.stringify(request.body).includes('were already busy') &&
-        !JSON.stringify(request.body).includes('Done alongside while you were busy') &&
-        JSON.stringify(request.body).includes('also add the totals'),
-    )
-    expect(mainCalls).toHaveLength(0)
+    expect(requestsWith('PRICE-IS-42')).toBeGreaterThan(0)
+    expect(meta((await rows(db)).find((item) => item.id === row?.id))['delivered']).toBe(true)
   })
 
-  it('answers a message whose run ended while it was being sorted, as the next turn', async () => {
-    fake = await startFakeAi(script())
-    let decide: (verdict: 'different') => void = () => undefined
-    const classifier: Classifier = () => new Promise((resolve) => { decide = resolve })
-    const { runner, store: db } = make({ helpers: true, classifier })
+  it('on a plan, goes in through the engine\'s own input as a message of its own, and the turn is never paused', async () => {
+    const prompts: string[] = []
+    const taken: string[] = []
+    let aborted = false
+    let toolText = ''
+    const cli = {
+      turn: async (request: CliTurnRequest) => {
+        prompts.push(request.prompt)
+        request.signal.addEventListener('abort', () => { aborted = true }, { once: true })
+        // The turn runs an app tool; a message arrives while it works; the engine takes it at its next boundary.
+        const gate = request.tools.find((tool) => tool.spec.name === 'gate')
+        const result = gate === undefined ? '' : gate.run({}, request.context)
+        await waitFor(() => request.messages?.waiting() === true, 4000)
+        for (const release of gates.splice(0)) release()
+        toolText = await result
+        const notes = request.messages?.take() ?? []
+        taken.push(...notes.map((note) => note.text))
+        request.messages?.read(notes.map((note) => note.id))
+        await request.onEvent({ type: 'said', text: 'Two pages it is.' })
+        return { text: 'Two pages it is.' }
+      },
+    } as unknown as CliHost
+    const { runner, store: db } = make({ settings: { mode: 'subscription', cli: 'claude' }, cli })
 
-    const running = runner.send('SLOW short job')
+    const running = runner.send('Write the quarterly summary')
     await waitFor(() => gates.length === 1)
-    const sending = runner.send('Order more printer paper')
-    await sleep(50)
-    for (const release of gates.splice(0)) release()
+    await runner.send('Actually make it two pages, not one')
     await running
-    decide('different')
-    await sending
 
-    const user = (await rows(db)).find((row) => row.text === 'Order more printer paper')
-    expect(meta(user)['route']).toBeUndefined()
-    expect((await rows(db)).some((row) => row.kind === 'agent' && row.text.includes('Order more printer paper'))).toBe(true)
-    expect((await rows(db)).filter((row) => row.kind === 'helper')).toHaveLength(0)
+    // One engine turn: the message rode in as its own message, never inside the tool's result.
+    expect(prompts).toHaveLength(1)
+    expect(taken).toEqual(['Actually make it two pages, not one'])
+    expect(toolText).toBe('gate opened')
+    expect(aborted).toBe(false)
+    const all = await rows(db)
+    expect(meta(all.find((row) => row.text === 'Actually make it two pages, not one'))['delivered']).toBe(true)
+    expect(all.some((row) => row.kind === 'notice' && row.text === 'Stopped')).toBe(false)
+    expect(all.some((row) => row.kind === 'agent' && row.text === 'Two pages it is.')).toBe(true)
   })
 
-  it('on a plan, pauses the turn and resumes the same session with the joined message', async () => {
+  it('on a plan, a message the engine never took in starts the next turn with it, in order', async () => {
     const prompts: string[] = []
     const cli = {
       turn: async (request: CliTurnRequest) => {
         prompts.push(request.prompt)
         if (prompts.length === 1) {
-          await new Promise<void>((resolve) => request.signal.addEventListener('abort', () => resolve(), { once: true }))
-          return { text: '' }
+          await waitFor(() => request.messages?.waiting() === true, 4000)
+          await sleep(30)
+          // Taken, then handed back unread (the turn ended first): it waits again, first in line.
+          const notes = request.messages?.take() ?? []
+          request.messages?.putBack(notes.map((note) => note.id))
+          return { text: 'First part done.' }
         }
-        await request.onEvent({ type: 'said', text: 'Carried on with the change.' })
-        return { text: 'Carried on with the change.' }
+        await request.onEvent({ type: 'said', text: 'Did the rest.' })
+        return { text: 'Did the rest.' }
       },
     } as unknown as CliHost
-    const { runner, store: db } = make({ settings: { mode: 'subscription', cli: 'claude' }, cli, classifier: null })
+    const { runner, store: db } = make({ settings: { mode: 'subscription', cli: 'claude' }, cli })
 
-    const running = runner.send('Write the quarterly summary')
+    const running = runner.send('Write the summary')
     await waitFor(() => prompts.length === 1)
-    await runner.send('Actually make it two pages, not one')
+    await runner.send('PLAN-ONE shorter')
+    await runner.send('PLAN-TWO with a table')
     await running
 
     expect(prompts).toHaveLength(2)
-    expect(prompts[1]).toContain('You were paused mid-step')
-    expect(prompts[1]).toContain('Actually make it two pages, not one')
+    expect(prompts[1]?.indexOf('PLAN-ONE')).toBeGreaterThan(-1)
+    expect(prompts[1]?.indexOf('PLAN-ONE')).toBeLessThan(prompts[1]?.indexOf('PLAN-TWO') ?? -1)
+    expect(prompts[1]).not.toContain('paused')
     const all = await rows(db)
-    expect(all.some((row) => row.kind === 'notice' && row.text === 'Stopped')).toBe(false)
-    expect(all.some((row) => row.kind === 'agent' && row.text === 'Carried on with the change.')).toBe(true)
+    expect(all.filter((row) => row.text.startsWith('PLAN-')).every((row) => meta(row)['delivered'] === true)).toBe(true)
   })
 })

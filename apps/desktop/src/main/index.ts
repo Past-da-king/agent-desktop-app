@@ -88,7 +88,6 @@ import { Recordings } from './recordings/store'
 import { recoveredNoticeText, startRecordingsUpkeep, type Upkeep } from './recordings/upkeep'
 import { chatTag } from './runtime/chat-lines'
 import { registerDictationIpc } from './dictation/ipc'
-import { StepBudget } from './runtime/budget'
 import { hostEnvironment } from './runtime/environment-host'
 import { HelperManager } from './runtime/helpers'
 import { clipboardAttachments } from './clipboard-files'
@@ -1227,7 +1226,6 @@ async function startServices(win: BrowserWindow): Promise<void> {
       allowHttp: current.allowHttp,
       ...(sessionId === undefined ? {} : { sessionId }),
     })
-  const budget = new StepBudget()
   // Background workers (docs/workers-and-triggers.md): agent-written scripts the app keeps running. Their events
   // go to the router, which hands them to the desk of each event routine; it is created once the helpers exist.
   const workers = new WorkerStore(join(dir, 'workers'))
@@ -1401,9 +1399,6 @@ async function startServices(win: BrowserWindow): Promise<void> {
     deliver: async (note, chat, visibility) => {
       if (runner !== null) await runner.deliver(note, chat, undefined, visibility)
     },
-    alongsideDone: async (chat, helperId) => {
-      if (runner !== null) await runner.alongsideDone(chat, helperId)
-    },
     platform: process.platform,
     emit: (event) => broadcast(EVENTS.chat, event),
     notify: showNotification,
@@ -1540,7 +1535,6 @@ async function startServices(win: BrowserWindow): Promise<void> {
     browser: agentBrowser,
     agentName: () => settings.get().agentName,
     helpers,
-    mainBudget: budget,
     environment,
     apps,
     learned,
@@ -1626,7 +1620,6 @@ async function startServices(win: BrowserWindow): Promise<void> {
     },
     // Plan sign-in pages open in the app's own private window: the default browser is signed in as another account.
     openSignInWindow: (url, account) => signInWindows.open(url, account),
-    budget,
     locks: brainLocks,
     profiles: () => ({ profiles: apps.profiles.all(), learnedNames: learnedNames() }),
     environment: () => environment.current(),
