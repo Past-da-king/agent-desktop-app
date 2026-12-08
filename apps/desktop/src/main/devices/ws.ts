@@ -137,6 +137,11 @@ export class WsConnection {
   private closed = false
   /** permessage-deflate was agreed: messages of DEFLATE_MIN bytes or more are sent compressed, compressed ones read. */
   deflate = false
+  /**
+   * When anything last came in from the other side (a ping or pong counts). A link whose TCP path died without a
+   * close (a computer that slept, a VPN that dropped) still says isOpen; the side that cares reads this to notice.
+   */
+  lastHeardAt = Date.now()
   private readonly messageListeners = new Set<(message: SocketMessage) => void>()
   private readonly closeListeners = new Set<(code: number) => void>()
 
@@ -199,6 +204,7 @@ export class WsConnection {
 
   /** Bytes read off the socket (or left over from the upgrade request). */
   feed(chunk: Buffer): void {
+    this.lastHeardAt = Date.now()
     let frames: Frame[]
     try {
       frames = this.reader.push(chunk)

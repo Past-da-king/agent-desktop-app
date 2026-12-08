@@ -16,6 +16,16 @@ import type { DeviceFacts, DeviceToolResult } from './types'
 
 const RECHECK_MS = 15_000
 const HEALTH_TIMEOUT_MS = 3000
+/**
+ * A link that has heard nothing for this long is dead even if its socket says open. This node pings on every check
+ * (and the brain pings every 25 s), so a live link always hears something well inside it. Without it a link whose path
+ * died quietly (the PC slept, the VPN dropped) stayed "connected" here while the brain had long seen it go, and the
+ * PC never dialled again until the operating system gave up on the socket.
+ */
+export const UPLINK_SILENT_MS = 70_000
+/** A link that ended after working this long is dialled again at once, not at the next check 15 s later. */
+const QUICK_REDIAL_AFTER_MS = 10_000
+const QUICK_REDIAL_MS = 1_000
 
 export interface UplinkTarget {
   id: string
@@ -34,11 +44,26 @@ export interface UplinkDeps {
   other?: (command: Record<string, unknown>) => Promise<{ ok: boolean; note: string }>
   log?: (message: string, detail?: Record<string, unknown>) => void
   onState?: (connectedTo: string | null) => void
+  /** Tests pass their own dial and clock. */
+  connect?: typeof connectPinned
+  now?: () => number
 }
 
 /** Opens a WebSocket to `url` with the certificate pinned to `fp`. Rejects on a wrong certificate or a refusal. */
 export function connectPinned(url: string, fp: string, pass: string, timeoutMs = 8000): Promise<WsConnection> {
-  return new Promise((resolve, reject) => {
+  return new Promise((ok, fail) => {
+    // The socket timeout below only starts once a socket exists; a dial through the proxy that never hands one over
+    // would leave this waiting for ever, and the uplink (busy while it dials) would never try again. One hard deadline.
+    const deadline = setTimeout(() => req.destroy(new Error('No answer.')), timeoutMs + 20_000)
+    deadline.unref?.()
+    const resolve = (conn: WsConnection): void => {
+      clearTimeout(deadline)
+      ok(conn)
+    }
+    const reject = (error: Error): void => {
+      clearTimeout(deadline)
+      fail(error)
+    }
     const req = request(`${url}/v1/rpc`, {
       // Through the devices proxy when one is set, or the built-in overlay for its hosts (devices/socks.ts proxyFor).
       agent: proxyAgent(new URL(url).hostname),
@@ -88,6 +113,8 @@ export class Uplink {
   private busy = false
   private next = 1
   private running = false
+  /** A quick dial after a link that worked has ended (not waiting for the next 15 s check). */
+  private redial: NodeJS.Timeout | null = null
   private readonly pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
 
   constructor(private readonly deps: UplinkDeps) {}
@@ -104,6 +131,8 @@ export class Uplink {
     this.running = false
     if (this.timer !== null) clearInterval(this.timer)
     this.timer = null
+    if (this.redial !== null) clearTimeout(this.redial)
+    this.redial = null
     this.drop()
   }
 
@@ -125,13 +154,27 @@ export class Uplink {
       this.drop()
       return
     }
-    if (this.conn?.isOpen === true && this.connectedTo === target.id) return
+    if (this.conn?.isOpen === true && this.connectedTo === target.id) {
+      const silent = this.now() - this.conn.lastHeardAt
+      if (silent < UPLINK_SILENT_MS) {
+        // Traffic both ways on every check: the brain answers a ping with a pong even when it has nothing to say, and a
+        // write on a dead path fails, so a link that died quietly shows here within a check or two.
+        this.conn.ping()
+        return
+      }
+      this.deps.log?.('Link to the answering device went silent, dialling again', { device: target.id, silentMs: silent })
+    }
     this.drop()
     this.busy = true
     try {
       for (const url of target.urls) {
         try {
-          const conn = await connectPinned(url, target.fp, this.deps.pass(), HEALTH_TIMEOUT_MS * 2)
+          const conn = await (this.deps.connect ?? connectPinned)(url, target.fp, this.deps.pass(), HEALTH_TIMEOUT_MS * 2)
+          // Stopped, or another tick won, while this one dialled: do not keep a second link.
+          if (!this.running) {
+            conn.close(1000, 'stopped')
+            return
+          }
           this.attach(conn, target.id)
           this.deps.log?.('Serving tools to the answering device', { device: target.id })
           return
@@ -144,13 +187,27 @@ export class Uplink {
     }
   }
 
+  private now(): number {
+    return (this.deps.now ?? Date.now)()
+  }
+
   private attach(conn: WsConnection, id: string): void {
     this.conn = conn
     this.connectedTo = id
-    conn.onClose(() => {
-      if (this.conn === conn) {
-        this.drop()
-      }
+    const openedAt = this.now()
+    conn.onClose((code) => {
+      if (this.conn !== conn) return
+      this.drop()
+      // The brain went (restarted, the path blinked): dial again now, not up to 15 s later; meanwhile tool calls
+      // and authority checks would fail. Only after a link that worked for a while, so a brain that refuses this
+      // node at once (taken out, 4003) is not dialled every second.
+      if (!this.running || this.now() - openedAt < QUICK_REDIAL_AFTER_MS || this.redial !== null) return
+      this.deps.log?.('Link to the answering device ended, dialling again', { device: id, code })
+      this.redial = setTimeout(() => {
+        this.redial = null
+        void this.tick()
+      }, QUICK_REDIAL_MS)
+      this.redial.unref?.()
     })
     conn.onMessage((message) => {
       if ('text' in message) void this.onText(message.text)
