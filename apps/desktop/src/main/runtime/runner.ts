@@ -194,10 +194,20 @@ export interface MainRoute {
   holder(): Promise<string | null>
   /** `attachments`: his files, as paths on this computer; the holder uses the ones it has and is told where the rest are. */
   post(to: string, rowId: string, text: string, attachments?: Attachment[]): Promise<void>
+  /**
+   * A card of `chat` decided or answered here while that chat runs on another brain: sent there, so the turn waiting
+   * on it goes on there (8 Dec 2026: Ayanda approved on his PC, the server's turn waiting on the card never heard,
+   * reported "declined", and the PC started a turn of its own on "the user approved"). True when sent; false when
+   * the chat answers here.
+   */
+  forwardCard?(chat: string, op: 'decide' | 'answer', item: string, value: string, by: string): Promise<boolean>
 }
 
 /** How long a send waits to learn who holds the main chat before it just answers here. */
 export const MAIN_ROUTE_WAIT_MS = 1_500
+
+/** How long handing a card's decision to the brain running its chat may take before it goes on here instead. */
+export const CARD_FORWARD_WAIT_MS = 5_000
 
 export interface RunnerDevices {
   /** Turn leases: crash resume and failover (runtime/turns.ts). */
@@ -561,6 +571,37 @@ export class Runner {
       return null
     } finally {
       if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Hands a card's decision or answer to the brain running its chat, when that is another one. Never throws: when
+   * it cannot be sent, the card goes on here as before.
+   */
+  private async cardElsewhere(chat: string, op: 'decide' | 'answer', item: string, value: string, by: string): Promise<boolean> {
+    const route = this.mainRoute
+    if (route?.forwardCard === undefined || this.disposing) return false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([route.forwardCard(chat, op, item, value, by), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CARD_FORWARD_WAIT_MS) })])
+    } catch {
+      return false
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  /**
+   * A card of a chat this brain runs, decided or answered on another device and sent here (MainRoute.forwardCard).
+   * The turn waiting on it goes on; when none is waiting any more, the chat carries on from the decision here, once.
+   */
+  async cardFromElsewhere(op: 'decide' | 'answer', item: string, value: string, by: string): Promise<void> {
+    try {
+      if (op === 'decide') await this.decide(item, value === 'approve' ? 'approve' : 'decline', by, true)
+      else await this.answer(item, value, by, true)
+    } catch (error) {
+      // Decided differently first (here, or on a third device): that decision stands.
+      if (!(error instanceof CardDecidedError)) throw error
     }
   }
 
@@ -1009,7 +1050,7 @@ export class Runner {
   }
 
   /** Answer a question card, now or after a restart. */
-  async answer(itemId: string, answer: string, by = THIS_DEVICE): Promise<void> {
+  async answer(itemId: string, answer: string, by = THIS_DEVICE, forwarded = false): Promise<void> {
     const row = await this.store.get('chat_item', itemId)
     if (row === null || row.kind !== 'question') return
     const meta = parseMeta(row.meta)
@@ -1024,9 +1065,17 @@ export class Runner {
     const waiter = this.askWaiters.get(itemId)
     if (!claim.won) {
       // The card was answered where the waiter is not (another brain, replicated): the waiter proceeds with what the
-      // card shows. Only the winner ever starts a continuation.
+      // card shows. Only the winner ever starts a continuation, or this brain when the winner sent it here to.
+      if (claim.entry.value !== answer) {
+        if (waiter !== undefined) waiter(claim.entry.value)
+        throw new CardDecidedError('answer', claim.entry)
+      }
       if (waiter !== undefined) waiter(claim.entry.value)
-      if (claim.entry.value !== answer) throw new CardDecidedError('answer', claim.entry)
+      else if (forwarded) {
+        this.waiting.delete(itemId)
+        this.emitFor(chat, { type: 'chat_changed' })
+        await this.continueAfterCard(`The user answered your question "${row.text}" with: ${answer}`, chat)
+      }
       return
     }
     this.waiting.delete(itemId)
@@ -1036,6 +1085,8 @@ export class Runner {
       waiter(answer)
       return
     }
+    // Its chat runs on another brain: the turn there goes on, never a second one here.
+    if (!forwarded && (await this.cardElsewhere(chat, 'answer', itemId, answer, by))) return
     await this.continueAfterCard(`The user answered your question "${row.text}" with: ${answer}`, chat)
   }
 
@@ -1067,7 +1118,7 @@ export class Runner {
    * continuation. The same decision again is quiet; a different one throws "already decided: <decision> by <device>",
    * which the window and the phone show. `by`: the device the request came from.
    */
-  async decide(itemId: string, decision: Decision, by = THIS_DEVICE): Promise<void> {
+  async decide(itemId: string, decision: Decision, by = THIS_DEVICE, forwarded = false): Promise<void> {
     const row = await this.store.get('chat_item', itemId)
     if (row === null || row.kind !== 'approval') return
     const meta = parseMeta(row.meta)
@@ -1082,9 +1133,14 @@ export class Runner {
     const waiter = this.decisionWaiters.get(itemId)
     if (!claim.won) {
       // Decided where the waiter is not (another brain, replicated): the waiter proceeds with what the card shows,
-      // never with this request. Only the winner ever starts a continuation.
+      // never with this request. Only the winner ever starts a continuation, or this brain when the winner sent it here.
       if (waiter !== undefined) waiter(claim.entry.value === 'approve')
       if (claim.entry.value !== decision) throw new CardDecidedError('decision', claim.entry)
+      if (waiter === undefined && forwarded) {
+        this.waiting.delete(itemId)
+        this.emitFor(chat, { type: 'chat_changed' })
+        await this.continueAfterCard(`The user ${decision === 'approve' ? 'approved' : 'declined'} your request: ${summary}`, chat)
+      }
       return
     }
     this.waiting.delete(itemId)
@@ -1094,6 +1150,8 @@ export class Runner {
       waiter(decision === 'approve')
       return
     }
+    // Its chat runs on another brain: the turn there goes on, never a second one here.
+    if (!forwarded && (await this.cardElsewhere(chat, 'decide', itemId, decision, by))) return
     const verb = decision === 'approve' ? 'approved' : 'declined'
     await this.continueAfterCard(`The user ${verb} your request: ${summary}`, chat)
   }

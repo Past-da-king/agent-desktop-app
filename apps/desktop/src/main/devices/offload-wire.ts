@@ -12,6 +12,7 @@ import { brainFor, isBrain, type ProviderFactory } from '../runtime/brains'
 import type { HelperManager, OffloadLink } from '../runtime/helpers'
 import { prepareMessage } from '../runtime/attachment-text'
 import { Offload, TAKE_BACK_MS, deadlineOf, type MsgRow, type NodeCapacity, type PlaceResult, type SlotClaim } from '../runtime/offload'
+import type { MainRoute } from '../runtime/runner'
 import { isOwnMessage } from '../../shared/sender'
 import type { ChatVia } from '../tools/projects'
 import { devicesState, ownBrainIds } from './sync'
@@ -88,6 +89,8 @@ export interface OffloadRunner {
   /** Take a waiting message of his out of the chat's running turn (another brain answers it). */
   withdraw?(chat: string, itemId: string): boolean
   receive(chat: string, text: string, via: ChatVia): Promise<void>
+  /** A card of a chat this brain runs, decided or answered on another device (runtime/runner.ts cardFromElsewhere). */
+  cardFromElsewhere?(op: 'decide' | 'answer', item: string, value: string, by: string): Promise<void>
   stop(chat?: string): void
   state(chat?: string): RunState
 }
@@ -433,6 +436,17 @@ export function makeMainRoute(deps: MainRouteDeps): {
   }
 }
 
+/** A decide/answer message for a chat's own card (not a helper's): who decided. Null: not one. */
+export function chatCardInfo(info: string): { by: string } | null {
+  try {
+    const parsed = JSON.parse(info) as { card?: unknown; by?: unknown }
+    if (parsed.card !== true) return null
+    return { by: typeof parsed.by === 'string' && parsed.by !== '' ? parsed.by : 'another device' }
+  } catch {
+    return null
+  }
+}
+
 /**
  * A main-chat message another brain stored and sent here: answer that row. Null: not one. The promise is true once
  * it is taken (its turn's lease is stored, or it waits in the running turn), so the message is marked done only then;
@@ -570,6 +584,15 @@ export function startOffload(deps: OffloadWireDeps): OffloadWire {
       deps.runner()?.stop(msg.helper)
       return true
     }
+    // A card of a chat running here, decided or answered on another device (a helper's card goes to helpers below).
+    const card = (msg.op === 'decide' || msg.op === 'answer') && msg.item !== '' ? chatCardInfo(msg.info) : null
+    if (card !== null) {
+      const runner = deps.runner()
+      if (runner?.cardFromElsewhere === undefined) return false
+      deps.log?.('Card decided on another device, going on here', { from: msg.from, chat: msg.helper, item: msg.item })
+      await runner.cardFromElsewhere(msg.op as 'decide' | 'answer', msg.item, msg.text, card.by)
+      return true
+    }
     return helpers.onRemote(msg)
   }
 
@@ -646,6 +669,17 @@ export function startOffload(deps: OffloadWireDeps): OffloadWire {
   const noteMain = main.noteLease
   const mainHolder = main.holder
   const postMain = main.post
+  /**
+   * A card decided or answered here whose chat runs on another brain: that brain gets the decision, so the turn
+   * waiting on the card goes on there (8 Dec 2026). The main chat: the brain running its turn now, else its holder.
+   */
+  const forwardCard = async (chat: string, op: 'decide' | 'answer', item: string, value: string, by: string): Promise<boolean> => {
+    const to = chat === MAIN_CHAT ? (runningThere.has(MAIN_CHAT) && mainThere !== '' ? mainThere : await mainHolder()) : await offload.routeChat(chat)
+    if (to === null || to === '' || isSelf(to)) return false
+    await offload.send(to, op, chat, { text: value, item, info: JSON.stringify({ card: true, by }) })
+    deps.log?.('Card decided here, sent to the brain running its chat', { to, chat, item })
+    return true
+  }
   // A message of his this brain's turn sat on, answered on another brain now: out of this turn's waiting list.
   const offTaken = store.onChange((change: DataChange) => {
     if (change.entity === 'chat_item' && change.row !== undefined) main.noteRow(change.row as ChatItem)
@@ -765,8 +799,8 @@ export function startOffload(deps: OffloadWireDeps): OffloadWire {
       return offload.claimRoutine('memory-daily', day, { text: 'End of day memory pass', account: pick.account, localFolder: true })
     },
     wrapRunner: <T extends object>(runner: T): T => {
-      const settable = runner as { setMainRoute?: (route: { holder(): Promise<string | null>; post(to: string, rowId: string, text: string, attachments?: Attachment[]): Promise<void> }) => void }
-      settable.setMainRoute?.({ holder: mainHolder, post: postMain })
+      const settable = runner as { setMainRoute?: (route: MainRoute) => void }
+      settable.setMainRoute?.({ holder: mainHolder, post: postMain, forwardCard })
       return new Proxy(runner, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver) as unknown
