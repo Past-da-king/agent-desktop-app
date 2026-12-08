@@ -56,3 +56,35 @@ export async function peerNoteAudio(store: DataStore, file: string, link: NoteMe
   }
   return null
 }
+
+/**
+ * A live voice note still being spoken on another brain (the server), from byte `from` on: the PC plays it as it
+ * comes (9 Dec 2026, "same with the PC"). The same trust checks as [peerNoteAudio]; null when it cannot be had.
+ */
+export async function peerNoteLive(store: DataStore, file: string, from: number, link: NoteMesh = mesh): Promise<{ data: Buffer; done: boolean; rate: number } | null> {
+  if (!/^[\w-]+\.wav$/.test(file) || file.length > 120 || !link.enabled()) return null
+  const self = link.self()
+  const pass = link.pass()
+  if (self === null || pass === null || pass === '') return null
+  const rows = await listWhere(store, 'chat_item', { kind: 'voice_note' })
+  let origin: string | null = null
+  for (const row of rows) {
+    try {
+      const meta = JSON.parse(row.meta) as Record<string, unknown>
+      if (meta['file'] === file) { origin = typeof meta['audioDevice'] === 'string' ? meta['audioDevice'] : ''; break }
+    } catch { /* not a note row */ }
+  }
+  if (origin === null || origin === '' || origin === self.id) return null
+  const peer = (await store.list('device')).find((p) => !p.revoked && p.id === origin && p.roles.includes('brain') && p.fp !== '')
+  if (peer === undefined) return null
+  for (const url of peer.urls.filter((u) => u.startsWith('https://')).slice(0, 2)) {
+    try {
+      const result = decodeWire(await link.call(url, peer.fp, pass, self.facts, 'voice.noteLive', [file, from, true], 10_000)) as { data?: unknown; done?: unknown; rate?: unknown } | null
+      if (result === null || typeof result !== 'object') return null
+      const data = result.data instanceof Uint8Array ? Buffer.from(result.data) : null
+      if (data === null || data.length > 32 * 1024 * 1024) continue
+      return { data, done: result.done === true, rate: typeof result.rate === 'number' ? result.rate : 24_000 }
+    } catch { /* that address did not answer */ }
+  }
+  return null
+}

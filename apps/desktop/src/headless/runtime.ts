@@ -1,6 +1,6 @@
 import { compareDeviceOrder } from '@agent/core'
 import { watchHolds } from '../main/runtime/holds'
-import { peerNoteAudio } from '../main/voice/peer-audio'
+import { peerNoteAudio, peerNoteLive } from '../main/voice/peer-audio'
 import { vaultBackupKeys } from '../main/voice/keyring'
 import { ActsForMe } from '../main/runtime/acts-for-me'
 /**
@@ -727,6 +727,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     // The Vault's backup voice keys: when one key runs out of allowance the next note speaks with the next key.
     backupKeys: () => vaultBackupKeys(vault),
     remoteNoteAudio: (file) => peerNoteAudio(store!, file),
+    remoteNoteLive: (file, from) => peerNoteLive(store!, file, from),
     secrets,
     settings,
     store,

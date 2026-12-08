@@ -98,6 +98,9 @@ export function mockVoice(deps: MockVoiceDeps): VoiceApi {
       if (!deps.settings().hasVoiceKey) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
       return { ok: true, text: 'Remind me to call the bank tomorrow morning about the new card.' }
     },
+    async noteLive() {
+      return null
+    },
     async noteAudio() {
       // The preview's notes are a soft hum of the right length, so the player can be tried for real.
       const rate = 24_000

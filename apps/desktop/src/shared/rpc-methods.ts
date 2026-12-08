@@ -82,6 +82,7 @@ export const RPC_ALLOWED: ReadonlySet<string> = new Set([
   'voice.transcribe',
   'voice.speak',
   'voice.noteAudio',
+  'voice.noteLive',
   'voice.liveToken',
   'voice.callSave',
   'voice.callTurn',

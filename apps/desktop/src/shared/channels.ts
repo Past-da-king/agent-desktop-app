@@ -143,6 +143,7 @@ export const CHANNELS = {
     transcribe: 'agent:voice.transcribe',
     speak: 'agent:voice.speak',
     noteAudio: 'agent:voice.noteAudio',
+    noteLive: 'agent:voice.noteLive',
     liveToken: 'agent:voice.liveToken',
     callSave: 'agent:voice.callSave',
     callTurn: 'agent:voice.callTurn',

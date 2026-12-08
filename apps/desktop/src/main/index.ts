@@ -2,7 +2,7 @@ import { installChildPipeGuards, onPipeWarning, onPipeFault, isChildPipeError } 
 import { watchCards } from './runtime/card-alerts'
 import { watchReplies } from './runtime/reply-alerts'
 import { watchHolds } from './runtime/holds'
-import { peerNoteAudio } from './voice/peer-audio'
+import { peerNoteAudio, peerNoteLive } from './voice/peer-audio'
 import { vaultBackupKeys } from './voice/keyring'
 import { ActsForMe } from './runtime/acts-for-me'
 import { createWorkersChanged } from './workers/changed'
@@ -2057,6 +2057,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     noteDevice: () => devicesState.sync?.selfId() ?? '',
     backupKeys: () => vaultBackupKeys(vault),
     remoteNoteAudio: (file) => peerNoteAudio(store!, file),
+    remoteNoteLive: (file, from) => peerNoteLive(store!, file, from),
     secrets,
     settings,
     store,

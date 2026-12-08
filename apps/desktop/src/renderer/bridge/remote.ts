@@ -454,6 +454,7 @@ export async function createRemoteAgent(): Promise<AgentApi> {
       transcribe: rpc('voice.transcribe'),
       speak: rpc('voice.speak'),
       noteAudio: rpc('voice.noteAudio'),
+      noteLive: rpc('voice.noteLive'),
       liveToken: rpc('voice.liveToken'),
       callSave: rpc('voice.callSave'),
       callTurn: rpc('voice.callTurn'),

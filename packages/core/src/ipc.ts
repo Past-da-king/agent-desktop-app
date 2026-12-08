@@ -1956,6 +1956,12 @@ export interface VoiceApi {
   speak(text: string): Promise<VoiceResult<{ data: string }>>
   /** A voice note's audio (a WAV), by the file name in its chat row. Null when it is not on this computer. */
   noteAudio(file: string): Promise<Uint8Array | null>
+  /**
+   * A live voice note's audio spoken so far, from byte `from` on (24 kHz mono PCM16), while it is still being spoken:
+   * the player plays it as it comes. `done` once all of it is here. Null when the note is not being spoken (or is
+   * gone): play the saved note instead.
+   */
+  noteLive?(file: string, from: number): Promise<{ data: Uint8Array; done: boolean; rate: number } | null>
   /** For a paired device with no Google key of its own: a short-lived, one-use Live token minted here. */
   liveToken(): Promise<LiveTokenResult>
   /** A paired device's call on this computer's agent: its transcript lands in this chat as a call row. */

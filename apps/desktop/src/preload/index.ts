@@ -271,6 +271,7 @@ const api: AgentApi = {
     transcribe: (pcm) => call<VoiceResult<{ text: string }>>(CHANNELS.voice.transcribe, pcm),
     speak: (text) => call<VoiceResult<{ data: string }>>(CHANNELS.voice.speak, text),
     noteAudio: (file) => call<Uint8Array | null>(CHANNELS.voice.noteAudio, file),
+    noteLive: (file, from) => call<{ data: Uint8Array; done: boolean; rate: number } | null>(CHANNELS.voice.noteLive, file, from),
     liveToken: () => call<LiveTokenResult>(CHANNELS.voice.liveToken),
     callSave: (record) => call<{ itemId: string } | null>(CHANNELS.voice.callSave, record),
     callTurn: (turn) => call<{ itemId: string } | null>(CHANNELS.voice.callTurn, turn),

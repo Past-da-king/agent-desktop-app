@@ -92,6 +92,8 @@ export interface VoiceDeps {
   /** Device that owns a saved note, and read-only fallback for replicated notes. */
   noteDevice?: () => string
   remoteNoteAudio?: (file: string) => Promise<Buffer | null>
+  /** A live note being spoken on another computer, from byte `from` (peer-audio.ts peerNoteLive). */
+  remoteNoteLive?: (file: string, from: number) => Promise<{ data: Buffer; done: boolean; rate: number } | null>
   /**
    * Where a live voice note's audio goes as it is spoken (EVENTS.voiceNote to every linked device). Without it notes are
    * made the usual way, whole, by the speech model.
@@ -281,6 +283,24 @@ export class VoiceService {
 
   /** Live notes still being spoken, by file: a fetch of one waits for its saved copy. */
   private readonly speaking = new Map<string, Promise<unknown>>()
+  /** What each live note has said so far, kept a few minutes, so a player that asks (the PC) can play it as it comes. */
+  private readonly spoken = new Map<string, { pieces: Buffer[]; bytes: number; done: boolean }>()
+
+  /** A live note's audio from byte `from` on; null when this computer is not speaking it (play the saved note). */
+  noteLiveAudio(file: string, from: number): { data: Buffer; done: boolean; rate: number } | null {
+    const held = this.spoken.get(file)
+    if (held === undefined) return null
+    const all = Buffer.concat(held.pieces)
+    held.pieces = [all]
+    return { data: all.subarray(Math.min(from, all.length)), done: held.done, rate: OUTPUT_RATE }
+  }
+
+  async noteLiveForDevice(file: string, from: number, localOnly = false): Promise<{ data: Buffer; done: boolean; rate: number } | null> {
+    if (!/^[\w-]+\.wav$/.test(file) || file.length > 120) return null
+    const local = this.noteLiveAudio(file, from)
+    if (local !== null || localOnly || this.deps.remoteNoteLive === undefined) return local
+    return this.deps.remoteNoteLive(file, from)
+  }
 
   /**
    * A live voice note (live-note.ts): a Live model reads the script and every piece of audio goes to his phone as it is
@@ -300,7 +320,11 @@ export class VoiceService {
     const file = `${this.now()}-${randomBytes(4).toString('hex')}.wav`
     const voice = this.deps.settings.get().voiceName || 'Kore'
     let seq = 0
+    const held = { pieces: [] as Buffer[], bytes: 0, done: false }
+    this.spoken.set(file, held)
     const send = (event: Omit<NoteStreamEvent, 'file' | 'seq' | 'rate'>): void => {
+      if (event.data !== undefined) { const pcm = Buffer.from(event.data, 'base64'); held.pieces.push(pcm); held.bytes += pcm.length }
+      if (event.done === true) held.done = true
       try { stream({ file, seq: seq++, rate: OUTPUT_RATE, ...event }) } catch { /* a device gone mid-note */ }
     }
     let heard: () => void = () => undefined
@@ -312,7 +336,7 @@ export class VoiceService {
       onAudio: (pcm) => send({ data: pcm.toString('base64') }),
     })
     const outcome = await Promise.race([first, run.then(() => 'started' as const, () => 'failed' as const)])
-    if (outcome === 'failed') return null
+    if (outcome === 'failed') { this.spoken.delete(file); return null }
     const done = (async () => {
       let pcm: Buffer | null = null
       try {
@@ -328,7 +352,12 @@ export class VoiceService {
       return { durationMs: Math.round((pcm.length / 2 / OUTPUT_RATE) * 1000), redone }
     })()
     this.speaking.set(file, done.catch(() => undefined))
-    void done.catch(() => undefined).finally(() => this.speaking.delete(file))
+    void done.catch(() => undefined).finally(() => {
+      this.speaking.delete(file)
+      held.done = true
+      // A player that started late still gets the end; after that the saved note is the one to play.
+      setTimeout(() => this.spoken.delete(file), 5 * 60_000).unref?.()
+    })
     return { file, done }
   }
 

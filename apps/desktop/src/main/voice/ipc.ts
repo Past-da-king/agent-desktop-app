@@ -63,6 +63,11 @@ export function registerVoiceIpc(
     const audio = await voice.noteAudioForDevice(file, localOnly === true)
     return audio === null ? null : new Uint8Array(audio.buffer, audio.byteOffset, audio.byteLength)
   })
+  ipcMain.handle(CHANNELS.voice.noteLive, async (_event, file, from, localOnly) => {
+    if (typeof file !== 'string' || file.length > 120) throw new Error('file must be a note name')
+    const live = await voice.noteLiveForDevice(file, typeof from === 'number' && from >= 0 ? Math.floor(from) : 0, localOnly === true)
+    return live === null ? null : { data: new Uint8Array(live.data.buffer, live.data.byteOffset, live.data.byteLength), done: live.done, rate: live.rate }
+  })
   ipcMain.handle(CHANNELS.voice.liveToken, async () => voice.liveToken())
   ipcMain.handle(CHANNELS.voice.callSave, async (_event, record) => voice.callSave(deviceCall(record)))
   ipcMain.handle(CHANNELS.voice.callTurn, async (_event, turn) => voice.callTurn(liveTurn(turn)))
