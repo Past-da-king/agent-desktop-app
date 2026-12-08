@@ -171,3 +171,19 @@ describe('reading word for word', () => {
     })).rejects.toThrow()
   })
 })
+
+describe('his voice message plays from its take', () => {
+  it('serves take-<id>.wav from the queued recording as a 16 kHz WAV', async () => {
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    live = await startFakeLive(speaker(1, SCRIPT))
+    const h = service(live.url)
+    const dir = (h.voice as unknown as { deps: { notesDir: string } }).deps.notesDir
+    mkdirSync(join(dir, 'pending-takes'), { recursive: true })
+    writeFileSync(join(dir, 'pending-takes', 'v1.pcm'), Buffer.alloc(32_000))
+    const wav = h.voice.noteAudio('take-v1.wav')!
+    expect(wav.subarray(0, 4).toString()).toBe('RIFF')
+    expect(wav.readUInt32LE(24)).toBe(16_000)
+    expect(h.voice.noteAudio('take-none.wav')).toBeNull()
+    expect(h.voice.noteAudio('take-../x.wav')).toBeNull()
+  })
+})

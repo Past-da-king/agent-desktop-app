@@ -89,7 +89,12 @@ export const Composer = memo(
     }
     const dictation = useDictationDraft()
     const dictatingHere = dictation !== null && dictation.chat === chatId && ['starting', 'listening', 'finishing', 'cleaning'].includes(dictation.phase)
-    const live = dictatingHere ? [dictation.text.trim(), dictation.interim.trim()].filter((part) => part !== '').join(' ') : ''
+    // A voice message is being recorded from this box's mic: no words show; Send sends the recording.
+    const [voiceMsg, setVoiceMsg] = useState(false)
+    useEffect(() => {
+      if (!dictatingHere) setVoiceMsg(false)
+    }, [dictatingHere])
+    const live = dictatingHere && !voiceMsg ? [dictation.text.trim(), dictation.interim.trim()].filter((part) => part !== '').join(' ') : ''
     const [attachProblem, setAttachProblem] = useState('')
     const [reading, setReading] = useState(false)
     const composer = useRef<HTMLTextAreaElement>(null)
@@ -208,9 +213,10 @@ export const Composer = memo(
     // waits. The mic stops at once, the message goes into the chat with what was heard marked Refining, and this computer
     // writes the whole take down in the background and replaces the message before the agent reads it.
     const send = (): void => {
-      sendNow(dictatingFor(useDictationStore.getState().view, chatId))
+      const dictated = dictatingFor(useDictationStore.getState().view, chatId)
+      sendNow(dictated, dictated && voiceMsg)
     }
-    const sendNow = (dictated = false): void => {
+    const sendNow = (dictated = false, voice = false): void => {
       // Read at this moment: the dictation's words may have landed since the button was pressed.
       const store = useDrafts.getState()
       const value = (store.texts[chatId] ?? '').trim()
@@ -235,7 +241,8 @@ export const Composer = memo(
         off()
         useDrafts.getState().accepted(sentFrom)
       }
-      chat.send(value, sent, sentFrom, dictated ? { dictation: { handOff: true } } : undefined).then(accepted, () => {
+      if (voice) setVoiceMsg(false)
+      chat.send(value, sent, sentFrom, dictated ? { dictation: { handOff: true, ...(voice ? { voice: true } : {}) } } : undefined).then(accepted, () => {
         if (settled) return
         settled = true
         off()
@@ -451,6 +458,7 @@ export const Composer = memo(
             hasKey={hasVoiceKey}
             chat={chatId}
             focusBox={() => composer.current?.focus()}
+            voice={{ on: voiceMsg, start: () => setVoiceMsg(true), send: () => sendNow(true, true) }}
             onText={(heard) => {
               useDrafts.getState().addWords(chatId, heard)
               composer.current?.focus()

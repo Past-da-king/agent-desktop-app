@@ -769,7 +769,7 @@ export class Runner {
    * and only then does the agent read it. If the pass failed or timed out the agent gets the caption plus a short note
    * and the row says so (meta.dictation.failed), which shows Retry.
    */
-  async sendDictated(text: string, attachments: Attachment[], chat: string = MAIN_CHAT, origin: MessageOrigin | JsonObject | undefined, take: string): Promise<void> {
+  async sendDictated(text: string, attachments: Attachment[], chat: string = MAIN_CHAT, origin: MessageOrigin | JsonObject | undefined, take: string, options?: { voice?: boolean }): Promise<void> {
     const takes = this.takes
     if (takes === null) return this.send(text, attachments, chat, origin)
     if (attachments.length > 0) this.allowFiles(attachments.map((attachment) => attachment.path))
@@ -779,6 +779,8 @@ export class Runner {
       ...chatTag(chat),
       ...this.originMeta(origin as JsonObject | undefined),
       dictation: { id: take, pending: true },
+      // A voice message: the chat plays his recording (voice.noteAudio of `take-<id>.wav`) and folds its text under it.
+      ...(options?.voice === true && voiceFileOf(take) !== null ? { voice: { file: voiceFileOf(take) } } : {}),
       // Not with any agent yet: a restart before the take settles still hands it over (restore).
       delivered: false,
     }
@@ -2941,6 +2943,11 @@ function clip(text: string, limit: number): string {
  * is the word QUIET (any case, with or without brackets or a full stop). A reply that only starts with it is words.
  */
 export const QUIET_REPLY = 'QUIET'
+/** The file name his voice message plays from (VoiceService.noteAudio), or null for a take id that cannot be one. */
+export function voiceFileOf(take: string): string | null {
+  return /^[\w-]{1,64}$/.test(take) ? `take-${take}.wav` : null
+}
+
 export function isQuietReply(text: string): boolean {
   const t = text.trim()
   if (/^[\[(]?\s*quiet\s*[\])]?[.!]?$/i.test(t)) return true

@@ -364,6 +364,15 @@ export class VoiceService {
   /** A saved note's audio, for the chat's player. Only plain note names: nothing outside notesDir. */
   noteAudio(file: string): Buffer | null {
     const dir = this.deps.notesDir
+    // His own voice message: the take's recording (16 kHz PCM, kept under pending-takes) as a WAV.
+    const take = /^take-([\w-]{1,64})\.wav$/.exec(file)
+    if (take !== null && dir !== undefined) {
+      try {
+        return wavOf(readFileSync(join(dir, 'pending-takes', `${take[1]}.pcm`)), 16_000)
+      } catch {
+        return null
+      }
+    }
     if (dir === undefined || !/^[\w-]+\.wav$/.test(file)) return null
     try {
       return readFileSync(join(dir, file))

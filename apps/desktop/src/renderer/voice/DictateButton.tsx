@@ -31,6 +31,11 @@ export function DictateButton(props: {
   focusBox?: () => void
   /** The chat this box belongs to: the recording kept on disk says which chat it was for. */
   chat?: string
+  /**
+   * A voice message (9 Dec 2026, "send my audio like WhatsApp does"): the mic records, no words appear, and the check
+   * sends the recording itself. `on` while one is being recorded.
+   */
+  voice?: { on: boolean; start: () => void; send: () => void }
 }): JSX.Element {
   return dictationHere() ? <LiveDictateButton {...props} /> : <RecordDictateButton {...props} />
 }
@@ -43,18 +48,23 @@ function LiveDictateButton({
   onProblem,
   focusBox,
   chat,
+  voice,
 }: {
   hasKey: boolean
   onProblem: (message: string, action?: { label: string; run: () => void }) => void
   focusBox?: () => void
   chat?: string
+  voice?: { on: boolean; start: () => void; send: () => void }
 }): JSX.Element {
   const draft = useDictationDraft()
   const inCall = useCall((state) => state.open)
   const navigate = useUi((state) => state.navigate)
   const listening = draft !== null && (draft.phase === 'listening' || draft.phase === 'starting')
   const working = draft !== null && (draft.phase === 'finishing' || draft.phase === 'cleaning')
-  const now = useTicker(working)
+  const recordingVoice = listening && voice?.on === true
+  const now = useTicker(working || recordingVoice)
+  const [voiceSince, setVoiceSince] = useState(0)
+  useEffect(() => { if (recordingVoice) setVoiceSince(Date.now()) }, [recordingVoice])
 
   useEffect(() => {
     if (!listening) return
@@ -65,14 +75,36 @@ function LiveDictateButton({
         if (isEditable(active) && active.dataset['composer'] === undefined) return
         event.preventDefault()
         event.stopPropagation()
-        void agent.dictation.toggle('plain')
+        if (voice?.on === true) voice.send()
+        else void agent.dictation.toggle('plain')
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [listening])
+  }, [listening, voice?.on])
 
   const keepFocus = (event: { preventDefault: () => void }): void => event.preventDefault()
+
+  if (recordingVoice) {
+    // A voice message: a timer, no words. Check (or Enter) sends the recording; X throws it away.
+    return (
+      <span className="dictate on voice-msg" role="status" aria-label={`Recording a voice message, ${clock(now - voiceSince, 'listening')}`}>
+        <span className="dictate-bars live" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="dictate-time">{clock(now - voiceSince, 'listening')}</span>
+        <button type="button" className="dictate-x" aria-label="Delete the recording (Esc)" title="Delete (Esc)" onMouseDown={keepFocus} onClick={() => void agent.dictation.cancel()}>
+          <Icon name="x" size={18} />
+        </button>
+        <button type="button" className="dictate-done" aria-label="Send the voice message (Enter)" title="Send (Enter)" onMouseDown={keepFocus} onClick={() => voice?.send()}>
+          <Icon name="arrow" size={18} />
+        </button>
+      </span>
+    )
+  }
 
   if (listening) {
     return (
@@ -117,8 +149,8 @@ function LiveDictateButton({
     <button
       type="button"
       className="ib dictate-mic"
-      aria-label="Dictate"
-      title={inCall ? 'On a call' : hasKey ? 'Dictate' : 'Add a Gemini key in Settings to talk'}
+      aria-label={voice === undefined ? 'Dictate' : 'Record a voice message'}
+      title={inCall ? 'On a call' : hasKey ? (voice === undefined ? 'Dictate' : 'Voice message') : 'Add a Gemini key in Settings to talk'}
       disabled={inCall}
       onMouseDown={keepFocus}
       onClick={() => {
@@ -127,7 +159,8 @@ function LiveDictateButton({
           return
         }
         focusBox?.()
-        agent.dictation.toggle('plain', chat).catch(() => onProblem('Could not start dictation. Try again.'))
+        voice?.start()
+        agent.dictation.toggle('plain', chat).catch(() => onProblem('Could not start recording. Try again.'))
       }}
     >
       <Icon name="mic" size={22} />
