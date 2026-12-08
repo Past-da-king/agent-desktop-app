@@ -638,6 +638,14 @@ export function registerIpc(deps: IpcDeps): () => void {
     return deps.helpers.stop(id, 'the person (Stop on its card)')
   })
 
+  // Which AI one helper runs on from now on, without changing the person's choice for every helper (a desk whose
+  // saved model cannot run, 5 Dec 2026). Its brief, filter, profile, steps and delivery watermark are not touched.
+  handle(CHANNELS.helpers.setPick, async (_event, rawId, rawAccount, rawModel) => {
+    const id = requireString(rawId, 'helper id', MAX_STRING)
+    if (deps.helpers === undefined) return 'Helpers are not ready yet'
+    return deps.helpers.setPick(id, typeof rawAccount === 'string' ? rawAccount : '', typeof rawModel === 'string' ? rawModel : '')
+  })
+
   // The helper cards a linked device shows: the same model as the side panel, built here and sent on each change.
   const helperFeed = new HelperFeed({
     store,

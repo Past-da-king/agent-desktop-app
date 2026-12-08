@@ -27,6 +27,7 @@ import {
   findRosterEntry,
   limitOf,
   msgFromJson,
+  pickModel,
   msgToJson,
   repair,
   rosterName,
@@ -169,6 +170,8 @@ export interface HelperHost {
   alongside?(job: AlongsideJob): Promise<string | null>
   steer(id: string, message: string, options?: SteerOptions): Promise<string>
   push(id: string, message: string): Promise<string>
+  /** Which AI one helper runs on from now on (its saved pick), without changing the settings for every helper. */
+  setPick(id: string, account: string, model: string): Promise<string>
   status(): Promise<string>
   /** `by`: who stopped it, in plain words, for the notice its creator gets ("the person, from its card"). */
   stop(id: string, by?: string): Promise<boolean>
@@ -985,6 +988,48 @@ export class HelperManager implements HelperHost {
     }
     await this.addActivity(id, label, `A device result came after it ended, so it was dropped: ${clip(text, 140)}`)
     return 'dropped'
+  }
+
+  /**
+   * Which AI ONE helper runs on from now on (5 Dec 2026): a helper whose saved model can no longer run (a plan's
+   * access switched off) had no way back without changing the person's choice for every helper. Only its pick and
+   * the name shown on its card are written: its brief, filter, profile, steps and its delivery watermark
+   * (deskDelivered) stay exactly as they were, so a desk carries on where it stopped. Refused while it is working,
+   * so a run never changes brain half way.
+   */
+  async setPick(id: string, account: string, model: string): Promise<string> {
+    const row = await this.store.get('chat_item', id)
+    if (row === null || row.kind !== 'helper') return `No helper #${id}.`
+    const meta = parseMeta(row.meta)
+    const label = stringField(meta['label']) || `Helper #${id}`
+    if (this.runs.has(id)) return `${label} is working right now, so its AI was not changed. Stop it or wait for it to finish, then set it.`
+    const settings = this.settings.get()
+    const wanted: AiPick = { account: account.trim(), model: model.trim() }
+    if (wanted.account === '') return 'Say which AI account it should run on (the account id in Settings).'
+    if (wanted.model === '') return 'Say which model it should run on.'
+    const stored = meta['pick'] as Partial<AiPick> | undefined
+    const same = stored?.account === wanted.account && (stored?.model ?? '') === wanted.model
+    const accountRow = accountById(settings, wanted.account)
+    if (accountRow === null) return `No AI account ${wanted.account} in Settings. Nothing changed.`
+    // Only a model that is really set up for that account: the roster's models for it, or the account's own model.
+    const roster = await rosterFor(this.brainDeps(), MAIN_CHAT)
+    const allowed = [
+      ...new Set([
+        ...roster.filter((each) => each.account === wanted.account).map((each) => pickModel(settings, each)),
+        ...(accountRow.model.trim() === '' ? [] : [accountRow.model.trim()]),
+      ]),
+    ]
+    if (allowed.length > 0 && !allowed.includes(wanted.model)) {
+      return `${wanted.model} is not a model set up for that account. Set up: ${allowed.join(', ')}. Nothing changed.`
+    }
+    // What it is on now is judged by the same rule: "already on it" only when that model can really run, so a
+    // helper left sitting on a switched-off plan is told why and can be moved (5 Dec 2026).
+    const brain = brainFor(this.brainDeps(), wanted)
+    if (!isBrain(brain)) return brain.message
+    if (same) return `${label} already runs on ${rosterName(settings, wanted)}. Nothing changed.`
+    // The model is written with the pick so the name on its card cannot say one model while it runs on another.
+    await this.updateMeta(id, { pick: wanted, model: wanted.model, modelName: rosterName(settings, wanted) })
+    return `${label} now runs on ${rosterName(settings, wanted)} from its next run. Its brief, filter, profile, steps and delivery watermark are untouched.`
   }
 
   async push(id: string, message: string, options: { steerIds?: string[]; from?: SteerFrom; auto?: boolean } = {}): Promise<string> {

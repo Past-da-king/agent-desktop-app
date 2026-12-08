@@ -177,6 +177,7 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'acts.list': free('Read Answered for you'),
   'acts.undo': no('Undo an answer made for you', PERSON_ANSWERS),
   'helpers.cards': free('The helper and project-agent cards in the side panel'),
+  'helpers.setPick': free('Set which AI one helper runs on from now on (its saved model), without changing the settings for every helper', 'helperId, account, model'),
   // Connected apps
   'apps.status': free('Connected apps and accounts (Connections)'),
   'apps.setKey': ask('Save the connected-apps key (Connections > key)', 'key', [0]),

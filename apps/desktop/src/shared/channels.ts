@@ -88,6 +88,7 @@ export const CHANNELS = {
     stopAll: 'agent:helpers.stopAll',
     dismiss: 'agent:helpers.dismiss',
     cards: 'agent:helpers.cards',
+    setPick: 'agent:helpers.setPick',
   },
   apps: {
     status: 'agent:apps.status',
