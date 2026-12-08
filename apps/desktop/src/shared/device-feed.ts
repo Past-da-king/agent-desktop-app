@@ -121,6 +121,20 @@ export const PHONE_BATCH_MAX = 1_000
  * for all of it again. A reset never carries one: the phone reads the list afresh and takes the seq that read gives.
  */
 export function phoneEvents(change: DataChange, prefs: DevicePrefs): DataChange[] {
+  return phoneEventsBySeq(change, prefs).map(ownSeq)
+}
+
+/**
+ * The phone (0.15.106 and later, remote/SyncSeq.kt) saves a number that arrives as `changeSeq` the moment the change
+ * applied: it is that change's own place in the log. A plain `seq` it treats as an older computer's "newest in the log"
+ * stamp and saves only once a later one arrives or the link goes quiet. This computer's `seq` is exact (every change
+ * at or below it has been sent), so it goes out under both names; a phone that knows neither ignores both.
+ */
+function ownSeq(event: DataChange): DataChange {
+  return event.seq === undefined ? event : ({ ...event, changeSeq: event.seq } as DataChange)
+}
+
+function phoneEventsBySeq(change: DataChange, prefs: DevicePrefs): DataChange[] {
   if (change.batch === undefined || prefs.v < 2) {
     const shaped = shapeChange(change, prefs)
     if (shaped === null) return []

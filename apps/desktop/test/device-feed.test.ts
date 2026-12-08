@@ -289,6 +289,9 @@ describe('a linked phone on mobile data', () => {
       // Only the last row of the page says where to resume: a link that drops halfway asks for the whole page again.
       expect(data.slice(0, -1).every((d) => d.seq === undefined)).toBe(true)
       expect(data[data.length - 1]?.seq).toBe(store.logSeq())
+      // Under the name the phone saves at once (remote/SyncSeq.kt SeqStamp.own), too.
+      expect((data[data.length - 1] as { changeSeq?: number }).changeSeq).toBe(store.logSeq())
+      expect(data.slice(0, -1).every((d) => (d as { changeSeq?: number }).changeSeq === undefined)).toBe(true)
       // And a single write afterwards carries its own seq.
       phone.events.length = 0
       const row = await store.upsert('chat_item', { kind: 'agent', text: 'one more', meta: '{}' })
@@ -298,6 +301,7 @@ describe('a linked phone on mobile data', () => {
       expect(one).toHaveLength(1)
       expect(one[0]?.row?.id).toBe(row.id)
       expect(one[0]?.seq).toBe(store.logSeq() - 1)
+      expect((one[0] as { changeSeq?: number }).changeSeq).toBe(store.logSeq() - 1)
       // A paged catch-up over the link.
       const paged = (await phone.call('data.since', 0, { page: true, limit: 25 })) as { seq: number; more: boolean; changes: unknown[] }
       expect(paged.changes).toHaveLength(25)
