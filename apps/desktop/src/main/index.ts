@@ -1,5 +1,6 @@
 import { installChildPipeGuards, onPipeWarning, onPipeFault, isChildPipeError } from './runtime/safe-pipe'
 import { watchCards } from './runtime/card-alerts'
+import { watchReplies } from './runtime/reply-alerts'
 import { watchHolds } from './runtime/holds'
 import { peerNoteAudio } from './voice/peer-audio'
 import { vaultBackupKeys } from './voice/keyring'
@@ -1506,6 +1507,8 @@ async function startServices(win: BrowserWindow): Promise<void> {
     for (const event of ['lock-screen', 'unlock-screen', 'resume'] as const) powerMonitor.on(event as 'resume', () => wakeupService?.kick())
   }
   watchCards({ store, alert: (id, title, body) => { if (settings.get().notifications) notifier.needsYou(id, title, body) }, settle: (id) => notifier.settleCard(id) })
+  // A reply to him another device wrote (the server holding the main chat) rings here too, once (runtime/reply-alerts.ts).
+  watchReplies({ store, alert: (chat, body) => { notifier.replyFinished(chat, settings.get().agentName, body) } })
   watchHolds({
     store,
     helpers: () => helpers.live().map((each) => each.id).filter((id) => !helpers.isPlacedElsewhere(id)),

@@ -1,4 +1,4 @@
-import { PROFILE_COLORS, type ChatVisibility, type ProjectIcon } from '@agent/core'
+import { MAIN_CHAT, PROFILE_COLORS, type ChatVisibility, type ProjectIcon } from '@agent/core'
 
 /**
  * Who really sent a message row (kind 'user'). A row with no `meta.via` is the person's own; any other sender writes
@@ -207,8 +207,13 @@ export function liveLabel(live: LiveHandoff): string {
 // envelopes `legacyVia` already recovers, and the sender a row carries in its meta, decide. The flag is written where
 // the row is written (the main process, `meta.visibility`), so nothing here has to guess once it is there.
 
-/** The sender kinds that are background: the agent's own plumbing, never something he typed. */
-const BACKGROUND_SENDERS: ReadonlySet<SenderKind> = new Set<SenderKind>(['main', 'project', 'helper', 'routine', 'desk', 'worker'])
+/**
+ * The sender kinds that are background: the agent's own plumbing, never something he typed. 'system' joined them on
+ * 8 Dec 2026 (Ayanda: the main chat is him and his main agent, nothing else): the app telling the agent something (a
+ * linked device's late result, an update that finished, an approval made elsewhere) is for the agent, not for him.
+ * A call's hand-off and a device's are his own words by another road, and stay his.
+ */
+const BACKGROUND_SENDERS: ReadonlySet<SenderKind> = new Set<SenderKind>(['main', 'project', 'helper', 'routine', 'desk', 'worker', 'system'])
 
 /** The sender a stored row records: its meta's via, or the older build's flat `meta.from`. */
 function senderOfMeta(meta: Record<string, unknown>): ChatVia | null {
@@ -257,4 +262,39 @@ export function rowVisibility(row: { text: string; meta?: string; visibility?: C
 /** Is this row background (kept, given to the model, not drawn as part of the conversation)? */
 export function isBackgroundRow(row: { text: string; meta?: string; visibility?: ChatVisibility }): boolean {
   return rowVisibility(row) === 'background'
+}
+
+// ---- who a main-chat row is FOR (8 Dec 2026) ------------------------------------------------------------------------
+//
+// Ayanda: the main chat is him and his main agent. Drawn there: his own messages, the main agent's replies to him, the
+// cards that need him (questions, approvals) and the files the agent sends him. Everything else (a project agent
+// reporting to the main agent, a helper's progress, a routine or worker, the steps the main agent takes while it reads
+// a background report) is kept, synced and given to the model, but is not part of his conversation.
+//
+// The writer decides, where the row is written (runtime/runner.ts): a row the main agent writes while its turn answers
+// another agent carries `meta.visibility: 'background'`. Rows written before that flag existed take the audience of
+// the turn they were written in: the newest message row above them (a person's message, or another agent's). Only the
+// kinds below inherit; a card, a divider, a call or a report never does, because each of those is for him whatever
+// turn it came from. The phone mirrors this (remote/Sender.kt), so both screens draw the same conversation.
+
+/** Row kinds that, carrying no flag of their own, belong to the audience of the turn they were written in. */
+const TURN_KINDS: ReadonlySet<string> = new Set(['agent', 'activity'])
+
+/** A step that hands him something (a file sent to his device) is for him in any turn. */
+const FOR_HIM_TOOLS: ReadonlySet<string> = new Set(['send_file'])
+
+/** Whether a row with no flag of its own takes its turn's audience. Pure; `meta` is the row's parsed meta. */
+export function inheritsTurnAudience(kind: string, meta: Record<string, unknown>): boolean {
+  if (!TURN_KINDS.has(kind)) return false
+  if (meta['visibility'] === 'background' || meta['visibility'] === 'foreground' || meta['userFacing'] === true) return false
+  return !(kind === 'activity' && typeof meta['tool'] === 'string' && FOR_HIM_TOOLS.has(meta['tool']))
+}
+
+/**
+ * The flag a main-chat row written during a turn carries: `{ visibility: 'background' }` while that turn answers another
+ * agent, nothing otherwise (an older node reads exactly the row it always did). `tool`: the step's tool, when it is one.
+ */
+export function turnAudienceMeta(chat: string, turn: ChatVisibility | undefined, tool = ''): { visibility?: ChatVisibility } {
+  if (chat !== MAIN_CHAT || turn !== 'background' || FOR_HIM_TOOLS.has(tool)) return {}
+  return { visibility: 'background' }
 }

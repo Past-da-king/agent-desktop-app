@@ -1152,6 +1152,11 @@ export interface DataChange {
    * re-read on every sync burned a core, 28 Oct 2026). Absent: the list really must be read again.
    */
   batch?: DataChange[]
+  /**
+   * True when the change came from another device (sync), never for this device's own writes. Optional and additive:
+   * a reader that does not know it sees the change exactly as before (8 Dec 2026: a reply the server wrote rings here).
+   */
+  remote?: boolean
 }
 
 /** The rows a list query narrows to (Store.listWhere); every field is optional. */

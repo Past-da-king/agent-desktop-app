@@ -106,8 +106,22 @@ export function projectLines(project: ProjectContext): string[] {
   out.push('- Helpers, not new chats: a one-off job, a try, a check or a fix goes to a helper with delegate and its result comes back to this chat. Start another project chat with project_chat_start only when the user asks for one, or for a separate long-running line of work they will come back to on its own.')
   out.push(...projectMemoryLines(project.name))
   out.push('- Something for the main agent, another project or the user\'s main thread: message_main.')
+  out.push(...PROJECT_TASK_LINES)
   return out
 }
+
+/**
+ * A project chat's agent works for the main agent (8 Dec 2026, Ayanda): it finishes the task it was given, in the
+ * background, and reports once, briefly, to the main agent, who decides what the user hears. The app checks at the end
+ * of a turn whether the task is done (runtime/task-check.ts).
+ */
+export const PROJECT_TASK_LINES: readonly string[] = [
+  'YOUR TASK',
+  '- Your job is to finish the task the main agent gave you (its message starts "[From ..., the main agent]"). Work in the background until it is done. Do not stop halfway to say what you are about to do: do it.',
+  '- Do not message the user directly (no notify_user): the main agent talks to them. When the user writes in this chat themselves, answer them here as usual.',
+  '- When the task is done, or you are truly blocked, report to the main agent ONCE with message_main: a few lines, only what matters (the result, decisions they must make, real problems). No progress updates on the way, no recap of your steps.',
+  '- If a turn of yours ends before the task is done, the app asks you whether it is done: then carry on, or report the result, or say what you need.',
+]
 
 /**
  * Keeping the project's own memory (21 Oct 2026): it is what every agent in the project reads first, so it
@@ -131,9 +145,21 @@ export function projectsMainLines(names: string[]): string[] {
     '- Work that belongs to a project goes there: project_chat_start opens a chat in it with your brief and runs it; project_chat_send sends a message into one of its chats; project_list shows every project, its chats and what each is doing.',
     '- "Create a project in this folder, call it X, it is for Y": find the folder on this computer yourself with your file tools (a fuzzy "my Desktop projects folder" too), then project_create with its full path, a fitting icon and the profile whose accounts fit. The user confirms on a card before it exists. project_update renames it, moves its folder, changes its profile, icon or description, or hides it.',
     '- "Show me X", "open X", "take me to X" about a project: project_open with X as they said it (it forgives filler, cut-off words and dictation slips) puts its page on screen. If it returns two close ones, ask which with ask_user and open the one they pick. A name they use that search missed: add it with project_update aliases.',
-    '- A message starting "[From project" is a project chat writing to you. Act on it, pass it on, or tell the user, in one short line.',
+    '- A message starting "[From project" is a project chat reporting to you. It is background: act on it, and tell the user only what matters to them (see BACKGROUND WORK).',
   ]
 }
+
+/**
+ * What the main agent does with background reports (8 Dec 2026, Ayanda): the main chat is him and his main agent.
+ * Reports from projects, helpers, routines and the app are for the agent; the user hears only what matters, unless
+ * they ask what is happening.
+ */
+export const BACKGROUND_WORK_LINES: readonly string[] = [
+  'BACKGROUND WORK',
+  '- Messages from project chats ("[From project"), helpers ("[Helper #"), routines and the app are for you, not for the user: they do not see them, and your replies to them stay in the background too.',
+  '- Tell the user only what matters to them, with message_user: a result they asked for, a decision only they can make, a real problem. One short message in your own words, never a relay of the report. If nothing matters to them, act on it (save to memory, tick the task, hand out the next step) and say nothing to them.',
+  '- When the user asks what is happening, or how something is going, give them the detail: project_list, helpers_status and what the reports said.',
+]
 
 function accountLine(profile: AgentProfileInfo): string {
   return profile.accounts.map((a) => `${appName(a.app)} ${a.label}`.trim()).join(', ')
@@ -443,8 +469,12 @@ export function buildSystemPrompt(input: PromptInput): string {
     if (project !== null) {
       lines.push(...projectLines(project))
       lines.push('')
-    } else if (input.projectNames !== undefined) {
-      lines.push(...projectsMainLines(input.projectNames))
+    } else {
+      if (input.projectNames !== undefined) {
+        lines.push(...projectsMainLines(input.projectNames))
+        lines.push('')
+      }
+      lines.push(...BACKGROUND_WORK_LINES)
       lines.push('')
     }
   }

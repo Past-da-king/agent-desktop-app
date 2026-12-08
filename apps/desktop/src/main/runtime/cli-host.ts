@@ -97,11 +97,30 @@ export interface CliTurnRequest {
   model?: string
   /** The project folder the work is in (a project chat and the helpers it starts); absent for everything else. */
   folder?: string
+  /**
+   * Which stretch of the chat this turn belongs to: the id of its newest New chat divider ('' when it has none). A
+   * session saved under another stretch is not resumed, so New chat pressed on any device starts this computer's
+   * conversation fresh too. Absent: sessions resume as before (helpers, routines).
+   */
+  epoch?: string
   context: ToolContext
   signal: AbortSignal
   onEvent: (event: AgentEvent) => Promise<void>
   onCall: (call: CliCall) => Promise<void>
   onResult: (call: CliCall, result: string, isError: boolean) => Promise<void>
+}
+
+/**
+ * The saved session a turn may resume, or null. A session saved under another stretch of the chat (before its newest
+ * New chat divider, the button maybe pressed on another device) is not this stretch's conversation: null, so the turn
+ * starts fresh (8 Dec 2026). A session saved before stretches were kept carries none, and is adopted into the current
+ * stretch (its next save records it). A turn that names no stretch (a helper) resumes as before. Pure.
+ */
+export function resumableSession(sessions: Record<string, string>, key: string, epoch: string | undefined): string | null {
+  const saved = sessions[key] ?? null
+  if (saved === null || epoch === undefined) return saved
+  const savedEpoch = sessions[`${key}#epoch`]
+  return savedEpoch !== undefined && savedEpoch !== epoch ? null : saved
 }
 
 /**
@@ -433,7 +452,7 @@ export class CliHost {
     const sessions = this.sessions()
     // Sessions are kept per engine as "<cli>:<thread>" (plus "#rev"), so forget the thread on every engine.
     for (const key of Object.keys(sessions)) {
-      const bare = key.replace(/#rev$/, '')
+      const bare = key.replace(/#(rev|epoch)$/, '')
       if (bare === thread || bare.endsWith(`:${thread}`)) delete sessions[key]
     }
     this.saveSessions(sessions)
@@ -505,7 +524,8 @@ export class CliHost {
       const entry = this.entry(request.cli, request.accountId)
       // The computer's own login keeps the old key, so its conversations carry on; every other account has its own.
       const key = entry.shared ? `${request.cli}:${request.thread}` : `${request.cli}:${request.accountId ?? ''}:${request.thread}`
-      const stored = continues ? (this.sessions()[key] ?? null) : null
+      const stored = continues ? resumableSession(this.sessions(), key, request.epoch) : null
+      const epochKey = request.epoch === undefined ? {} : { [`${key}#epoch`]: request.epoch }
       const stale = stored !== null && this.sessions()[`${key}#rev`] !== String(PROMPT_REVISION)
       const permission = sdkPermission({
         settings,
@@ -532,7 +552,7 @@ export class CliHost {
           // conversation instead of starting one that knows nothing (25 Oct 2026).
           onSession: (id: string) => {
             if (continues && id !== '' && (this.forgotten.get(request.thread) ?? 0) === generation && this.sessions()[key] !== id) {
-              this.saveSessions({ ...this.sessions(), [key]: id, [`${key}#rev`]: String(PROMPT_REVISION) })
+              this.saveSessions({ ...this.sessions(), [key]: id, [`${key}#rev`]: String(PROMPT_REVISION), ...epochKey })
             }
           },
           ...(request.model === undefined ? {} : { model: request.model }),
@@ -555,7 +575,7 @@ export class CliHost {
       let result = await run(stored)
       if (result.error === 'SESSION_LOST') result = await run(null)
       if (continues && result.sessionId !== null && (this.forgotten.get(request.thread) ?? 0) === generation) {
-        this.saveSessions({ ...this.sessions(), [key]: result.sessionId, [`${key}#rev`]: String(PROMPT_REVISION) })
+        this.saveSessions({ ...this.sessions(), [key]: result.sessionId, [`${key}#rev`]: String(PROMPT_REVISION), ...epochKey })
       }
       // A turn that ends on a dead login settles it for this computer at once; one that ran proves it works.
       if (isSignInFailure(result.error)) this.refuse(request.cli, request.accountId)

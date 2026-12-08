@@ -11,7 +11,7 @@ import { needsHim, isRoutedPending } from '../../shared/card-state'
  * show, suspends tools on question and approval cards, and keeps going across a restart: an activity
  * left running becomes "Interrupted", and a card answered later starts a fresh turn with the answer.
  */
-import { rowVisibility } from '../../shared/sender'
+import { rowVisibility, turnAudienceMeta } from '../../shared/sender'
 import { sendScope } from './send-once'
 import { createHash, randomUUID } from 'node:crypto'
 import { liveCallSection } from './live-calls'
@@ -79,7 +79,7 @@ import { describeRun, finishRun, runStarted } from './run-detail'
 import { viaLabel, type ChatVia } from '../tools/projects'
 import { callVia, legacyVia, viaFromMeta, senderOfRow, isOwnMessage, liveFromInput, liveLabel, viaVisibility } from '../../shared/sender'
 import { redactSecrets } from '../logger'
-import { latestDividerAt } from '../memory/chats'
+import { latestDividerAt, latestDividerId } from '../memory/chats'
 import { replyText } from '../notify'
 import type { MessageOrigin } from '../devices/types'
 import type { LeaseHook } from './turns'
@@ -88,6 +88,7 @@ import { promptRulesFor } from './prompt-rules'
 import { isInterruptible } from './read-only'
 import type { TurnMessages } from './note-tools'
 import { forwardProjectTurnEnd, projectEndState } from './project-turn-forward'
+import { TASK_CHECK_LOOKBACK, TASK_CHECK_NAME, TASK_CHECK_TEXT, taskCheckDue } from './task-check'
 
 /** The browser owner of a main-agent run: the main thread, a chat of its own, or the routine run. */
 export function browserOwnerOf(role: 'main' | 'routine', chat: string): string {
@@ -1425,6 +1426,8 @@ export class Runner {
 
     let error: string | undefined
     let lease: string | null = null
+    /** A project chat's turn ended with its task not reported done: one automatic check follows (task-check.ts). */
+    let checkTask = false
     try {
       const scope = user !== null ? sendScope.getStore() : undefined
       const once = scope !== undefined && !scope.rowUsed ? scope : undefined
@@ -1461,14 +1464,19 @@ export class Runner {
     } finally {
       this.git?.drop(`chat:${line.chat}`)
       try {
-      if (!this.disposing && line.chat !== MAIN_CHAT && line.lastSaid.trim() !== '') {
+      if (!this.disposing && line.chat !== MAIN_CHAT) {
         const ours = lease === null || (await this.devices?.leases?.stillOurs?.(lease)) !== false
         if (ours) {
           const state = projectEndState({ aborted: controller.signal.aborted, failed: error !== undefined, waiting: this.state(line.chat).waiting.length > 0, blocked: line.blockedTasks.size > 0 })
           const turn = lease ?? (this.turnRow.get(line.chat) || randomUUID())
           const activities = await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'activity', contains: 'messageMainHash' })
           const saved = activities.map((row) => parseMeta(row.meta)).filter((meta) => meta['projectTurn'] === turn).map((meta) => meta['messageMainHash']).filter((value): value is string => typeof value === 'string')
-          await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
+          // Reported to the main agent this turn (message_main): that report is the one it gets, once (8 Dec 2026).
+          const reported = line.sentToMain.length > 0 || saved.length > 0
+          // The task the main agent gave is not reported done: the agent is asked once more (task-check.ts), bounded.
+          // A turn answering his own message is his, never checked (and costs no read).
+          checkTask = !reported && state === 'finished' && line.replyVisibility === 'background' && taskCheckDue(await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'user', newestFirst: true, limit: TASK_CHECK_LOOKBACK }), { state, reported })
+          if (!checkTask && !reported && line.lastSaid.trim() !== '') await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
             sendScope.run({ rowId, leaseId: 'lease-' + rowId, rowUsed: false, viaBegin: false, accepted: resolve }, () => {
               void this.deliver(note, MAIN_CHAT, undefined, 'background').catch(reject)
             })
@@ -1499,6 +1507,9 @@ export class Runner {
           leftover.flatMap((entry) => entry.images),
           null,
         )
+      } else if (checkTask && !this.disposing) {
+        // Background, from the app: the project chat shows it under its quiet line, and it never rings him.
+        void this.receive(line.chat, TASK_CHECK_TEXT, { from: 'system', name: TASK_CHECK_NAME, chat: '' }, 'background').catch(() => undefined)
       }
     }
   }
@@ -1867,10 +1878,14 @@ export class Runner {
     const prompt = gap === '' ? text : `${gap}\n\n${text}`
     // A project chat works in its project's folder (the engine's working folder, with the access the person chose).
     const folder = chat === MAIN_CHAT ? '' : projectFolderOf(await this.store.list('project').catch(() => []), chat)
+    // The chat's stretch since its newest New chat: a plan session from before it is not resumed, whichever device
+    // the button was pressed on (8 Dec 2026: the server kept the old conversation after New chat on the PC).
+    const epoch = latestDividerId(await listWhere(this.store, 'chat_item', { kind: 'notice', chat }).catch(() => []))
     try {
       result = await this.cli.turn({
         cli: brain.cli,
         accountId: brain.account.id,
+        epoch,
         failover: failoverIds(this.settings.get(), 'main', brain.account.id),
         thread: threadFor(chat),
         tools: this.turnTools(chat, budget),
@@ -2153,7 +2168,7 @@ export class Runner {
     const row = await this.store.upsert('chat_item', {
       kind: 'activity',
       text: summary,
-      meta: JSON.stringify({ tool: call.name, status: 'running', summary, ...(run === null ? {} : { run }), ...chatTag(chat) }),
+      meta: JSON.stringify({ tool: call.name, status: 'running', summary, ...(run === null ? {} : { run }), ...chatTag(chat), ...this.audienceOf(chat, call.name) }),
     })
     this.activities.set(call.id, { id: row.id, text: summary, started: Date.now() })
     this.emitFor(chat, { type: 'chat_changed' })
@@ -2172,7 +2187,7 @@ export class Runner {
     this.activities.delete(call.id)
     // An error line can quote the command or its output, so it is redacted like the run record.
     const summary = isError ? clip(redactSecrets(result.split('\n')[0] ?? result), MAX_RESULT_CHARS) : describeCall(call)
-    const meta: JsonObject = { tool: call.name, status: isError ? 'error' : 'done', summary, ...chatTag(chat) }
+    const meta: JsonObject = { tool: call.name, status: isError ? 'error' : 'done', summary, ...chatTag(chat), ...this.audienceOf(chat, call.name) }
     if (call.name === 'message_main' && !isError && result.trim() === 'Sent to the main agent.' && typeof call.input?.['message'] === 'string') {
       meta['projectTurn'] = this.line(chat).leaseId ?? this.turnRow.get(chat) ?? ''
       meta['messageMainHash'] = createHash('sha256').update(call.input['message'].trim()).digest('hex')
@@ -2197,8 +2212,17 @@ export class Runner {
   private async notice(text: string, chat: string = MAIN_CHAT): Promise<void> {
     // Quitting: a turn cut off now is resumed at the next start; no "Stopped" or error line for it.
     if (this.disposing) return
-    await this.store.upsert('chat_item', { kind: 'notice', text, meta: JSON.stringify(chatTag(chat)) })
+    await this.store.upsert('chat_item', { kind: 'notice', text, meta: JSON.stringify({ ...chatTag(chat), ...this.audienceOf(chat) }) })
     this.emitFor(chat, { type: 'chat_changed' })
+  }
+
+  /**
+   * The audience flag for a row written into `chat` now (shared/sender.ts turnAudienceMeta): while the main chat's turn
+   * answers another agent, its steps and lines are background like its replies, so they never reach his conversation
+   * (8 Dec 2026). A file sent to him stays his.
+   */
+  private audienceOf(chat: string, tool = ''): { visibility?: ChatVisibility } {
+    return turnAudienceMeta(chat, chat === MAIN_CHAT ? this.lines.get(chat)?.replyVisibility : undefined, tool)
   }
 
   private async addUserItem(chat: string, text: string, meta: string): Promise<ChatItem> {
@@ -2331,7 +2355,7 @@ export class Runner {
         const row = await this.store.upsert('chat_item', {
           kind: 'activity',
           text,
-          meta: JSON.stringify({ ...(meta ?? {}), status: 'running', ...chatTag(chat) }),
+          meta: JSON.stringify({ ...(meta ?? {}), status: 'running', ...chatTag(chat), ...this.audienceOf(chat) }),
         })
         this.activityIds.set(id, row.id)
         this.emitFor(chat, { type: 'chat_changed' })
@@ -2345,7 +2369,7 @@ export class Runner {
           id: cid,
           kind: 'activity',
           text,
-          meta: JSON.stringify({ ...(meta ?? {}), status: 'done', ...chatTag(chat) }),
+          meta: JSON.stringify({ ...(meta ?? {}), status: 'done', ...chatTag(chat), ...this.audienceOf(chat) }),
         })
         this.emitFor(chat, { type: 'chat_changed' })
       },
@@ -2357,7 +2381,8 @@ export class Runner {
         role === 'routine'
           ? this.approveInRoutine(run ?? null, summary, details, origin)
           : this.approve(summary, details, signal, scope, chat, origin),
-      notify: (title, body) => this.notePerson(title, body),
+      // A project chat's agent never rings him itself (8 Dec 2026): what it wants him told goes to the main agent.
+      notify: (title, body) => (role === 'main' && chat !== MAIN_CHAT ? this.noteToMain(chat, title, body) : this.notePerson(title, body)),
       recordNote: (title, body) => this.recordNote(title, body),
       signal,
       ...this.placedShell(role, chat),
@@ -2498,6 +2523,23 @@ export class Runner {
   }
 
   /**
+   * A project agent asked to notify him. Only the main agent talks to him (8 Dec 2026, Ayanda: project agents work in
+   * the background and report to the main agent): the note goes to the main agent as a background message from that
+   * project, and the main agent decides whether it matters to him. Never throws.
+   */
+  private async noteToMain(chat: string, title: string, body: string): Promise<void> {
+    const words = noteText(title, body)
+    if (words === '') return
+    try {
+      const project = (await this.store.list('project')).find((each) => each.chats.includes(chat))
+      const via: ChatVia = { from: 'project', name: project?.name ?? 'A project', chat }
+      await this.deliver(`It asked for the user to be notified: ${words}`, MAIN_CHAT, via, 'background')
+    } catch {
+      // A note that cannot be passed on must not take the project's run down.
+    }
+  }
+
+  /**
    * The same note as a chat row, written once. A turn that already said these words keeps the one row it has (a
    * finished reply followed by notify_user with the same text is not two messages). Never throws: a row that cannot
    * be written must not take the run or the notification down with it.
@@ -2537,6 +2579,9 @@ export class Runner {
    */
   private announceReply(chat: string): void {
     if (this.disposing || this.isFocused()) return
+    // A project chat's turn that answered the main agent (or the app's task check) is background work: only a turn
+    // answering him rings (8 Dec 2026). The main chat's own replies to other agents never reach lastSaid.
+    if (chat !== MAIN_CHAT && this.line(chat).replyVisibility === 'background') return
     const body = replyText(this.line(chat).lastSaid)
     if (body === '') return
     for (const waitingIn of this.waiting.values()) if (waitingIn === chat) return

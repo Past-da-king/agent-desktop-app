@@ -185,10 +185,11 @@ describe('a row with no flag: the sender decides, never the prose', () => {
   })
 
   it('the sender in the meta decides for a row whose text is not an envelope', () => {
-    for (const from of ['project', 'helper', 'routine', 'desk', 'worker', 'main'] as const) {
+    // The app telling the agent something is background too (8 Dec 2026): only his own words are his conversation.
+    for (const from of ['project', 'helper', 'routine', 'desk', 'worker', 'main', 'system'] as const) {
       expect(isBackgroundRow(row('f', 'user', 'Nothing special here.', { via: { from, name: 'x', chat: 'main' } }))).toBe(true)
     }
-    for (const from of ['call', 'system', 'device'] as const) {
+    for (const from of ['call', 'device'] as const) {
       expect(isBackgroundRow(row('g', 'user', 'Nothing special here.', { via: { from, name: 'x', chat: 'main' } }))).toBe(false)
     }
     // An older build's flat meta.from reads the same way.
@@ -247,7 +248,7 @@ describe('the conversation the chat draws', () => {
 
 
 describe('main-chat turn audience', () => {
-  it('hides legacy replies to other agents, keeps tools and explicit messages, then restores his turn', () => {
+  it('hides legacy replies to other agents and the steps of that turn, keeps explicit messages, then restores his turn', () => {
     const all = [
       row('u', 'user', 'Ship the fix'),
       row('a', 'agent', 'I will ship it.'),
@@ -260,8 +261,9 @@ describe('main-chat turn audience', () => {
       row('u2', 'user', 'What changed?'),
       row('answer', 'agent', 'Only this main conversation.'),
     ]
-    expect(threadRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['u', 'a', 'tool', 'important', 'u2', 'answer'])
-    expect(backgroundRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['p', 'noise', 'still-noise'])
+    // The main agent's steps while it answered the project are that turn's too (8 Dec 2026): out of his conversation.
+    expect(threadRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['u', 'a', 'important', 'u2', 'answer'])
+    expect(backgroundRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['p', 'tool', 'noise', 'still-noise'])
     const project = all.map(x => ({ ...x, meta: JSON.stringify({ ...metaOf(x), chat: 'project' }) }))
     expect(threadRowsOf(project, 'project').some(x => x.id === 'noise')).toBe(true)
   })
@@ -297,7 +299,9 @@ it('message_user explicitly addresses the person during a background turn withou
   const drawn = threadRowsOf(rows, MAIN_CHAT)
   expect(drawn.some(x => x.id === addressed.id)).toBe(true)
   expect(drawn.some(x => x.text === 'Correct, one deployer only.')).toBe(false)
-  expect(drawn.some(x => x.kind === 'activity')).toBe(true)
+  // The step itself belongs to the background turn: written background where it is written (8 Dec 2026).
+  expect(drawn.some(x => x.kind === 'activity')).toBe(false)
+  expect(rows.filter(x => x.kind === 'activity').every(x => metaOf(x)['visibility'] === 'background')).toBe(true)
 })
 
 

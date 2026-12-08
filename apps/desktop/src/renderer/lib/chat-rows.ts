@@ -8,7 +8,7 @@
  */
 import { MAIN_CHAT, type ChatItem } from '@agent/core'
 
-import { isBackgroundRow } from '../../shared/sender'
+import { inheritsTurnAudience, isBackgroundRow } from '../../shared/sender'
 
 import { chatOf } from './chats'
 import { isHelperActivity } from './helpers'
@@ -42,12 +42,13 @@ export function splitThreadRows(all: readonly ChatItem[], chat: string): { foreg
   let backgroundTurn = false
   for (const item of all) {
     if (chatOf(item) !== chat || isHelperActivity(item)) continue
-    // Old replies have no origin. The latest input identifies the audience of their model turn,
-    // including another agent's note delivered into a running session. Never classify reply wording.
+    // Rows with no flag of their own (older ones) take the audience of their model turn: the latest input above them,
+    // including another agent's note delivered into a running session. Replies and the steps the agent took while it
+    // answered another agent (shared/sender.ts inheritsTurnAudience). Never classify reply wording.
     const meta = chat === MAIN_CHAT ? readMeta(item) : {}
     if (chat === MAIN_CHAT && item.kind === 'user') backgroundTurn = isBackgroundRow(item)
     if (chat === MAIN_CHAT && item.kind === 'agent' && item.text.trim() === '') continue
-    const inherited = chat === MAIN_CHAT && item.kind === 'agent' && backgroundTurn && meta['visibility'] === undefined && meta['userFacing'] !== true
+    const inherited = chat === MAIN_CHAT && backgroundTurn && inheritsTurnAudience(item.kind, meta)
     if (isBackgroundRow(item) && meta['userFacing'] !== true || inherited) background.push(item)
     else foreground.push(item)
   }

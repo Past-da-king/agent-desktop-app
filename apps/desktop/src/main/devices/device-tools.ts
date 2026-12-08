@@ -816,6 +816,18 @@ export const DEVICE_ARG_TOOLS: ReadonlySet<string> = new Set(['notify_user', 'as
 const BLOCKED = /\b(403|429)\b|forbidden|too many requests|captcha|access denied|are you a robot|verify you are human/i
 
 /**
+ * Whether this run may ring him itself. Only the main agent (and his routines) talks to him (8 Dec 2026): a helper or a
+ * project chat's agent reports to whoever started it, so its notify_user is never sent to his phone or another device;
+ * it runs here, where its tool context hands the note to the main agent instead (runtime/runner.ts noteToMain,
+ * runtime/helpers.ts).
+ */
+export function ringsHim(ctx: { owner?: string; chat?: string }): boolean {
+  const owner = ctx.owner ?? 'main'
+  if (owner.startsWith('helper:') || owner.startsWith('chat:')) return false
+  return (ctx.chat ?? MAIN_CHAT) === MAIN_CHAT
+}
+
+/**
  * Give the browser tools, notify_user, ask_user, request_approval, send_file and open_url an optional `device`
  * argument. Without it they act here as before (open_url and send_file already go to the device the message came
  * from); with it they run on that device. A browser call here that hits a block also says which linked devices
@@ -838,8 +850,10 @@ export function withDeviceArg(tools: Tool[], hub: () => DeviceToolHub | null): T
         const { device: _drop, ...rest } = input
         void _drop
         const active = hub()
-        // A notification goes to the device the user wrote from, like open_url and send_file.
-        const target = device !== '' ? device : name === 'notify_user' && active !== null ? ((await active.originWith(ctx.chat ?? MAIN_CHAT, name)) ?? '') : ''
+        // A notification goes to the device the user wrote from, like open_url and send_file; never from a run that
+        // may not ring him (a helper, a project chat): that one stays here and goes to the main agent.
+        const quiet = name === 'notify_user' && !ringsHim(ctx)
+        const target = quiet ? '' : device !== '' ? device : name === 'notify_user' && active !== null ? ((await active.originWith(ctx.chat ?? MAIN_CHAT, name)) ?? '') : ''
         if (target !== '' && active !== null) {
           // The chat is the record (7 Dec 2026): a note that rings on another device is written here as a chat row
           // first, so it can never exist only in a notification shade.
