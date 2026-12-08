@@ -61,7 +61,7 @@ import { keyFor } from '../accounts'
 import { listWhere, type DataStore } from './data'
 import { CardDecidedError, claimCard, claimTap } from './card-claim'
 import { liveRuns } from './live-runs'
-import type { StepBudget } from './budget'
+import { StepBudget, cappedTools } from './budget'
 import { chatBrainOf, isBrain, mainBrain, pickBrain, providerForAccount, rosterFor, type Brain, type BrainDeps, type BrainLocks } from './brains'
 import type { HelperHost } from './helpers'
 import type { CliHost } from './cli-host'
@@ -75,15 +75,6 @@ import { prepareMessage, type PreparedMessage } from './attachment-text'
 import type { PendingTakes } from '../dictation/pending'
 import { branchChat, chatOf, chatTag, handoffText, threadFor } from './chat-lines'
 import { FIRST_TURN_ROWS, GAP_KINDS, SEEN_ROWS, gapNote } from './gap-note'
-import {
-  CLASSIFIER_SYSTEM,
-  alongsideBrief,
-  classifierPrompt,
-  decideRoute,
-  joinNote,
-  parseVerdict,
-  type Classifier,
-} from './chat-route'
 import { describeRun, finishRun, runStarted } from './run-detail'
 import { viaLabel, type ChatVia } from '../tools/projects'
 import { callVia, legacyVia, viaFromMeta, senderOfRow, isOwnMessage, liveFromInput, liveLabel, viaVisibility } from '../../shared/sender'
@@ -95,7 +86,7 @@ import type { LeaseHook } from './turns'
 import { MAIN_IDLE_MS, runEnded } from '../browser/run-tabs'
 import { promptRulesFor } from './prompt-rules'
 import { isInterruptible } from './read-only'
-import { withNoteTools } from './note-tools'
+import type { TurnMessages } from './note-tools'
 import { forwardProjectTurnEnd, projectEndState } from './project-turn-forward'
 
 /** The browser owner of a main-agent run: the main thread, a chat of its own, or the routine run. */
@@ -174,8 +165,15 @@ const RUNNING_IN_META = '\\"status\\":\\"running\\"'
  * match; two days was 17,000 steps and 1.3 s on his data).
  */
 const RECENT_STEPS_MS = 2 * 60 * 60 * 1000
-/** A message of his that was being routed (pending, or joined and maybe not delivered), as its stored row reads. */
-const ROUTE_IN_META = '\\"route\\":'
+/**
+ * A message for a chat that has not reached its agent yet (sent while it was busy, or a hand-over not started yet), as
+ * its stored row reads: the start-up repair hands each one over, so none is lost to a restart.
+ */
+const UNDELIVERED_IN_META = '\\"delivered\\":false'
+/** The same from builds before 8 Dec 2026, which marked a busy message "route": "pending" while they sorted it. */
+const PENDING_ROUTE_IN_META = '\\"route\\":\\"pending\\"'
+/** What a message sent while the chat is busy carries until its agent has it (restore reads `delivered`). */
+const QUEUED = { queued: true, delivered: false } as const
 /** This device's last start (local kv, never synced): the start-up repair looks at steps since then. */
 const LAST_START_KEY = 'runner_last_start'
 
@@ -238,8 +236,6 @@ export interface RunnerDeps {
   timeZone?: string
   /** Handing work to helpers (M10). */
   helpers?: HelperHost
-  /** The main agent's action-step budget, shared by the tools built in toolset.ts. */
-  budget?: StepBudget
   /** What each chat last ran on, so a change of engine waits for its next new chat (runtime/brains.ts). */
   locks?: BrainLocks
   /** What is on this computer, from the cached scan. */
@@ -254,13 +250,6 @@ export interface RunnerDeps {
   profiles?: () => { profiles: AgentProfileInfo[]; learnedNames: Record<string, string> }
   /** Files the person attached: the agent may open them without asking (the session's picked files). */
   allowFiles?: (paths: string[]) => void
-  /**
-   * Decides whether a message sent while a chat is busy is the same task or different work. Left out: a short
-   * call on the chosen model (or the plan's quickest one). Null: never classify, every busy message joins.
-   */
-  classifier?: Classifier | null
-  /** How long a joined message may wait to be read before it is started alongside instead. */
-  joinPickupMs?: number
   devices?: RunnerDevices
   /**
    * Where the person is right now (presence/presence.ts): one note in front of each of his own messages in the main
@@ -283,18 +272,18 @@ interface ActivityRow {
 const MAX_RESULT_CHARS = 160
 const MAX_NOTIFICATION_CHARS = 180
 
-/** A message waiting to join a running chat at its next step. */
+/**
+ * A message for the agent that is working in a chat, handed over at its next step as a message of its own (8 Dec 2026:
+ * no sorting, no separate runs; the agent folds it in or hands it to a helper itself). Nothing in flight is cut off.
+ */
 interface Steer {
+  /** Its id for the engine (a plan says by id which messages it took in). */
+  id: string
   text: string
   images: string[]
   /** The person's chat row, for a typed message (helper results and card answers have none). */
   itemId?: string
   at: number
-  /**
-   * His own words (a typed message, a tap, an answer): read NOW, never after the step in flight (26 Oct 2026). A step
-   * that only reads is cut off for it; one that changes something finishes and the message rides with its result.
-   */
-  urgent?: boolean
 }
 
 /**
@@ -302,32 +291,26 @@ interface Steer {
  * the rows it writes carry its chat id.
  */
 interface ChatLine {
-  /** Pinned app record for this run; unrelated alongside messages do not replace it. */
+  /** Pinned app record for this run; messages handed over mid-run do not replace it. */
   requestId?: string
   chat: string
   running: boolean
   controller: AbortController | null
   /** The lease of the turn running now. */
   leaseId: string | null
-  /** On a plan: the SDK turn in flight, so a joined message can pause it and resume the same session. */
-  turn: AbortController | null
-  /** True after a turn was paused for a joined message, so the next prompt says so. */
-  paused: boolean
   steer: Steer[]
   /** What the person last asked this chat to do: the running task. */
   goal: string
   /** Cards this chat's run is waiting on right now. */
   waitingOn: Set<string>
-  /** The approval cards among them: a run waiting on an approval is never paused (the card decides an action). */
+  /** The approval cards among them. */
   approving: Set<string>
-  /** Rung when a message of his arrives, so the step in flight is cut off (API loop) or the plan turn paused. */
+  /**
+   * Rung when a message arrives: a plan engine's input wakes for it (Claude takes it at its next boundary; Codex, which
+   * takes no input mid-turn, ends the turn at a safe moment and resumes it with the message). The API loop never
+   * listens: it reads waiting messages between steps.
+   */
   bell: NoteBell
-  /** When he last sent this chat a message: a second one soon after is about the same task by default. */
-  lastUserAt: number
-  /** A plan turn's tool calls in flight: an app tool's (mcp) or the engine's own. */
-  inflight: Map<string, { name: string; input: Record<string, unknown>; mcp: boolean }>
-  /** A message of his is waiting for a changing step of the plan turn to finish, then the turn is paused for it. */
-  pauseWhenSafe: boolean
   /** Entries handed to the run whose rows are not yet marked delivered. */
   taken: Steer[]
   /** The last transcript row written, so a note riding with it can be stored with it. */
@@ -341,9 +324,6 @@ interface ChatLine {
   sentToMain: string[]
   blockedTasks: Set<string>
 }
-
-/** A joined message the run has not read after this long is started alongside instead, so it is never stuck. */
-export const JOIN_PICKUP_MS = 120_000
 
 /** How long the first turn after New chat waits for the summary of what came before. */
 const CARRY_WAIT_MS = 20_000
@@ -365,15 +345,12 @@ export class Runner {
   private readonly now: () => number
   private readonly timeZone: string | undefined
   private readonly helpers: HelperHost | undefined
-  private readonly budget: StepBudget | undefined
   private readonly environment: () => EnvironmentReport | null
   private readonly cli: CliHost | undefined
   private readonly openUrl: (url: string) => void
   private readonly openSignInWindow: (url: string, account: string) => void
   private readonly profilesView: RunnerDeps['profiles']
   private readonly allowFiles: (paths: string[]) => void
-  private readonly classifierOverride: Classifier | null | undefined
-  private readonly joinPickupMs: number
   private readonly locks: BrainLocks | undefined
   private readonly devices: RunnerDevices | undefined
   private readonly presence: RunnerDeps['presence']
@@ -441,15 +418,12 @@ export class Runner {
     this.now = deps.now ?? Date.now
     this.timeZone = deps.timeZone
     this.helpers = deps.helpers
-    this.budget = deps.budget
     this.cli = deps.cli
     this.openUrl = deps.openUrl ?? (() => undefined)
     this.openSignInWindow = deps.openSignInWindow ?? (() => undefined)
     this.profilesView = deps.profiles
     this.environment = deps.environment ?? (() => null)
     this.allowFiles = deps.allowFiles ?? (() => undefined)
-    this.classifierOverride = deps.classifier
-    this.joinPickupMs = deps.joinPickupMs ?? JOIN_PICKUP_MS
     this.locks = deps.locks
     this.devices = deps.devices
     this.presence = deps.presence
@@ -542,16 +516,11 @@ export class Runner {
         running: false,
         controller: null,
         leaseId: null,
-        turn: null,
-        paused: false,
         steer: [],
         goal: '',
         waitingOn: new Set(),
         approving: new Set(),
         bell: new NoteBell(),
-        lastUserAt: 0,
-        inflight: new Map(),
-        pauseWhenSafe: false,
         taken: [],
         lastTurnId: '',
         lastSaid: '',
@@ -605,23 +574,23 @@ export class Runner {
       row = await this.store.get('chat_item', rowId).catch(() => null)
     }
     const line = this.line(chat)
-    const prepared = await prepareMessage(clean, [])
-    if (!line.running) {
-      this.budget?.reset()
-      line.goal = clean
-      line.lastUserAt = this.now()
-      await this.begin(line, prepared.text, prepared.images, null, undefined, { id: rowId, createdAt: row?.createdAt ?? this.now() })
+    if (line.running) {
+      // Busy: its row says it waits for the running work before the message itself is read, so a restart hands it over.
+      await this.patchMeta(rowId, QUEUED)
+      const prepared = await prepareMessage(clean, [])
+      await this.handToRun(line, rowId, prepared.text, prepared.images)
       return
     }
-    const sinceLastMs = this.now() - line.lastUserAt
-    line.lastUserAt = this.now()
-    await this.routeBusy(line, rowId, clean, prepared, false, '', sinceLastMs)
+    const prepared = await prepareMessage(clean, [])
+    line.goal = clean
+    await this.begin(line, prepared.text, prepared.images, null, undefined, { id: rowId, createdAt: row?.createdAt ?? this.now() })
   }
 
   /**
-   * Put a message in a chat. When the chat is idle it starts a run. When the chat is busy the message is
-   * routed: about the same task, it joins the running work; different work, it runs alongside as its own run
-   * and leaves a summary block. Either way the person's row says which.
+   * Put a message in a chat. When the chat is idle it starts a run. When the chat is busy the message is stored at
+   * once, marked queued and not delivered, and handed to the running agent at its next step as a message of its own
+   * (or it starts the next turn, if the run ended meanwhile). The agent decides itself whether to fold it into what it
+   * is doing or give it to a helper.
    */
   async send(text: string, attachments: Attachment[] = [], chat: string = MAIN_CHAT, origin?: MessageOrigin | JsonObject, via?: ChatVia): Promise<void> {
     const clean = text.trim()
@@ -632,9 +601,13 @@ export class Runner {
     // A hand-off from his Live voice assistant (shared/sender.ts): not his words, so it is a call's hand-off (never his
     // bubble) and the agent reads what it is.
     const live = liveFromInput({ live: (origin as { live?: unknown } | undefined)?.live })
-    const prepared = await prepareMessage(live === null ? clean : liveLabel(live) + clean, attachments)
     if (live !== null && via === undefined) via = callVia(typeof (origin as { name?: unknown } | undefined)?.name === 'string' ? String((origin as { name: string }).name) : '')
-    if (via !== undefined) prepared.text = `${viaLabel(via)}\n${prepared.text}`
+    const sender = via
+    const prepare = async (): Promise<PreparedMessage> => {
+      const prepared = await prepareMessage(live === null ? clean : liveLabel(live) + clean, attachments)
+      if (sender !== undefined) prepared.text = `${viaLabel(sender)}\n${prepared.text}`
+      return prepared
+    }
     // Which device it was sent from (docs/devices-protocol.md s8): the wire caller's, else this node's own.
     // Not the person's own words (a call handing over its work): the row says who, so no window draws it as his.
     const meta: JsonObject = {
@@ -644,6 +617,17 @@ export class Runner {
       ...(via === undefined ? { own: true } : { via: via as unknown as JsonObject }),
       ...(live === null ? {} : { live: live as unknown as JsonObject }),
     }
+    const line = this.line(chat)
+    if (line.running) {
+      // Busy: stored first, marked queued and not delivered, before anything else is awaited, so it is never lost.
+      const row = await this.addUserItem(chat, clean, JSON.stringify({ ...meta, ...QUEUED }))
+      const prepared = await prepare()
+      // His own message carries where he is as he sends it, as at the start of a turn.
+      const presence = via === undefined ? await this.presenceNote(chat, row.meta) : ''
+      await this.handToRun(line, row.id, prepared.text, prepared.images, presence)
+      return
+    }
+    const prepared = await prepare()
     // Another brain holds the main chat: his row is stored here at once (he sees it go out), that brain answers it.
     if (attachments.length === 0 && via === undefined && live === null) {
       const to = await this.elsewhere(chat)
@@ -653,19 +637,13 @@ export class Runner {
         return
       }
     }
-    const line = this.line(chat)
-
-    if (!line.running) {
-      await this.begin(line, prepared.text, prepared.images, { text: clean, meta: JSON.stringify(meta) })
+    if (line.running) {
+      // It started working while the message was read: it joins that run like any busy message.
+      const row = await this.addUserItem(chat, clean, JSON.stringify({ ...meta, ...QUEUED }))
+      await this.handToRun(line, row.id, prepared.text, prepared.images, via === undefined ? await this.presenceNote(chat, row.meta) : '')
       return
     }
-
-    const sinceLastMs = this.now() - line.lastUserAt
-    if (via === undefined) line.lastUserAt = this.now()
-    const row = await this.addUserItem(line.chat, clean, JSON.stringify({ ...meta, route: 'pending' }))
-    // His own message joining running work carries where he is too (it is read at once, mid-step).
-    const presence = via === undefined ? await this.presenceNote(line.chat, row.meta) : ''
-    await this.routeBusy(line, row.id, clean, prepared, attachments.length > 0, presence, sinceLastMs)
+    await this.begin(line, prepared.text, prepared.images, { text: clean, meta: JSON.stringify(meta) })
   }
 
   // ---- instant send (19 Nov 2026) ----------------------------------------------------------------------------------
@@ -695,11 +673,12 @@ export class Runner {
       ...chatTag(chat),
       ...this.originMeta(origin as JsonObject | undefined),
       dictation: { id: take, pending: true },
+      // Not with any agent yet: a restart before the take settles still hands it over (restore).
+      delivered: false,
     }
     const row = await this.addUserItem(chat, caption === '' ? '…' : caption, JSON.stringify(meta))
     this.takeRows.set(take, row.id)
     const line = this.line(chat)
-    line.lastUserAt = this.now()
     void this.afterTake(line, row.id, take, caption, attachments)
   }
 
@@ -712,21 +691,24 @@ export class Runner {
     await this.refineDictated(take, said, clean).catch(() => undefined)
     if (this.disposing) return
     const forAgent = settled?.note ? `${said}\n(${settled.note})` : said
+    if (line.running) {
+      await this.patchMeta(rowId, QUEUED)
+      const prepared = await prepareMessage(forAgent, attachments)
+      await this.handToRun(line, rowId, prepared.text, prepared.images)
+      return
+    }
     if (attachments.length === 0) {
       const to = await this.elsewhere(line.chat)
       if (to !== null && this.mainRoute !== null) {
+        // The brain that holds the main chat answers it: never handed over here, after a restart either.
+        await this.patchMeta(rowId, { delivered: '', answeredOn: to })
         await this.mainRoute.post(to, rowId, forAgent)
         return
       }
     }
     const prepared = await prepareMessage(forAgent, attachments)
-    if (!line.running) {
-      this.budget?.reset()
-      line.goal = said
-      await this.begin(line, prepared.text, prepared.images, null)
-      return
-    }
-    await this.routeBusy(line, rowId, said, prepared, attachments.length > 0, '', 0)
+    if (!line.running) line.goal = said
+    await this.handToRun(line, rowId, prepared.text, prepared.images)
   }
 
   /** The row of a dictated message becomes `text`, in place; `clean` false marks the take failed (Retry). */
@@ -787,153 +769,77 @@ export class Runner {
     // Background or not rides in the meta the row already keeps its sender in; on a foreground row the key is simply
     // absent, so an older node reads exactly the row it always did. The model's context is this text, whole, either way.
     const where = visibility ?? viaVisibility(via)
-    const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(where === 'background' ? { visibility: 'background' } : {}), ...(projectForward ? { route: 'pending' } : {}) })
+    const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(where === 'background' ? { visibility: 'background' } : {}), ...(projectForward ? { delivered: false } : {}) })
     const said = `${viaLabel(via)} ${clean}`
     if (!line.running) {
       void this.begin(line, said, [], { text: clean, meta })
       return
     }
-    const row = await this.addUserItem(chat, clean, JSON.stringify({ ...JSON.parse(meta), route: 'join', delivered: false }))
-    this.pushSteer(line, { text: said, images: [], itemId: row.id, at: this.now() })
-    this.emitFor(chat, { type: 'chat_changed' })
-  }
-
-  /** Same task joins, different work goes alongside; see chat-route.ts. */
-  private async routeBusy(line: ChatLine, itemId: string, clean: string, prepared: PreparedMessage, hasFiles: boolean, presence = '', sinceLastMs = 0): Promise<void> {
-    const canAlongside = this.helpers?.alongside !== undefined
-    // Decided locally and at once; a model is asked only when nothing else settles it, and for a few seconds at most.
-    const decision = canAlongside
-      ? await decideRoute({ goal: line.goal, text: clean, recent: await this.recentLines(line.chat), hasFiles, sinceLastMs }, this.classifier())
-      : null
-
-    if (decision !== null && decision.route === 'alongside' && line.running) {
-      if (await this.startAlongside(line, itemId, prepared, '')) return
-    }
-    await this.join(line, itemId, prepared, presence)
-  }
-
-  private async startAlongside(line: ChatLine, itemId: string, prepared: PreparedMessage, why: string): Promise<boolean> {
-    const start = this.helpers?.alongside
-    if (start === undefined) return false
-    let id: string | null = null
-    try {
-      id = await start.call(this.helpers, {
-        chat: line.chat,
-        text: alongsideBrief(prepared.text, line.goal),
-        images: prepared.images,
-        goal: line.goal,
-        userItem: itemId,
-      })
-    } catch {
-      id = null
-    }
-    if (id === null) return false
-    // Gone its own way: never redelivered to the run after a restart.
-    await this.patchMeta(itemId, { route: 'alongside', helper: id, delivered: '', ...(why === '' ? {} : { routeWhy: why }) })
-    this.emitFor(line.chat, { type: 'chat_changed' })
-    return true
-  }
-
-  /** The message joins the running work at its next step, or starts the next turn if the run just ended. */
-  private async join(line: ChatLine, itemId: string, prepared: PreparedMessage, presence = ''): Promise<void> {
-    const lead = presence === '' ? '' : `${presence}\n`
-    if (!line.running) {
-      await this.patchMeta(itemId, { route: '' })
-      await this.begin(line, lead + prepared.text, prepared.images, null)
-      return
-    }
-    const pictures = prepared.images.length > 0 ? `\n(Pictures attached: ${prepared.images.join(', ')}. Look at them with your file tools.)` : ''
-    // Stored as joined and not yet delivered first, so a restart before the run reads it delivers it then (restore).
-    await this.patchMeta(itemId, { route: 'join', delivered: false })
-    this.pushSteer(line, { text: lead + joinNote(prepared.text) + pictures, images: prepared.images, itemId, at: this.now(), urgent: true })
-    this.emitFor(line.chat, { type: 'chat_changed' })
-    this.watch(line, itemId, prepared)
+    const row = await this.addUserItem(chat, clean, JSON.stringify({ ...JSON.parse(meta), ...QUEUED }))
+    await this.handToRun(line, row.id, said, [])
   }
 
   /**
-   * A note for the running work. Never twice: a message already waiting or already handed over is not added again.
-   * His own words ring the bell: the API loop cuts off a step that only reads (and never one that changes something),
-   * a plan turn is paused now or as soon as its changing step is done (interruptPlan).
+   * A message for a chat that is working: the running agent gets it at its next step as a message of its own (the API
+   * loop between steps, after the results of the step in flight; a plan through the engine's own input). Nothing in
+   * flight is cut off for it. If the run ended meanwhile, it starts the next turn. Its row already says delivered:
+   * false, so a restart before the agent has it hands it over then (restore); it says delivered once the agent has it.
    */
+  private async handToRun(line: ChatLine, itemId: string, text: string, images: string[], presence = ''): Promise<void> {
+    const lead = presence === '' ? '' : `${presence}\n`
+    if (!line.running) {
+      await this.patchMeta(itemId, { delivered: true })
+      const row = await this.store.get('chat_item', itemId).catch(() => null)
+      await this.begin(line, lead + text, images, null, undefined, { id: itemId, createdAt: row?.createdAt ?? this.now() })
+      return
+    }
+    const pictures = images.length > 0 ? `\n(Pictures attached: ${images.join(', ')}. Look at them with your file tools.)` : ''
+    this.pushSteer(line, { id: itemId, text: lead + text + pictures, images, itemId, at: this.now() })
+    this.emitFor(line.chat, { type: 'chat_changed' })
+  }
+
+  /** A message for the running work. Never twice: one already waiting or already handed over is not added again. */
   private pushSteer(line: ChatLine, entry: Steer): void {
     if (entry.itemId !== undefined && (line.steer.some((each) => each.itemId === entry.itemId) || line.taken.some((each) => each.itemId === entry.itemId))) return
     line.steer.push(entry)
-    if (entry.urgent !== true) return
     line.bell.ring()
-    this.interruptPlan(line)
   }
 
-  /** Is a message of his waiting for the run? */
-  private urgentWaiting(line: ChatLine): boolean {
-    return line.steer.some((entry) => entry.urgent === true)
-  }
-
-  /**
-   * A plan engine runs its own loop, so a message of his reaches it one of two ways, whichever is sooner and safe:
-   *  - an app tool that only reads is in flight: the bell cuts it off and the message rides with its result;
-   *  - otherwise (the model is thinking, or the engine's own read is running) the turn is paused now and the same
-   *    session resumed with the message (drive);
-   *  - a step that changes something (a write, a send, a push, a command that is not read-only) is never cut: an app
-   *    tool hands the message over with its result, an engine tool's end pauses the turn right after it.
-   * Never while an approval card waits: that card decides an action and must stay answerable.
-   */
-  private interruptPlan(line: ChatLine): void {
-    const turn = line.turn
-    if (turn === null || turn.signal.aborted || line.approving.size > 0 || !this.urgentWaiting(line)) {
-      if (!this.urgentWaiting(line)) line.pauseWhenSafe = false
-      return
-    }
-    const calls = [...line.inflight.values()]
-    if (calls.some((call) => !isInterruptible(call.name, call.input))) {
-      line.pauseWhenSafe = true
-      return
-    }
-    line.pauseWhenSafe = false
-    // An app tool that only reads is cut off by the bell, and the message goes in with its result.
-    if (calls.some((call) => call.mcp)) return
-    line.paused = true
-    turn.abort()
-  }
-
-  /** A plan turn's tool started or finished: track it, and pause for a waiting message once nothing changing runs. */
-  private planTool(line: ChatLine, id: string, name: string, input: Record<string, unknown>, running: boolean, mcp: boolean): void {
-    if (running) line.inflight.set(id, { name, input, mcp })
-    else line.inflight.delete(id)
-    if (!running && line.pauseWhenSafe) this.interruptPlan(line)
-  }
-
-  /** A joined message nobody has read after a long while goes alongside, so it is never left unanswered. */
-  private watch(line: ChatLine, itemId: string, prepared: PreparedMessage): void {
-    const timer = setTimeout(() => {
-      this.timers.delete(timer)
-      const index = line.steer.findIndex((entry) => entry.itemId === itemId)
-      if (index < 0 || !line.running) return
-      // Waiting on the person: the run moves on as soon as they answer, so the message keeps its place.
-      if (line.waitingOn.size > 0) {
-        this.watch(line, itemId, prepared)
-        return
-      }
-      const [entry] = line.steer.splice(index, 1)
-      void this.startAlongside(line, itemId, prepared, 'slow').then((started) => {
-        if (!started && entry !== undefined) {
-          if (line.running) this.pushSteer(line, entry)
-          else {
-            void this.markDelivered([entry])
-            void this.begin(line, entry.text, entry.images, null)
-          }
-        }
-      })
-    }, this.joinPickupMs)
-    timer.unref?.()
-    this.timers.add(timer)
-  }
-
-  /** Hand every waiting note to the run (once). Their rows are marked delivered by `delivered`. */
+  /** Hand every waiting message to the API loop (once). Their rows are marked delivered by `delivered`. */
   private takeSteer(line: ChatLine): string[] {
     const entries = line.steer.splice(0)
     line.taken.push(...entries)
-    if (entries.some((entry) => entry.urgent === true)) line.pauseWhenSafe = false
     return entries.map((entry) => entry.text)
+  }
+
+  /**
+   * How a plan engine gets the messages sent while it works: each as a message of its own, never inside a tool result
+   * (careful agents rightly ignore text there as prompt injection). Delivered once the engine says it took it in; one it
+   * never got to goes back in line, in order, for the next turn.
+   */
+  private turnMessages(line: ChatLine): TurnMessages {
+    return {
+      take: () => {
+        const entries = line.steer.splice(0)
+        line.taken.push(...entries)
+        return entries.map((entry) => ({ id: entry.id, text: entry.text }))
+      },
+      waiting: () => line.steer.length > 0,
+      // A step already chosen is never held back for a message: it runs, and the message comes right after it.
+      hold: () => false,
+      read: (ids) => {
+        const read = line.taken.filter((entry) => ids.includes(entry.id))
+        line.taken = line.taken.filter((entry) => !ids.includes(entry.id))
+        line.audienceReady = this.adoptAudience(line, read)
+        void this.markDelivered(read)
+      },
+      putBack: (ids) => {
+        const back = line.taken.filter((entry) => ids.includes(entry.id))
+        line.taken = line.taken.filter((entry) => !ids.includes(entry.id))
+        line.steer.unshift(...back)
+      },
+      bell: line.bell,
+    }
   }
 
   /** The notes handed over are in the run's transcript now: their rows say delivered, so a restart never resends them. */
@@ -944,11 +850,10 @@ export class Runner {
   }
 
   /**
-   * "Stopped" only when he stopped it (7 Dec 2026). A turn his next message paused, or one a newer message overtook, is
-   * superseded: the notice said nothing he asked for and left two bare "Stopped" labels where an answer belonged.
+   * "Stopped" only when he stopped it (7 Dec 2026). A turn a newer message overtook is superseded: the notice said
+   * nothing he asked for and left two bare "Stopped" labels where an answer belonged.
    */
   private async stoppedNotice(line: ChatLine): Promise<void> {
-    if (line.paused) return
     const origin = line.replyTo === undefined ? null : await this.store.get('chat_item', line.replyTo).catch(() => null)
     if (origin !== null) {
       const [newest] = await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'user', newestFirst: true, limit: 1 }).catch(() => [])
@@ -997,26 +902,31 @@ export class Runner {
     }
   }
 
-  /** Every chat with something going on: running, waiting on the person, or with work alongside. */
+  /**
+   * Every chat with something going on: running or waiting on the person. `alongside` stays on the wire for older
+   * devices and is always 0: nothing runs alongside a chat any more (8 Dec 2026), and its helpers work out of sight.
+   */
   states(): ChatRunInfo[] {
     const chats = new Set<string>([...this.lines.keys(), ...this.waiting.values()])
-    const live = this.helpers?.live() ?? []
-    for (const helper of live) chats.add(helper.chat ?? MAIN_CHAT)
     const out: ChatRunInfo[] = []
     for (const chat of chats) {
       const running = this.lines.get(chat)?.running ?? false
       const waiting = [...this.waiting.entries()].filter(([, owner]) => owner === chat).map(([id]) => id)
-      const alongside = live.filter((helper) => (helper.chat ?? MAIN_CHAT) === chat).length
-      if (running || waiting.length > 0 || alongside > 0) out.push({ chat, running, waiting, alongside })
+      if (running || waiting.length > 0) out.push({ chat, running, waiting, alongside: 0 })
     }
     return out
   }
 
-  /** A new chat with this message's chat history up to and including it. Returns the new chat id. */
+  /**
+   * A new project chat with this message's chat history up to and including it. Returns the new chat id. Never from
+   * the main chat (8 Dec 2026): that is one ongoing conversation with his main agent; New chat starts it fresh.
+   */
   async branch(itemId: string): Promise<string> {
     const point = await this.store.get('chat_item', itemId)
+    if (point === null) throw new Error('That message is gone.')
+    if (chatOf(point) === MAIN_CHAT) throw new Error('The main chat cannot be branched. Use New chat to start it fresh.')
     const result = await branchChat(this.store, itemId, this.now)
-    if (result === null || point === null) throw new Error('That message is gone.')
+    if (result === null) throw new Error('That message is gone.')
     // A branch of a project chat is a chat in the same project.
     const from = chatOf(point)
     const project = from === MAIN_CHAT ? undefined : (await this.store.list('project')).find((each) => each.chats.includes(from))
@@ -1039,29 +949,6 @@ export class Runner {
     // Background or foreground is decided by WHO sent it, here, where the row is written: a project chat's turn, a
     // helper's result, a routine or a desk is background; anything else is his conversation. Never by the text.
     await this.receive(chat, clean, from, visibility ?? viaVisibility(from))
-  }
-
-  /** A separate run (a different job sent while the chat was busy) finished; its summary block is in the chat. */
-  async alongsideDone(chat: string, helperId: string): Promise<void> {
-    this.emitFor(chat, { type: 'chat_changed' })
-    const row = await this.store.get('chat_item', helperId)
-    if (row === null) return
-    const meta = parseMeta(row.meta)
-    // Merged back into the conversation: a run still going reads it at its next step (an idle chat's next turn does).
-    const line = this.line(chat)
-    if (line.running && meta['told'] !== true) {
-      const asked = typeof meta['ask'] === 'string' ? ((await this.store.get('chat_item', meta['ask']))?.text ?? '') : ''
-      const result = typeof meta['result'] === 'string' ? meta['result'] : ''
-      await this.patchMeta(helperId, { told: true })
-      this.pushSteer(line, {
-        text: `[Done alongside while you were busy (the user already saw its summary; do not redo it): they asked "${clip(asked, 300)}". ${meta['state'] === 'done' ? 'Result' : 'It failed'}: ${clip(result, 1500)}]`,
-        images: [],
-        at: this.now(),
-      })
-    }
-    const label = typeof meta['label'] === 'string' ? meta['label'] : 'A separate job'
-    const state = meta['state'] === 'done' ? 'is done' : 'stopped short'
-    this.sendNotification(`${label} ${state}`, clip(typeof meta['result'] === 'string' ? meta['result'] : '', MAX_NOTIFICATION_CHARS), true)
   }
 
   /** Answer a question card, now or after a restart. */
@@ -1157,7 +1044,7 @@ export class Runner {
   /**
    * A tap on a button the agent drew (OpenUI). It goes to the agent quietly: no bubble from the person, the model
    * is told it was a button tap, and the message remembers the tap so the button keeps saying Sent. As on the
-   * phone (AgentRuntime.sendQuiet). While a run is active it joins that run as a steering note.
+   * phone (AgentRuntime.sendQuiet). While a run is active it is handed to that run at its next step.
    */
   async tap(itemId: string, label: string, message: string, tapId = ''): Promise<void> {
     const clean = message.trim()
@@ -1175,11 +1062,9 @@ export class Runner {
     const note = quietTapNote(label, clean)
     const line = this.line(chat)
     if (line.running) {
-      this.pushSteer(line, { text: note, images: [], at: this.now(), urgent: true })
+      this.pushSteer(line, { id: randomUUID(), text: note, images: [], at: this.now() })
       return
     }
-    // A tap is the person acting, so it starts a fresh action budget like a typed message.
-    this.budget?.reset()
     await this.begin(line, note, [], null)
   }
 
@@ -1211,11 +1096,14 @@ export class Runner {
     const [running, recent, rest] = await Promise.all([
       listWhere(this.store, 'chat_item', { kind: 'activity', contains: RUNNING_IN_META, ...(since > 0 ? { since } : {}) }),
       listWhere(this.store, 'chat_item', { kind: 'activity', since: this.now() - RECENT_STEPS_MS }),
-      // The cards (to re-arm the open ones) and his messages that were being routed, nothing else.
+      // The cards (to re-arm the open ones) and messages no agent has had yet, nothing else.
       listWhere(this.store, 'chat_item', { kinds: ['question', 'approval'] }),
     ])
-    const routed = await listWhere(this.store, 'chat_item', { kind: 'user', contains: ROUTE_IN_META, ...(since > 0 ? { since } : {}) })
-    const items = [...new Map([...running, ...recent, ...rest, ...routed].map((row) => [row.id, row])).values()]
+    const [waitingRows, legacyRows] = await Promise.all([
+      listWhere(this.store, 'chat_item', { kind: 'user', contains: UNDELIVERED_IN_META, ...(since > 0 ? { since } : {}) }),
+      listWhere(this.store, 'chat_item', { kind: 'user', contains: PENDING_ROUTE_IN_META, ...(since > 0 ? { since } : {}) }),
+    ])
+    const items = [...new Map([...running, ...recent, ...rest, ...waitingRows, ...legacyRows].map((row) => [row.id, row])).values()]
     const undelivered = new Map<string, ChatItem[]>()
     let changed = false
 
@@ -1234,14 +1122,15 @@ export class Runner {
 
       if (isOpenCardRow(item)) this.waiting.set(item.id, chatOf(item))
 
-      // A message of his that the run never read (it joined running work, or was still being routed) when the app
-      // closed: it is delivered now, once. One already in the transcript is only marked.
-      if (item.kind === 'user' && (meta['route'] === 'pending' || (meta['route'] === 'join' && meta['delivered'] === false))) {
+      // A message no agent had when the app closed (sent while it was busy, or an older build's busy message still
+      // being sorted): it is delivered now, once. One already in the transcript is only marked. One another brain
+      // answers (answeredOn) is that brain's.
+      if (item.kind === 'user' && (meta['delivered'] === false || meta['route'] === 'pending') && meta['answeredOn'] === undefined) {
         const chat = chatOf(item)
         if (await this.inTranscript(chat, item)) {
-          await this.patchMeta(item.id, { route: 'join', delivered: true })
+          await this.patchMeta(item.id, { delivered: true })
         } else {
-          await this.patchMeta(item.id, { route: 'join', delivered: false })
+          await this.patchMeta(item.id, { delivered: false })
           const list = undelivered.get(chat) ?? []
           list.push(item)
           undelivered.set(chat, list)
@@ -1263,23 +1152,24 @@ export class Runner {
     return turns.some((turn) => turn.thread === threadFor(chat) && turn.createdAt >= item.createdAt - 1 && (turn.json.includes(needle) || turn.json.includes(words)))
   }
 
-  /** Messages of his the run never read before a restart: into the running work, or a turn of their own. */
+  /** Messages no agent had before a restart, in the order they were sent: into the running work, or a turn of their own. */
   private redeliver(chat: string, rows: ChatItem[]): void {
     const line = this.line(chat)
     const sorted = [...rows].sort((a, b) => a.createdAt - b.createdAt)
     const entries: Steer[] = sorted.map((row) => ({
-      text: senderOfRow(row) === null ? joinNote(row.text) : `${viaLabel(senderOfRow(row)!)}\n${row.text}`,
+      id: row.id,
+      text: senderOfRow(row) === null ? row.text : `${viaLabel(senderOfRow(row)!)}\n${row.text}`,
       images: [],
       itemId: row.id,
       at: this.now(),
-      urgent: true,
     }))
     if (line.running) {
       for (const entry of entries) this.pushSteer(line, entry)
       return
     }
+    const last = sorted[sorted.length - 1]
     void this.markDelivered(entries)
-    void this.begin(line, entries.map((entry) => entry.text).join('\n\n'), [], null)
+    void this.begin(line, entries.map((entry) => entry.text).join('\n\n'), [], null, undefined, last === undefined ? undefined : { id: last.id, createdAt: last.createdAt })
   }
 
   dispose(): void {
@@ -1528,12 +1418,8 @@ export class Runner {
     line.lastSaid = ''
     line.sentToMain = []
     line.blockedTasks.clear()
-    // A message the person sent starts a fresh action budget. A helper's result does not.
-    if (user !== null && isOwnMessage({ kind: 'user', ...user })) {
-      this.budget?.reset()
-      line.goal = user.text
-      line.lastUserAt = this.now()
-    }
+    // What he asked for last: the commit title of the turn's work (gitEnd).
+    if (user !== null && isOwnMessage({ kind: 'user', ...user })) line.goal = user.text
     const controller = new AbortController()
     line.controller = controller
 
@@ -1560,7 +1446,7 @@ export class Runner {
       line.leaseId = lease
       // The lease is stored before anyone hears the turn started, so a brain that dies right after can be taken over.
       await this.devices?.leases?.settled?.()
-      if (userRow !== null && userRow.id.startsWith('project-end-')) await this.patchMeta(userRow.id, { route: 'join', delivered: true })
+      if (userRow !== null && userRow.id.startsWith('project-end-')) await this.patchMeta(userRow.id, { delivered: true })
       once?.accepted()
       this.emitFor(line.chat, { type: 'run_started' })
       // His own message (not another agent's, not a card answer) carries where he is right now.
@@ -1593,10 +1479,6 @@ export class Runner {
       if (lease !== null && !this.disposing) this.devices?.leases?.end(lease, error === undefined ? 'done' : 'failed')
       line.leaseId = null
       if (line.controller === controller) line.controller = null
-      line.turn = null
-      line.paused = false
-      line.pauseWhenSafe = false
-      line.inflight.clear()
       line.running = false
       // The turn is over: its tabs close after a few idle minutes, unless the next turn browses again first.
       runEnded(browserOwnerOf('main', line.chat), MAIN_IDLE_MS)
@@ -1643,7 +1525,7 @@ export class Runner {
   async resumeTurn(chat: string, leaseId: string, note: string): Promise<void> {
     const line = this.line(chat)
     if (line.running) {
-      this.pushSteer(line, { text: note, images: [], at: this.now() })
+      this.pushSteer(line, { id: randomUUID(), text: note, images: [], at: this.now() })
       this.emitFor(chat, { type: 'chat_changed' })
       return
     }
@@ -1689,8 +1571,8 @@ export class Runner {
   private async continueAfterCard(prompt: string, chat: string): Promise<void> {
     const line = this.line(chat)
     if (line.running) {
-      // His answer to a card the run is no longer waiting on: read now, like a message.
-      this.pushSteer(line, { text: prompt, images: [], at: this.now(), urgent: true })
+      // His answer to a card the run is no longer waiting on: handed over at its next step, like a message.
+      this.pushSteer(line, { id: randomUUID(), text: prompt, images: [], at: this.now() })
       this.emitFor(chat, { type: 'chat_changed' })
       return
     }
@@ -1714,19 +1596,16 @@ export class Runner {
       if (queued.length === 0) break
       await this.adoptAudience(line, queued)
       await this.markDelivered(queued)
-      const paused = line.paused
-      line.paused = false
-      // The task is named again: if the paused session could not be resumed, the new one still knows what it was.
-      const resume = paused ? `${PAUSED_NOTE} The task: "${clip(line.goal, 400)}".\n\n` : ''
-      text = resume + queued.map((entry) => entry.text).join('\n\n')
+      // Sent in the last instant of the turn: the next turn starts with them, in the order they were sent.
+      text = queued.map((entry) => entry.text).join('\n\n')
       pendingImages = queued.flatMap((entry) => entry.images)
     }
     return error
   }
 
   /**
-   * What the chat's agent should know before this turn: separate runs that finished alongside since its last
-   * turn, and for a branched chat with no transcript of its own, the conversation it was branched from.
+   * What the chat's agent should know before this turn: where things stood before New chat, and for a branched chat
+   * with no transcript of its own, the conversation it was branched from.
    */
   private async withContextNotes(line: ChatLine, text: string, presence = ''): Promise<string> {
     // Only the rows these notes use, each found inside the database by its flag: reading every message of the main
@@ -1746,19 +1625,6 @@ export class Runner {
       await this.patchMeta(handoff.id, { handoff: false })
     }
 
-    for (const row of await flagged('helper', 'side')) {
-      if (row.kind !== 'helper') continue
-      const meta = parseMeta(row.meta)
-      if (meta['side'] !== true || meta['told'] === true) continue
-      if (meta['state'] !== 'done' && meta['state'] !== 'failed') continue
-      const askId = typeof meta['ask'] === 'string' ? meta['ask'] : ''
-      const asked = askId === '' ? '' : ((await this.store.get('chat_item', askId))?.text ?? '')
-      const result = typeof meta['result'] === 'string' ? meta['result'] : ''
-      notes.push(
-        `[Done alongside while you were busy (the user already saw its summary; do not redo it): they asked "${clip(asked, 300)}". ${meta['state'] === 'done' ? 'Result' : 'It failed'}: ${clip(result, 1500)}]`,
-      )
-      await this.patchMeta(row.id, { told: true })
-    }
     // Last, right before his words: where he is as he sends them.
     if (presence !== '') notes.push(presence)
     return notes.length === 0 ? text : `${notes.join('\n\n')}\n\n${text}`
@@ -1792,35 +1658,22 @@ export class Runner {
     return carry
   }
 
-  /** The main thread's AI as a provider call (the memory pass, the classifier), or why there is none. */
-  private resolveModel():
-    | { ok: true; provider: LlmProvider; model: string; current: Settings }
-    | { ok: false; message: string } {
-    const brain = mainBrain(this.brainDeps())
-    if (!isBrain(brain)) return { ok: false, message: brain.message }
-    if (brain.kind === 'plan') return { ok: false, message: 'The main agent runs on a plan; this needs an API key account.' }
-    return { ok: true, provider: brain.provider, model: brain.model, current: this.settings.get() }
+  /**
+   * The main agent's tool budget for one turn (8 Dec 2026, his rule: at most MAIN_ACTION_STEPS tool calls a turn, then
+   * helpers do the rest). Only the main chat's agent: a project chat's agent works its project without a cap.
+   */
+  private turnBudget(chat: string): StepBudget | null {
+    return chat === MAIN_CHAT ? new StepBudget() : null
   }
 
-  /** The same/different call for a message sent while busy: one short, tool-free request. Null when none can run. */
-  private classifier(): Classifier | null {
-    if (this.classifierOverride !== undefined) return this.classifierOverride
-    const brain = mainBrain(this.brainDeps())
-    // On a plan, starting the engine for a one-word answer takes longer than his message may wait: decided locally.
-    if (isBrain(brain) && brain.kind === 'plan') return null
-    const resolved = this.resolveModel()
-    if (!resolved.ok) return null
-    return async (question, signal) => {
-      const completion = await resolved.provider.complete(CLASSIFIER_SYSTEM, [userMsg(classifierPrompt(question))], [], resolved.model, 400, signal)
-      return parseVerdict(msgText(completion.message))
-    }
+  /** This turn's tools: every call counted against the budget when there is one (budget.ts). */
+  private turnTools(chat: string, budget: StepBudget | null): Tool[] {
+    return budget === null || chat !== MAIN_CHAT ? this.tools : cappedTools(this.tools, budget)
   }
 
-  /** A few recent lines of a chat, oldest first, for the classifier. */
-  private async recentLines(chat: string): Promise<string[]> {
-    const newest = await listWhere(this.store, 'chat_item', { chat, kinds: ['user', 'agent'], newestFirst: true, limit: 40 })
-    const rows = [...newest].reverse().filter((row) => (row.kind === 'user' || row.kind === 'agent') && row.text.trim() !== '')
-    return rows.slice(-7, -1).map((row) => `${row.kind === 'user' ? 'User' : 'Agent'}: ${row.text}`)
+  /** The cap as the prompt states it (main chat only). */
+  private capPrompt(chat: string): { toolCap?: number } {
+    return chat === MAIN_CHAT ? { toolCap: new StepBudget().max } : {}
   }
 
   private async runTurn(
@@ -1860,6 +1713,7 @@ export class Runner {
       helperModel: model,
       helperModels: await this.helperModels(chat),
       liveHelpers: this.helpers?.live() ?? [],
+      ...this.capPrompt(chat),
       ...this.profilePrompt(),
       ...(await this.projectPrompt(chat)),
       ...(await this.deviceLine(chat)),
@@ -1870,17 +1724,16 @@ export class Runner {
     // His recent Live calls, in full: the main agent answers "what did I ask on the call?" from the real words (runtime/live-calls.ts).
     const system = baseSystem + (await this.liveCallPrompt(chat))
     const context = this.toolContext(signal, 'main', chat)
-    const loop = new AgentLoop({ provider, model, tools: this.tools, interruptible: (call) => isInterruptible(call.name, call.input) })
+    const loop = new AgentLoop({ provider, model, tools: this.turnTools(chat, this.turnBudget(chat)) })
 
     try {
+      // A message sent while it works is read between steps, after the step in flight: no bell, nothing cut off.
       await loop.run(system, history, context, {
         onEvent: (event) => this.render(event, chat),
         onAppend: (message) => this.appendTurn(message, chat, signal),
         onAmend: (message) => this.amendTurn(line, message, signal),
         incoming: () => this.takeSteer(line),
         delivered: () => this.delivered(line),
-        hasIncoming: () => this.urgentWaiting(line),
-        bell: line.bell,
         notePrefix: '',
         signal,
       })
@@ -1991,6 +1844,7 @@ export class Runner {
       ...this.profilePrompt(),
       ...(role === 'main' ? await this.projectPrompt(chat) : {}),
       ...(role === 'main' ? await this.deviceLine(chat) : {}),
+      ...(role === 'main' ? this.capPrompt(chat) : {}),
       canDelegate: this.helpers !== undefined,
       promptRules: await promptRulesFor(this.store),
       environment: this.environment(),
@@ -2004,17 +1858,9 @@ export class Runner {
       await this.notice('This build cannot run on a plan. Add an API key account in Settings to start.', chat)
       return undefined
     }
-    // The turn has its own controller: Stop ends the whole run, a joined message only pauses this turn.
-    const turn = new AbortController()
-    const onStop = (): void => turn.abort()
-    if (signal.aborted) turn.abort()
-    else signal.addEventListener('abort', onStop, { once: true })
-    line.turn = turn
-    line.inflight.clear()
-    line.pauseWhenSafe = false
     this.emitFor(chat, { type: 'thinking', step: 1 })
-    // A message of his that arrived while this turn was being set up: handled now that there is a turn to reach.
-    queueMicrotask(() => this.interruptPlan(line))
+    // The main agent's hard cap: its app tools count here, the engine's own tools in `refuse` (Claude) or as they run (Codex).
+    const budget = this.turnBudget(chat)
     let result: { text: string; error?: string }
     // What another computer of his said and did in this chat since this one's engine last answered here.
     const gap = await this.crossBrainNote(chat)
@@ -2027,49 +1873,37 @@ export class Runner {
         accountId: brain.account.id,
         failover: failoverIds(this.settings.get(), 'main', brain.account.id),
         thread: threadFor(chat),
-        // His message rides with the result of the app tool in flight (a read is cut off for it; a change finishes).
-        tools: withNoteTools(this.tools, {
-          take: () => (turn.signal.aborted ? [] : this.takeForPlan(line)),
-          bell: line.bell,
-          interruptible: (name, input) => isInterruptible(name, input),
-          onCut: () => void this.render({ type: 'interrupted', what: 'tool' }, chat),
-        }),
+        tools: this.turnTools(chat, budget),
         system: await this.cliSystem(text, 'main', undefined, chat, brain.cli),
         prompt,
         images,
+        // A message sent while it works reaches it as a message of its own, through the engine's own input.
+        messages: this.turnMessages(line),
+        ...(budget === null ? {} : { refuse: (name: string) => budget.take(name) }),
         ...(brain.model === '' ? {} : { model: brain.model }),
         ...(folder === '' ? {} : { folder }),
-        context: this.toolContext(turn.signal, 'main', chat),
-        signal: turn.signal,
+        context: this.toolContext(signal, 'main', chat),
+        signal,
         onEvent: async (event) => {
-          // The engine's own tools (its shell, file reads and edits): tracked so a changing one is never cut halfway.
-          if (event.type === 'tool_started') this.planTool(line, event.call.id, event.call.name, event.call.input, true, false)
+          // Codex runs its own shell without asking first: those steps count towards the cap as they start.
+          if (budget !== null && brain.cli === 'codex' && event.type === 'tool_started') budget.take(event.call.name)
           await this.render(event, chat)
-          if (event.type === 'tool_finished') this.planTool(line, event.call.id, event.call.name, event.call.input, false, false)
         },
         onCall: async (call) => {
-          this.planTool(line, call.id, call.name, call.input, true, true)
           if (this.git !== null && !isInterruptible(call.name, (call.input ?? {}) as Record<string, unknown>)) await this.git.touch(`chat:${chat}`, call.input).catch(() => undefined)
           await this.startActivity({ t: 'call', id: call.id, name: call.name, input: call.input }, chat)
         },
         onResult: async (call, output, isError) => {
           await this.finishActivity({ t: 'call', id: call.id, name: call.name, input: call.input }, output, isError, chat)
-          this.planTool(line, call.id, call.name, call.input, false, true)
         },
       })
     } finally {
       await this.markHeard(chat).catch(() => undefined)
-      signal.removeEventListener('abort', onStop)
-      if (line.turn === turn) line.turn = null
-      line.inflight.clear()
-      line.pauseWhenSafe = false
     }
     if (signal.aborted) {
       await this.stoppedNotice(line)
       return undefined
     }
-    // Paused for a joined message: the drive loop resumes the same session with it next.
-    if (turn.signal.aborted) return undefined
     if (result.error !== undefined) {
       await this.notice(result.error, chat)
       return result.error
@@ -2307,13 +2141,7 @@ export class Runner {
         await this.finishActivity(event.call, event.result, event.isError, chat)
         return
       case 'interrupted':
-        // A small line of its own, so he sees his message was read at once.
-        await this.store.upsert('chat_item', {
-          kind: 'activity',
-          text: event.what === 'model' ? 'Stopped thinking to read your new message' : 'Cut a read short to read your new message',
-          meta: JSON.stringify({ tool: 'interrupted', status: 'done', line: true, summary: 'Read your new message at once', ...chatTag(chat) }),
-        })
-        this.emitFor(chat, { type: 'chat_changed' })
+        // Only a helper's loop is ever cut short for a message (a steer); a chat's agent never is, so nothing to show.
         return
     }
   }
@@ -2410,16 +2238,6 @@ export class Runner {
       return
     }
     await this.store.upsert('turn', { id: line.lastTurnId, thread: threadFor(line.chat), json: JSON.stringify(msgToJson(message)) })
-  }
-
-  /** A plan turn takes every waiting note with an app tool's result; they are marked delivered at once. */
-  private takeForPlan(line: ChatLine): string[] {
-    const entries = line.steer.splice(0)
-    if (entries.length === 0) return []
-    line.pauseWhenSafe = false
-    line.audienceReady = this.adoptAudience(line, entries)
-    void this.markDelivered(entries)
-    return entries.map((entry) => entry.text)
   }
 
   private async loadHistory(chat: string = MAIN_CHAT): Promise<Msg[]> {
@@ -2740,10 +2558,6 @@ export class Runner {
     }
   }
 }
-
-/** What a resumed plan session reads first after it was paused for a joined message. */
-const PAUSED_NOTE =
-  '[You were paused mid-step so you could read the message below. Whatever you were doing in that last step may not have finished: check before you redo it.]'
 
 /** What is really known about this turn's model and pictures, so a refusal is worded from data, not a guess. */
 export interface ImageFacts {

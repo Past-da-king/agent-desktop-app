@@ -148,6 +148,8 @@ export interface CliTurn {
   onSession?: (sessionId: string) => void
   /** Messages for the model that arrive mid-turn. Each reaches it as a message of its own, between steps. */
   messages?: TurnMessages
+  /** Counts one of the engine's own tool calls against a cap: '' lets it run, other text refuses it (cli-host.ts). */
+  refuse?: (name: string) => string
   /** The account's own sign-in home. Absent: the computer's own login, as before accounts had homes. */
   home?: HomeEntry
   /** The plan reported how much of a limit is used (Claude's rate_limit_event); told as it arrives. */
@@ -347,7 +349,13 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
                 async (input: unknown, toolUseId?: string) => {
                   const hook = input as { tool_name?: string; tool_input?: unknown; tool_use_id?: string }
                   const name = String(hook.tool_name ?? '')
-                  if (name.startsWith(TOOL_PREFIX) || name === 'WebSearch' || name === 'WebFetch') return {}
+                  if (name.startsWith(TOOL_PREFIX)) return {}
+                  // The engine's own tools count towards a cap too (the app's tools count themselves); its bookkeeping does not.
+                  const refused = INTERNAL_TOOLS.has(name) ? '' : (turn.refuse?.(name) ?? '')
+                  if (refused !== '') {
+                    return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: refused } }
+                  }
+                  if (name === 'WebSearch' || name === 'WebFetch') return {}
                   const args = (hook.tool_input ?? {}) as Record<string, unknown>
                   const verdict =
                     turn.permission === undefined ? { allow: false as const, message: 'Not allowed here.' } : await turn.permission(name, args)

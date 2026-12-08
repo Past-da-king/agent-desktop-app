@@ -65,7 +65,6 @@ async function node(id: string, skew: number, reply: (n: number) => { text: stri
     tools: buildToolset({ store }),
     providerFactory: () => null,
     timeZone: 'UTC',
-    classifier: null,
     cli,
     local: { get: (key) => store.localValue(key), set: (key, value) => store.setLocalValue(key, value) },
   })

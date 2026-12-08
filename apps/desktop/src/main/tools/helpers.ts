@@ -21,7 +21,7 @@ function delegateTool(host: HelperHost): Tool {
     spec: {
       name: 'delegate',
       description:
-        'Set helper agents working in the background. They do the actual work: searching, reading pages, memory and tasks. Each brief must stand alone: the goal, everything you know that matters (names, dates, the user\'s preferences and constraints from memory), exactly what to do or find, what to hand back, and anything that needs the user\'s approval. Returns at once; each helper\'s result arrives later as a message from it. Several briefs run at the same time.',
+        'Set helper agents working in the background. They do the actual work: searching, reading pages, memory and tasks. Each brief must stand alone: the goal, everything you know that matters (names, dates, the user\'s preferences and constraints from memory), exactly what to do or find, what to hand back, and anything that needs the user\'s approval. Returns at once; each helper\'s result arrives later as a message from it. Several briefs run at the same time. A task with withContext true is a FORK helper that also gets this conversation so far: rarely needed, it costs context and usage, so prefer a normal helper with a precise brief.',
       schema: schema(['tasks'], {
         tasks: {
           type: 'array',
@@ -39,6 +39,9 @@ function delegateTool(host: HelperHost): Tool {
               ),
               device: str(
                 "Optional: where it runs. Leave it out (best): a linked server takes jobs that do not need this computer, so this computer keeps its resources; it looks the same here either way. 'here' keeps it on this computer (its files, its signed-in browser, its screen); or name a linked device.",
+              ),
+              withContext: bool(
+                'Optional, default false. True makes it a FORK helper: it starts with this conversation so far (the user\'s messages and your replies) as well as its brief. Rarely needed: it costs context and usage. Use it only when the job truly needs the whole conversation; otherwise write a precise brief.',
               ),
             },
             required: ['label', 'brief'],
@@ -143,7 +146,8 @@ export function parseTasks(value: unknown, profiles?: unknown): HelperTask[] {
     const model = text(row['model']).trim()
     const profile = text(row['profile']).trim() || (byOrder[index] ?? '')
     const device = text(row['device']).trim()
-    tasks.push({ label, brief, ...(model === '' ? {} : { model }), ...(profile === '' ? {} : { profile }), ...(device === '' ? {} : { device }) })
+    const fork = row['withContext'] === true
+    tasks.push({ label, brief, ...(model === '' ? {} : { model }), ...(profile === '' ? {} : { profile }), ...(device === '' ? {} : { device }), ...(fork ? { withContext: true } : {}) })
   }
   return tasks
 }

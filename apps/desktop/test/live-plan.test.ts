@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { Store } from '../src/main/db'
-import { StepBudget } from '../src/main/runtime/budget'
 import { CliHost } from '../src/main/runtime/cli-host'
 import { HelperManager } from '../src/main/runtime/helpers'
 import { Runner } from '../src/main/runtime/runner'
@@ -25,7 +24,6 @@ describe.skipIf(!live)('live: delegation on the Claude plan', () => {
     const db = new Store(join(dir, 'agent.db'))
     const settings = settingsView({ mode: 'subscription', cli: 'claude', cliModel: 'haiku', agentName: 'Nova', userName: 'Sam', onboarded: true })
     const cli = new CliHost(join(dir, 'cli'), () => settings.get(), join(__dirname, '..'))
-    const budget = new StepBudget()
     let runner: Runner | null = null
     const delivered: string[] = []
     const helpers = new HelperManager({
@@ -45,9 +43,8 @@ describe.skipIf(!live)('live: delegation on the Claude plan', () => {
       store: db,
       settings,
       secrets: secretsView(null),
-      tools: buildToolset({ store: db, helpers, mainBudget: budget }),
+      tools: buildToolset({ store: db, helpers }),
       helpers,
-      budget,
       providerFactory: () => null,
       cli,
       isFocused: () => true,

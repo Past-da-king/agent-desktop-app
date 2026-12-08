@@ -3,9 +3,9 @@ import { withOutboundClaims, type ClaimOptions } from './outbound-dispatch'
  * The one tool registry. Every group is one line, so a later milestone adds its tools by appending a
  * single line here (routines in M7, files/shell in M8, browser in M9, helpers in M10).
  *
- * The main agent gets everything, plus the helper tools, plus a budget on its action tools. The
- * worker toolset (what a helper runs with) is the same groups without the helper tools and without
- * the budget.
+ * The main agent gets everything, plus the helper tools. The worker toolset (what a helper runs with) is the same
+ * groups without the helper tools. The main chat's agent is held to a few tool calls a turn by the runner
+ * (runtime/budget.ts), not here: this one toolset also serves the project chats, which have no cap.
  */
 import { DEFAULT_SETTINGS, MAIN_CHAT, type PastChatHit, type Tool } from '@agent/core'
 
@@ -35,7 +35,6 @@ import { taskTools } from '../tools/tasks'
 import { workerTools as backgroundWorkerTools, type WorkerToolDeps } from '../tools/workers'
 import { browserRunner, learnedSends, webAppTools } from '../tools/webapps'
 import { requestFor } from './request-source'
-import type { StepBudget } from './budget'
 import { browserOwner } from '../browser/owner'
 import { liveRuns, needsLiveRun } from './live-runs'
 import { voiceNoteTool, type VoiceNoteMaker } from '../tools/voice-note'
@@ -82,8 +81,6 @@ export interface ToolsetDeps extends CoreToolDeps {
   cards?: CardToolDeps
   /** Present in the main process: lets the main agent hand work to helpers. */
   helpers?: HelperHost
-  /** Present for the main agent: action tools stop after this many steps in one turn. */
-  mainBudget?: StepBudget
   /** The environment scan, so shell_run and run_code use only what is really here. */
   environment?: EnvironmentService
   /** Connected apps through Composio. Omitted in tests that do not need them. */
@@ -373,7 +370,7 @@ export function buildToolset(deps: ToolsetDeps): Tool[] {
   if (deps.appControl !== undefined) tools.push(...asOwner(appUpdateTools(deps.appControl))) // app_update
   // He tells the agent he talks to that a meeting is over; helpers never hear that from him.
   if (deps.presence !== undefined) tools.push(...asOwner(presenceTools(deps.presence))) // meeting_ended
-  // No step counter any more (21 Oct 2026): the prompt says to hand big work to helpers, nothing cuts a turn short.
+  // The main chat's cap on tool calls is applied per turn by the runner (budget.ts), so project chats stay uncapped.
   // The ones added here are guarded too (the worker ones already are; guardTools skips a tool it has wrapped).
   // The main agent answers cards for him (Agent acts for me on approvals): its tools, never a helper's.
   if (deps.cards !== undefined) tools.push(...asOwner(cardTools(deps.cards))) // cards_waiting, card_answer

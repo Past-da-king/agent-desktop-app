@@ -88,6 +88,11 @@ export interface CliTurnRequest {
   freshPrompt?: string
   /** Messages for the model that arrive mid-turn: each is delivered as a message of its own, read before the next step. */
   messages?: TurnMessages
+  /**
+   * Counts one of the engine's own tool calls (its shell, file tools, web search) against a cap: '' lets it run, any
+   * other text refuses it with that text (the main agent's hard cap, budget.ts). The app's own tools count themselves.
+   */
+  refuse?: (name: string) => string
   images?: string[]
   model?: string
   /** The project folder the work is in (a project chat and the helpers it starts); absent for everything else. */
@@ -539,6 +544,7 @@ export class CliHost {
           signal: request.signal,
           onEvent: request.onEvent,
           ...(messages === undefined ? {} : { messages }),
+          ...(request.refuse === undefined ? {} : { refuse: request.refuse }),
           permission: async (name, input) => {
             // A message is on its way: this step waits for the model to read it. The message itself never travels here.
             if (messages?.hold() === true) return { allow: false as const, message: HELD_STEP }

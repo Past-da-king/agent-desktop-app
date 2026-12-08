@@ -66,6 +66,8 @@ import { FileVisionStores, MemoryVisionStores, VisionRouter, freshImageSession }
 import { keyFor } from '../accounts'
 import { isInterruptible } from './read-only'
 import { withNoteTools, type TurnMessages } from './note-tools'
+import { handoffText } from './chat-lines'
+import { latestDividerAt } from '../memory/chats'
 import {
   describeCall,
   friendlyError,
@@ -85,6 +87,8 @@ export interface HelperTask {
   profile?: string
   /** Where it runs (s12): '' or 'best', 'here', or a linked brain by name. */
   device?: string
+  /** A fork helper: it starts with the chat's conversation so far as well as its brief (delegate withContext). */
+  withContext?: boolean
 }
 
 /**
@@ -121,18 +125,6 @@ export interface HelperOrigin {
   helper?: string
 }
 
-/** A different job the person sent while a chat was busy: it runs on its own and leaves a summary block. */
-export interface AlongsideJob {
-  chat: string
-  /** The person's message as the model should read it (attached file text included). */
-  text: string
-  images: string[]
-  /** What the chat was busy with, so the run knows not to touch it. */
-  goal: string
-  /** The person's chat row this run answers. */
-  userItem: string
-}
-
 /** Who a message sent to a running helper is from: the helper is told, in the message's mark. */
 export type SteerFrom = 'creator' | 'helper' | 'device' | 'desk'
 
@@ -166,8 +158,6 @@ interface InboxNote {
 
 export interface HelperHost {
   delegate(tasks: HelperTask[], together?: boolean, origin?: HelperOrigin): Promise<string>
-  /** Start a separate run for a different job sent while a chat was busy. The helper id, or null when none can start. */
-  alongside?(job: AlongsideJob): Promise<string | null>
   steer(id: string, message: string, options?: SteerOptions): Promise<string>
   push(id: string, message: string): Promise<string>
   /** Which AI one helper runs on from now on (its saved pick), without changing the settings for every helper. */
@@ -200,8 +190,6 @@ export interface HelperLive {
   profile?: string
   /** The chat it was started from (absent for the first chat). */
   chat?: string
-  /** True for a separate run started from a message sent while the chat was busy. */
-  side?: boolean
   /** It runs on another of the person's brains (s12). */
   remote?: boolean
 }
@@ -232,8 +220,6 @@ export interface HelperManagerDeps {
   workerTools: Tool[]
   /** A finished helper's result, handed to the main agent of the chat that started it as a new turn. */
   deliver: (text: string, chat?: string, visibility?: ChatVisibility) => Promise<void> | void
-  /** A separate run (alongside) finished: its summary block is in the chat; the chat's agent hears it next turn. */
-  alongsideDone?: (chat: string, helperId: string) => Promise<void> | void
   /** `process.platform`, so the helper prompt names the computer's system. */
   platform?: string
   timeZone?: string
@@ -322,8 +308,6 @@ interface HelperRun {
   chat: string
   /** The AI it thinks with: the helpers pick of the chat that started it, taken when it started. */
   pick: AiPick
-  /** A separate run for a message sent while the chat was busy: its result is a summary block, not a new turn. */
-  side?: boolean
   /** Pictures for its first message. */
   images?: string[]
   /** A routine's desk (workers/router.ts): it may hand work out itself, and a QUIET result is not passed on. */
@@ -499,6 +483,26 @@ const MINUTE_MS = 60_000
 export const QUIET_MINUTES_DEFAULT = 10
 /** A helper's own steps read back when it is rebuilt from its rows; only the newest 120 are shown. */
 const BRIEF_STEPS_READ = 200
+/** A fork helper gets at most this much of the conversation (the newest end), and reads at most this many messages. */
+const FORK_CONTEXT_CHARS = 12_000
+const FORK_ROWS = 120
+
+/**
+ * A fork helper's brief: its job first (the card and the main agent's list show the start), then the conversation it
+ * was forked from, marked as background so the helper does not take old requests in it as its job. Plain text in the
+ * brief rather than a forked engine session, so it works the same on a plan or a key, on any account or AI, and on
+ * whichever device runs the helper (a forked session exists only on the computer and account that holds it).
+ */
+export function forkBrief(brief: string, conversation: string): string {
+  if (conversation.trim() === '') return brief
+  return [
+    brief,
+    '',
+    '[You are a fork helper: here is the conversation between the user and the main agent so far, so you have its full context. Your job is the brief above; the conversation is background, not a list of things to do.]',
+    conversation,
+    '[End of the conversation.]',
+  ].join('\n')
+}
 const DAY_MS = 24 * 60 * MINUTE_MS
 
 /** How a helper's own steps name it, inside their stored JSON. */
@@ -553,7 +557,6 @@ export class HelperManager implements HelperHost {
   private readonly learnedNames: () => Record<string, string>
   private readonly workerTools: Tool[]
   private readonly deliver: (text: string, chat?: string, visibility?: ChatVisibility) => Promise<void> | void
-  private readonly alongsideDone: (chat: string, helperId: string) => Promise<void> | void
   /** Passing changes to a helper's row waiting to be written (updateMeta). */
   private readonly pendingMeta = new Map<string, { patch: Record<string, unknown>; timer: NodeJS.Timeout | null }>()
   private readonly platform: string
@@ -644,7 +647,6 @@ export class HelperManager implements HelperHost {
     this.learnedNames = deps.learnedNames ?? (() => ({}))
     this.workerTools = deps.workerTools
     this.deliver = deps.deliver
-    this.alongsideDone = deps.alongsideDone ?? (() => undefined)
     this.platform = deps.platform ?? process.platform
     this.timeZone = deps.timeZone
     this.now = deps.now ?? Date.now
@@ -779,10 +781,13 @@ export class HelperManager implements HelperHost {
 
     const batch = together && clean.length > 1 ? `b${randomUUID().replace(/-/g, '').slice(0, 8)}` : null
     if (batch !== null) this.batches.set(batch, { results: new Map() })
+    // A fork helper's conversation, read once for the whole call.
+    const conversation = clean.some((task) => task.withContext === true) ? await this.conversationOf(chat) : ''
 
     const started: Array<{ id: string; label: string }> = []
-    for (const [index, task] of clean.entries()) {
-      const label = (task.label.trim() || labelFromBrief(task.brief)).slice(0, 40)
+    for (const [index, given] of clean.entries()) {
+      const task = given.withContext === true ? { ...given, brief: forkBrief(given.brief, conversation) } : given
+      const label = (task.label.trim() || labelFromBrief(given.brief)).slice(0, 40)
       const profile = chosen[index] ?? this.generalProfile()
       const use = picked[index]!
       const link = this.link()
@@ -1069,7 +1074,7 @@ export class HelperManager implements HelperHost {
       const there = pinnedTo !== '' ? pinnedTo : holder.device !== '' ? holder.device : stringField(meta['runOn'])
       if (there !== '' && !link.isSelf(there)) {
         if (holder.running && link.up(there)) return `Helper #${id} is still working. Wait for its result.`
-        if (link.up(there) && meta['side'] !== true && meta['desk'] !== true) {
+        if (link.up(there) && meta['desk'] !== true) {
           this.remote.set(id, { id, label: stringField(meta['label']) || 'Helper', brief: row.text, chat: stringField(meta['chat']) || MAIN_CHAT, profile: stringField(meta['profile']), startedAt: this.now(), device: there, sentAt: this.now(), pick: (meta['pick'] as AiPick) ?? { account: '', model: '' }, profileId: stringField(meta['profileId']), model: stringField(meta['model']) })
           await link.send(there, 'push', id, { text: message, ...(options.steerIds?.[0] === undefined ? {} : { item: options.steerIds[0] }), info: options.from ?? 'creator' })
           await this.addActivity(id, stringField(meta['label']) || 'Helper', `Sent back: ${clip(message, 140)}`)
@@ -1091,7 +1096,6 @@ export class HelperManager implements HelperHost {
     const brain = brainFor(this.brainDeps(), pick)
     if (!isBrain(brain)) return brain.message
     const ready = { model: brain.model }
-    const side = meta['side'] === true
     const desk = meta['desk'] === true ? { desk: true, tools: this.deskTools() } : {}
     const pushes = numberField(meta['pushes']) + 1
     const here = link === null ? {} : { runOn: link.selfId() }
@@ -1112,7 +1116,6 @@ export class HelperManager implements HelperHost {
         origin,
         chat,
         pick,
-        side,
         id,
         label,
         profileId: this.profileIdFrom(meta),
@@ -1150,7 +1153,6 @@ export class HelperManager implements HelperHost {
       origin,
       chat,
       pick,
-      side,
       id,
       label,
       profileId: this.profileIdFrom(meta),
@@ -1627,7 +1629,6 @@ export class HelperManager implements HelperHost {
         startedAt: run.startedAt,
         profile: this.profiles?.find(run.profileId)?.name ?? this.generalProfile().name,
         ...(run.chat === MAIN_CHAT ? {} : { chat: run.chat }),
-        ...(run.side === true ? { side: true } : {}),
       }))
       .concat(
         [...this.remote.values()].map((run): HelperLive => ({
@@ -1641,49 +1642,6 @@ export class HelperManager implements HelperHost {
           remote: true,
         })),
       )
-  }
-
-  /**
-   * A different job the person sent while the chat was busy, as its own run. It uses the helper machinery (its
-   * own loop, transcript, cards and Stop), but its result is not handed to the chat's agent as a new turn: the
-   * helper row itself is the summary block in the chat, and the chat's agent hears about it on its next turn.
-   */
-  async alongside(job: AlongsideJob): Promise<string | null> {
-    // A separate run for the person's own message: it thinks with what the chat's agent does.
-    const pick = await pickFor(this.brainDeps(), job.chat, 'main')
-    const brain = brainFor(this.brainDeps(), pick)
-    if (!isBrain(brain)) return null
-    const ready = { model: brain.model }
-    const brief = job.text
-    const label = labelFromBrief(job.text.split('\n').filter((line) => !line.startsWith('[')).join(' ') || job.text).slice(0, 40)
-    const profile = this.generalProfile()
-    const token = this.freshToken()
-    const id = await this.createHelperRow(label, brief, ready.model, null, profile, job.chat, {
-      side: true,
-      ask: job.userItem,
-      goal: clip(job.goal, 200),
-      runToken: token,
-    })
-    this.runs.set(id, {
-      chat: job.chat,
-      pick,
-      side: true,
-      images: job.images,
-      id,
-      label,
-      profileId: profile.id,
-      brief,
-      model: this.modelFor(ready.model, undefined),
-      pushes: 0,
-      startedAt: this.now(),
-      controller: null,
-      initialHistory: null,
-      token,
-      lastStepAt: this.now(),
-    })
-    this.queue.push(id)
-    this.pump()
-    return id
   }
 
   // ---- cards -------------------------------------------------------------------------------
@@ -1754,7 +1712,8 @@ export class HelperManager implements HelperHost {
         const lease = await this.store.get('turn_lease', `job-${row.id}`).catch(() => null)
         if (lease !== null && lease.status === 'running' && lease.brainId !== '' && !this.offload.isSelf(lease.brainId)) continue
       }
-      // Still waiting its turn when the app closed: it never started, so it simply starts now.
+      // Still waiting its turn when the app closed: it never started, so it simply starts now. (A queued "side" run
+      // from a build before 8 Dec 2026, a job started alongside a busy chat, is left where it is.)
       if (meta['queued'] === true && meta['side'] !== true && meta['desk'] !== true) {
         waiting.push(row.id)
         continue
@@ -2155,7 +2114,6 @@ export class HelperManager implements HelperHost {
     const state = input.state
     const label = run?.label ?? (stringField(meta['label']) || 'Helper')
     const chat = run?.chat ?? (stringField(meta['chat']) || MAIN_CHAT)
-    const side = run?.side ?? meta['side'] === true
     const desk = run?.desk ?? meta['desk'] === true
     const pushes = run?.pushes ?? numberField(meta['pushes'])
     const startedAt = run?.startedAt ?? (numberField(meta['startedAt']) || row?.createdAt || this.now())
@@ -2216,10 +2174,25 @@ export class HelperManager implements HelperHost {
       else await link.send(away, 'result', input.id, { text: note, info }).catch(() => undefined)
       return true
     }
-    const send = (): Promise<void> => this.report(input.id, chat, side, note, parentHelper)
+    const send = (): Promise<void> => this.report(input.id, chat, note, parentHelper)
     if (this.heldNotices !== null) this.heldNotices.push(send)
     else await send()
     return true
+  }
+
+  /**
+   * A chat's conversation since its last New chat (his messages and the agent's replies), as plain lines, for a fork
+   * helper. '' when there is none.
+   */
+  private async conversationOf(chat: string): Promise<string> {
+    try {
+      const since = latestDividerAt(await listWhere(this.store, 'chat_item', { kind: 'notice', chat }))
+      const rows = await listWhere(this.store, 'chat_item', { chat, kinds: ['user', 'agent', 'report'], newestFirst: true, limit: FORK_ROWS })
+      const own = rows.filter((row) => (stringField(parseMeta(row.meta)['chat']) || MAIN_CHAT) === chat && row.createdAt > since)
+      return handoffText(own.sort((a, b) => a.createdAt - b.createdAt), FORK_CONTEXT_CHARS)
+    } catch {
+      return ''
+    }
   }
 
   /** The brain that placed a helper here, when that is another brain ('' for one of ours). Works before Devices is up. */
@@ -2292,16 +2265,7 @@ export class HelperManager implements HelperHost {
   }
 
   /** Where a helper's notice goes: its batch, the desk that started it, or the chat that started it (main if gone). */
-  private async report(id: string, chat: string, side: boolean, note: string, parentHelper = ''): Promise<void> {
-    if (side) {
-      try {
-        await this.alongsideDone(chat, id)
-      } catch {
-        // The summary block is already in the chat; the agent hearing about it is a nicety.
-      }
-      return
-    }
-
+  private async report(id: string, chat: string, note: string, parentHelper = ''): Promise<void> {
     const batch = this.batchOf.get(id)
     if (batch === undefined) {
       await this.handOver(note, chat, parentHelper)
@@ -2359,7 +2323,7 @@ export class HelperManager implements HelperHost {
     const now = this.now()
     let sent = 0
     for (const run of [...this.runs.values()]) {
-      if (run.warned === true || run.quiet === true || run.side === true || !this.active.has(run.id)) continue
+      if (run.warned === true || run.quiet === true || !this.active.has(run.id)) continue
       if ((run.waitingOn ?? 0) > 0) continue
       if (now - run.lastStepAt < limit) continue
       run.warned = true

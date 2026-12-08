@@ -12,8 +12,8 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 
 /**
- * Several chats for the browser preview: one busy with a job that took a message in and started another one
- * alongside, one with a reply not read yet, one waiting on an approval, and an older quiet one.
+ * Several chats for the browser preview: one busy with a job that was sent two more messages while it worked, one
+ * with a reply not read yet, one waiting on an approval, and an older quiet one.
  */
 export function multiChatDemo(now: number): ChatItem[] {
   const acme = { chat: DEMO_CHATS.acme }
@@ -53,7 +53,7 @@ export function multiChatDemo(now: number): ChatItem[] {
       createdAt: now - 6 * MIN,
       kind: 'user',
       text: 'Also flag anything over R 10,000 for me to call about',
-      meta: JSON.stringify({ ...acme, route: 'join' }),
+      meta: JSON.stringify({ ...acme, queued: true, delivered: true }),
     },
     {
       id: 'ma5',
@@ -67,40 +67,7 @@ export function multiChatDemo(now: number): ChatItem[] {
       createdAt: now - 4 * MIN,
       kind: 'user',
       text: "What's the weather in Durban on Friday?",
-      meta: JSON.stringify({ ...acme, route: 'alongside', helper: 'ma7' }),
-    },
-    {
-      id: 'ma7',
-      createdAt: now - 4 * MIN + 2000,
-      kind: 'helper',
-      text: "What's the weather in Durban on Friday?",
-      meta: JSON.stringify({
-        ...acme,
-        id: 'ma7',
-        label: 'Weather in Durban',
-        side: true,
-        ask: 'ma6',
-        state: 'done',
-        summary: 'Done',
-        startedAt: now - 4 * MIN,
-        endedAt: now - 2 * MIN,
-        result:
-          'Friday in Durban looks warm and mostly dry: **26°C** high, **19°C** low, light north-easterly wind.\n\nThere is a 20% chance of a shower after 4 pm, so pack a light jacket for the evening.',
-      }),
-    },
-    {
-      id: 'ma7a',
-      createdAt: now - 3 * MIN,
-      kind: 'activity',
-      text: 'Read the weather service forecast',
-      meta: JSON.stringify({ ...acme, tool: 'web_fetch', status: 'done', summary: 'Read the weather service forecast', helper: 'ma7', by: 'Weather in Durban' }),
-    },
-    {
-      id: 'ma7b',
-      createdAt: now - 3 * MIN + 5000,
-      kind: 'activity',
-      text: 'Checked the rain radar',
-      meta: JSON.stringify({ ...acme, tool: 'web_fetch', status: 'done', summary: 'Checked the rain radar', helper: 'ma7', by: 'Weather in Durban' }),
+      meta: JSON.stringify({ ...acme, queued: true, delivered: true }),
     },
     {
       id: 'mg1',

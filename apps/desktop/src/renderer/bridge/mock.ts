@@ -335,32 +335,6 @@ function mockRun(chat: string, ms: number, reply?: string): void {
   mockRuns.set(chat, [step, done])
 }
 
-/** A different job sent while a chat was busy: a side run with its own block, done after a few seconds. */
-function mockAlongside(chat: string, text: string, userItem: string): void {
-  const tag = chat === MAIN_CHAT ? {} : { chat }
-  const helper = insertChat({
-    kind: 'helper',
-    text,
-    meta: JSON.stringify({ label: text.split(/\s+/).slice(0, 4).join(' '), state: 'working', summary: 'Thinking', side: true, ask: userItem, startedAt: Date.now(), ...tag }),
-  })
-  patchCard(helper.id, { id: helper.id })
-  setTimeout(() => {
-    insertChat({
-      kind: 'activity',
-      text: 'Read a page',
-      meta: JSON.stringify({ tool: 'web_fetch', status: 'done', summary: 'Read a page', helper: helper.id, ...tag }),
-    })
-  }, 900)
-  setTimeout(() => {
-    patchCard(helper.id, {
-      state: 'done',
-      endedAt: Date.now(),
-      summary: 'Done',
-      result: `Done. ${text.replace(/[.?!]+$/, '')}: I looked into it and the short answer is yes. The details are in the steps below.`,
-    })
-  }, 3200)
-}
-
 const pastedPreviews = new Map<string, string>()
 
 function signInError(email: string, password: string): string | null {
@@ -917,10 +891,8 @@ export const mockAgent: AgentApi = {
       const target = chat === undefined || chat === '' ? MAIN_CHAT : chat
       const tag = target === MAIN_CHAT ? {} : { chat: target }
       if (mockRuns.has(target)) {
-        // Busy: the same words the real router checks first decide it here; anything else goes alongside.
-        const join = /^(also|and |plus|wait|actually|no,|instead|sorry|make sure|btw|by the way)/i.test(value)
-        const user = insertChat({ kind: 'user', text: value, meta: JSON.stringify({ attachments: files, ...tag, route: join ? 'join' : 'alongside' }) })
-        if (!join) mockAlongside(target, value, user.id)
+        // Busy: the running agent gets it at its next step (runtime/runner.ts handToRun).
+        insertChat({ kind: 'user', text: value, meta: JSON.stringify({ attachments: files, ...tag, queued: true, delivered: true }) })
         return
       }
       insertChat({ kind: 'user', text: value, meta: JSON.stringify({ attachments: files, ...tag }) })
@@ -970,19 +942,18 @@ export const mockAgent: AgentApi = {
         byChat.set(owner, [...(byChat.get(owner) ?? []), id])
         chats.add(owner)
       }
-      const live = rows.chat_item.filter((item) => item.kind === 'helper' && parseMeta(item.meta)['state'] === 'working')
-      for (const helper of live) chats.add(String(parseMeta(helper.meta)['chat'] ?? MAIN_CHAT))
       return [...chats].map((chat) => ({
         chat,
         running: mockRuns.has(chat),
         waiting: byChat.get(chat) ?? [],
-        alongside: live.filter((helper) => String(parseMeta(helper.meta)['chat'] ?? MAIN_CHAT) === chat).length,
+        alongside: 0,
       }))
     },
     async branch(itemId) {
       const point = rows.chat_item.find((item) => item.id === itemId)
       if (point === undefined) throw new Error('That message is gone.')
       const from = String(parseMeta(point.meta)['chat'] ?? MAIN_CHAT)
+      if (from === MAIN_CHAT) throw new Error('The main chat cannot be branched. Use New chat to start it fresh.')
       const chat = `c${newId('b').replace(/[^a-z0-9]/gi, '').slice(0, 16)}`
       const ordered = rows.chat_item.filter((item) => String(parseMeta(item.meta)['chat'] ?? MAIN_CHAT) === from).sort((a, b) => a.createdAt - b.createdAt)
       const cut = ordered.findIndex((item) => item.id === point.id)

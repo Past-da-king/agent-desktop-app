@@ -19,7 +19,7 @@ export interface ChatEntry {
   title: string
   /** The newest thing that happened in it. */
   at: number
-  /** The newest reply or finished separate job in it, for "done, not read yet". */
+  /** The newest reply in it, for "done, not read yet". */
   lastReplyAt: number
   /** Made by branching another chat. */
   branch: boolean
@@ -63,11 +63,7 @@ export function chatList(items: ChatItem[], open?: string): ChatEntry[] {
   for (const [id, rows] of groups) {
     if (!rows.some((row) => LISTED.has(row.kind))) continue
     rows.sort((a, b) => a.createdAt - b.createdAt)
-    const replies = rows.filter((row) => row.kind === 'agent' || row.kind === 'report' || (row.kind === 'helper' && metaOf(row)['side'] === true))
-    const lastReplyAt = replies.reduce((latest, row) => {
-      const ended = metaOf(row)['endedAt']
-      return Math.max(latest, row.kind === 'helper' ? (typeof ended === 'number' ? ended : 0) : row.createdAt)
-    }, 0)
+    const lastReplyAt = rows.filter((row) => row.kind === 'agent' || row.kind === 'report').reduce((latest, row) => Math.max(latest, row.createdAt), 0)
     out.push({
       id,
       title: titleOf(rows),
@@ -94,7 +90,7 @@ export function chatStatus(
   openCards = 0,
 ): ChatStatus {
   if (openCards > 0 || (run !== undefined && run.waiting.length > 0)) return 'waiting'
-  if (run !== undefined && (run.running || run.alongside > 0)) return 'working'
+  if (run !== undefined && run.running) return 'working'
   if (!open && entry.lastReplyAt > seenAt) return 'unread'
   return 'idle'
 }
@@ -109,23 +105,4 @@ export const STATUS_LABEL: Record<ChatStatus, string> = {
 /** The chat's name for its header: a branch's title, else its first message. */
 export function chatTitleOf(rows: ChatItem[]): string {
   return titleOf(rows)
-}
-
-/** A separate run started from a message sent while the chat was busy: shown in the thread as its own block. */
-export function isSideRun(item: ChatItem): boolean {
-  return item.kind === 'helper' && metaOf(item)['side'] === true
-}
-
-/** Which way a busy message went, in plain words, or '' for an ordinary message. */
-export function routeLine(item: ChatItem): string {
-  const meta = metaOf(item)
-  const route = metaText(meta, 'route')
-  if (route === 'pending') return 'Reading this next to the current task'
-  if (route === 'join') return 'Added to the current task'
-  if (route === 'alongside') {
-    return metaText(meta, 'routeWhy') === 'slow'
-      ? 'Started alongside, because the current step was taking a while'
-      : 'Started alongside as its own job'
-  }
-  return ''
 }

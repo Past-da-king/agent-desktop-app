@@ -42,6 +42,8 @@ export interface PromptInput {
   helperModels?: Array<{ name: string; goodFor: string }>
   /** False when the agent runs on the person's plan without helpers: it does the work itself. */
   canDelegate?: boolean
+  /** The main chat's agent: the hard cap on tool calls a turn (runtime/budget.ts). Absent for every other agent. */
+  toolCap?: number
   /** What the environment scan found. When absent, the block is left out. */
   environment?: EnvironmentReport | null
   /** The user's profiles, for the main agent's PROFILES section. When absent, the section is left out. */
@@ -223,6 +225,21 @@ export const MEMORY_CARE = [
 ]
 
 /** How the main agent hears a change to the standing instructions (24 Oct 2026). */
+/** A message sent while the agent works reaches it at its next step, as its own message (runner.ts handToRun). */
+export const MID_TASK_LINE =
+  "- The user may message you mid-task. Fold it into what you're doing, or delegate it to a helper if it's separate work."
+/** The same for an agent with no helpers. */
+export const MID_TASK_SOLO_LINE = "- The user may message you mid-task. Fold it into what you're doing."
+
+/** The main agent's hard cap, as the prompt states it (runtime/budget.ts enforces it). */
+export function capLine(max: number): string {
+  return `- HARD LIMIT: at most ${max} tool calls per turn, counting every call (memory and tasks too). After that every call is refused except delegate and the helper_* tools, so anything that needs more than a few calls goes to helpers from the start, with what you already know in the brief.`
+}
+
+/** The fork helper (delegate withContext), discouraged on purpose. */
+export const FORK_LINE =
+  "- A fork helper (withContext true on a delegate task) starts with this conversation so far. Rarely needed: it costs context and usage. Prefer a normal helper with a precise brief; fork only when the job truly needs the whole conversation."
+
 export const RULES_LINE =
   '- "Update the system prompt: X", "add a rule", "from now on always (or never) X": that is a standing instruction for every agent. Do it yourself with prompt_rules add (a short instruction, in their meaning, with the reason), or edit or remove the one it changes. No approval needed. Every agent follows it from its next run. A pause or stop decision ("pause X") is recorded at once with prompt_rules pause, so every device and running job hears it; "resume X" is prompt_rules resume.'
 
@@ -289,6 +306,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push("- Before anything goes out in the user's name, costs money, or deletes something: request_approval with the exact content. Never skip this.")
     lines.push('- Anything long (research, a comparison, a plan): put it in a REPORT with the report tool and say only the one-line takeaway in the chat.')
     if (input.role !== 'routine') lines.push(FOCUS_LINE)
+    if (input.role !== 'routine') lines.push(MID_TASK_SOLO_LINE)
     lines.push('')
   } else if (main) {
     lines.push('YOUR JOB')
@@ -310,9 +328,11 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push(
       '- BIG ASKS ("start this project", "handle this for Acme"): stay at the level of ideas. Break it into a few parts, delegate each part to a helper in the profile whose accounts and logins fit the work (an Acme profile for Acme work; make one with profile_create if none fits), and say in one line what you set going. When results come in, report where everything is at in one short status (done, in progress, blocked and why), never a wall.',
     )
+    if (input.toolCap !== undefined) lines.push(capLine(input.toolCap))
     lines.push(
       '- After delegating, tell the user in one short line what you set going, then end your turn. Never wait for helpers. The user can keep talking to you while they work, and anything new they ask for goes to another helper.',
     )
+    if (input.role !== 'routine') lines.push(MID_TASK_LINE)
     lines.push(
       '- A helper\'s result arrives as a message starting "[Helper #" (or "[Helpers finished" for a group). Check it against what the user wanted. If it is right, tell the user the outcome (short, lead with the answer, name sources) and save anything durable to memory. If it is wrong or thin, delegate again with a sharper brief. Never paste a raw dump.',
     )
@@ -358,6 +378,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push(
       '- Fit the brief to that model: give the goal, all the context and what to bring back, plus the steps in order if the job is fiddly.',
     )
+    lines.push(FORK_LINE)
     if (input.profiles !== undefined && input.profiles.length > 0) {
       lines.push('')
       lines.push(...profileLines(input.profiles, input.learnedNames))

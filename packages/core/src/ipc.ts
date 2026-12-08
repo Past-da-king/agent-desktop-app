@@ -1254,12 +1254,12 @@ export interface ChatRunInfo {
   running: boolean
   /** Card ids in this chat that wait for the person. */
   waiting: string[]
-  /** Separate runs started from this chat (a different job sent while it was busy) that are still working. */
+  /**
+   * Always 0 since 8 Dec 2026: nothing runs alongside a chat any more (a message sent while it works goes to the
+   * running agent). Kept because older devices read it.
+   */
   alongside: number
 }
-
-/** Which way a message sent while the agent was busy went. */
-export type BusyRoute = 'join' | 'alongside'
 
 export interface RunState {
   running: boolean
@@ -2147,11 +2147,11 @@ export interface AgentApi {
     stop(chat?: string): Promise<void>
     /** One chat's run and cards; with no chat, whether any chat is running and every waiting card. */
     state(chat?: string): Promise<RunState>
-    /** Every chat that is running, waiting or has work going alongside. */
+    /** Every chat that is running or waiting. */
     states(): Promise<ChatRunInfo[]>
     /**
      * A new chat holding the history of `itemId`'s chat up to and including that message. Returns the new chat id.
-     * The old chat is left as it was.
+     * The old chat is left as it was. Project chats only: a message of the main chat is refused.
      */
     branch(itemId: string): Promise<string>
     /** Answer a `question` card. */

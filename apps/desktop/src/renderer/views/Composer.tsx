@@ -478,7 +478,7 @@ export const Composer = memo(
               className="send"
               onClick={send}
               aria-label={running ? 'Send while it works' : 'Send'}
-              title={running ? 'Send. About this job, it joins in; something else, it runs alongside.' : 'Send'}
+              title={running ? 'Send. Your agent gets it at its next step.' : 'Send'}
               disabled={text.trim() === '' && attachments.length === 0 && !dictatingHere}
             >
               <Icon name="arrow" size={22} />

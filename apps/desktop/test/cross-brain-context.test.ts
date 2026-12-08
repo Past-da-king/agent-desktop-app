@@ -48,7 +48,6 @@ function brain(name: string, reply: (prompt: string) => string, steps: Array<{ t
     tools: buildToolset({ store }),
     providerFactory: () => null,
     timeZone: 'UTC',
-    classifier: null,
     cli,
   })
   cleanups.push(() => runner.dispose())
