@@ -136,7 +136,7 @@ describe('who a main-chat row is for', () => {
   it('the runner writes background on the steps of a turn that answers another agent, and nothing on his own turn\'s', async () => {
     const { store, runner } = await rig((body) => {
       if (!afterTool(body)) return { toolCalls: [{ name: 'lookup', input: {} }] }
-      return { text: JSON.stringify(body).includes('What is new') ? 'Here is what is new.' : 'Noted.' }
+      return { text: JSON.stringify(body).includes('What is new') ? 'Here is what is new.' : 'QUIET' }
     }, () => [lookup])
     await runner.deliver('[Helper #h1 "Build" finished] The build is ready.')
     await idle(runner, MAIN_CHAT)
@@ -151,8 +151,59 @@ describe('who a main-chat row is for', () => {
     expect(later.every((each) => metaOf(each)['visibility'] === undefined)).toBe(true)
     const drawn = splitThreadRows(all, MAIN_CHAT).foreground
     expect(drawn.map((each) => each.text)).toContain('Here is what is new.')
-    expect(drawn.map((each) => each.text)).not.toContain('Noted.')
+    expect(all.map((each) => each.text)).not.toContain('QUIET')
     expect(drawn.some((each) => first.some((old) => old.id === each.id))).toBe(false)
+  })
+})
+
+describe('a background turn\'s final words reach him (8 Dec 2026)', () => {
+  it('the final reply to a helper\'s result is shown and rings once; the words before it stay background', async () => {
+    const { store, runner, replies } = await rig((body) => {
+      if (!afterTool(body)) return { text: 'Checking the result.', toolCalls: [{ name: 'lookup', input: {} }] }
+      return { text: 'The release went live at 15:30.' }
+    }, () => [lookup])
+    await runner.deliver('[Helper #h1 "Release" finished] Deployed 3efa13f5b, healthy.')
+    await idle(runner, MAIN_CHAT)
+    const all = await store.list('chat_item')
+    const final = all.find((each) => each.text === 'The release went live at 15:30.')
+    expect(final).toBeDefined()
+    expect(metaOf(final!)['visibility']).toBe('foreground')
+    expect(metaOf(final!)['userFacing']).toBe(true)
+    expect(isReplyToHim(final!)).toBe(true)
+    const drawn = splitThreadRows(all, MAIN_CHAT).foreground.map((each) => each.text)
+    expect(drawn).toContain('The release went live at 15:30.')
+    expect(drawn).not.toContain('Checking the result.')
+    expect(drawn.some((text) => text.includes('[Helper #'))).toBe(false)
+    expect(replies).toEqual([{ chat: MAIN_CHAT, body: 'The release went live at 15:30.' }])
+  })
+
+  it('QUIET writes nothing and rings nothing', async () => {
+    const { store, runner, replies } = await rig(() => ({ text: 'Quiet.' }))
+    await runner.deliver('[Helper #h2 "Inbox" finished] Nothing new.')
+    await idle(runner, MAIN_CHAT)
+    const agentRows = (await store.list('chat_item')).filter((each) => each.kind === 'agent')
+    expect(agentRows).toEqual([])
+    expect(replies).toEqual([])
+  })
+
+  it('after message_user the background final words stay background, so he is told once', async () => {
+    const { store, runner, replies } = await rig((body) => {
+      if (!afterTool(body)) return { toolCalls: [{ name: 'message_user', input: { text: 'The email went to Londa at 15:07.' } }] }
+      return { text: 'Told him about the email.' }
+    })
+    await runner.deliver('[Helper #h3 "Email" finished] Sent at 15:07.')
+    await idle(runner, MAIN_CHAT)
+    const all = await store.list('chat_item')
+    const drawn = splitThreadRows(all, MAIN_CHAT).foreground.map((each) => each.text)
+    expect(drawn).toContain('The email went to Londa at 15:07.')
+    expect(drawn).not.toContain('Told him about the email.')
+    expect(replies).toEqual([{ chat: MAIN_CHAT, body: 'The email went to Londa at 15:07.' }])
+  })
+
+  it('knows QUIET only as the whole reply', async () => {
+    const { isQuietReply } = await import('../src/main/runtime/runner')
+    for (const text of ['QUIET', 'quiet', '[QUIET]', '(quiet)', 'Quiet.', ' QUIET \n']) expect(isQuietReply(text)).toBe(true)
+    for (const text of ['Quiet day, nothing sent.', 'QUIET: the build failed', '']) expect(isQuietReply(text)).toBe(false)
   })
 })
 
@@ -276,7 +327,8 @@ describe('the prompts', () => {
     expect(project).not.toContain('BACKGROUND WORK')
     const main = buildSystemPrompt({ ...base, role: 'main', projectNames: ['Example'] })
     expect(main).toContain('BACKGROUND WORK')
-    expect(main).toContain('Tell the user only what matters to them, with message_user')
+    expect(main).toContain('Your FINAL reply to such a message is shown to the user')
+    expect(main).toContain('make your final reply exactly QUIET')
     expect(main).toContain('When the user asks what is happening')
     expect(main).not.toContain('YOUR TASK')
   })

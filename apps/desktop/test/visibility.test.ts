@@ -159,9 +159,10 @@ describe('the flag is written where the row is written', () => {
     await waitFor(() => asked.some((body) => body.includes('The evidence went to 539B and the log is clean.')))
     const reply = await waitFor(async () => (await store.list('chat_item')).find((item) => item.kind === 'agent' && item.text.includes('539B')))
     expect(reply).toBeDefined()
-    // An answer to another agent stays background, even though the model still receives and answers it.
-    expect(metaOf(reply as ChatItem)['visibility']).toBe('background')
-    expect(rowVisibility(reply as ChatItem)).toBe('background')
+    // The final answer to another agent's report is what he is told (8 Dec 2026): shown and flagged as written for him.
+    const shown = await waitFor(async () => (await store.list('chat_item')).find((item) => item.id === (reply as ChatItem).id && metaOf(item)['surfaced'] === true))
+    expect(metaOf(shown as ChatItem)['visibility']).toBe('foreground')
+    expect(rowVisibility(shown as ChatItem)).toBe('foreground')
   })
 })
 
@@ -273,12 +274,13 @@ describe('main-chat turn audience', () => {
     expect(threadRowsOf(all, MAIN_CHAT).map(x => x.id)).toEqual(['u'])
   })
 
-  it('stores the response origin, hides background replies, and foregrounds his next answer', async () => {
+  it('stores the response origin, shows a background turn\'s final reply as written for him, and foregrounds his next answer', async () => {
     const { store, runner } = await runnerOn()
     await runner.deliver('[Helper #test "Build" finished] Ready.')
     await waitFor(() => !runner.state(MAIN_CHAT).running)
     const reply = (await store.list('chat_item')).find(x => x.kind === 'agent')!
-    expect(metaOf(reply)['visibility']).toBe('background')
+    expect(metaOf(reply)['visibility']).toBe('foreground')
+    expect(metaOf(reply)['surfaced']).toBe(true)
     expect(typeof metaOf(reply)['replyTo']).toBe('string')
     await runner.send('What is ready?')
     await waitFor(() => !runner.state(MAIN_CHAT).running)
@@ -305,12 +307,12 @@ it('message_user explicitly addresses the person during a background turn withou
 })
 
 
-it('a background message delivered with an in-flight tool result marks the next reply as background', async () => {
+it('a background message delivered with an in-flight tool result: the next reply is background, and QUIET leaves nothing', async () => {
   let entered = false
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const tool: Tool = { spec: { name: 'hold', description: 'Hold the tool result', schema: { type: 'object', properties: {} } }, run: async () => { entered = true; await gate; return 'Done' } }
-  const { store, runner } = await runnerOn((_body, n) => n === 0 ? { toolCalls: [{ name: 'hold', input: {} }] } : { text: 'Correct, one deployer only.' }, [tool])
+  const { store, runner } = await runnerOn((_body, n) => n === 0 ? { toolCalls: [{ name: 'hold', input: {} }] } : n === 1 ? { text: 'Correct, one deployer only.', toolCalls: [{ name: 'hold', input: {} }] } : { text: 'QUIET' }, [tool])
   const sent = runner.send('Ship it')
   await waitFor(() => entered)
   await runner.deliver('[Helper #test "Build" finished] One deployer.')
@@ -321,4 +323,5 @@ it('a background message delivered with an in-flight tool result marks the next 
   const reply = rows.find(x => x.kind === 'agent')!
   expect(metaOf(reply)['visibility']).toBe('background')
   expect(threadRowsOf(rows, MAIN_CHAT).some(x => x.id === reply.id)).toBe(false)
+  expect(rows.some(x => x.text === 'QUIET')).toBe(false)
 })

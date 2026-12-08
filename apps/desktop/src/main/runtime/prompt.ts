@@ -161,8 +161,10 @@ export function projectsMainLines(names: string[]): string[] {
  */
 export const BACKGROUND_WORK_LINES: readonly string[] = [
   'BACKGROUND WORK',
-  '- Messages from project chats ("[From project"), helpers ("[Helper #"), routines and the app are for you, not for the user: they do not see them, and your replies to them stay in the background too.',
-  '- Tell the user only what matters to them, with message_user: a result they asked for, a decision only they can make, a real problem. One short message in your own words, never a relay of the report. If nothing matters to them, act on it (save to memory, tick the task, hand out the next step) and say nothing to them.',
+  '- Messages from project chats ("[From project"), helpers ("[Helper #"), routines and the app are for you, not for the user: they do not see them.',
+  '- Your FINAL reply to such a message is shown to the user in the main chat and notifies them. Make it the one short message that matters to them: a result they asked for, a decision only they can make, a real problem, in your own words, never a relay of the report. What you say before your final reply stays in the background.',
+  '- If nothing in it matters to them, act on it (save to memory, tick the task, hand out the next step) and make your final reply exactly QUIET. Nothing reaches them. Never write "nothing new for you" or similar: say QUIET.',
+  '- message_user tells them something at once, in the middle of your work. If you used it, end with QUIET so they are not told twice.',
   '- When the user asks what is happening, or how something is going, give them the detail: project_list, helpers_status and what the reports said.',
 ]
 

@@ -335,6 +335,13 @@ interface ChatLine {
   lastSaid: string
   /** Audience of the model turn's input; background joins do not become replies to the person. */
   replyVisibility?: ChatVisibility
+  /**
+   * A main-chat turn answering another agent: its newest words (row id and text). When the turn ends they are shown
+   * to him and ring once (8 Dec 2026), unless the agent already told him with message_user.
+   */
+  backgroundSaid?: { id: string; text: string }
+  /** The agent addressed him itself this turn (message_user): its background words then stay background. */
+  toldHim?: boolean
   replyTo?: string
   audienceReady?: Promise<void>
   sentToMain: string[]
@@ -1532,6 +1539,8 @@ export class Runner {
     if (this.disposing) return
     line.running = true
     line.lastSaid = ''
+    delete line.backgroundSaid
+    line.toldHim = false
     line.sentToMain = []
     line.blockedTasks.clear()
     // What he asked for last: the commit title of the turn's work (gitEnd).
@@ -1607,6 +1616,8 @@ export class Runner {
       // The turn is over: its tabs close after a few idle minutes, unless the next turn browses again first.
       runEnded(browserOwnerOf('main', line.chat), MAIN_IDLE_MS)
       this.emitFor(line.chat, error === undefined ? { type: 'run_finished' } : { type: 'run_finished', error })
+      // A main-chat turn that answered another agent: its last words are what he is told (8 Dec 2026).
+      if (error === undefined && line.chat === MAIN_CHAT && !controller.signal.aborted) await this.surfaceBackgroundReply(line)
       // A turn that finished with a reply while the window was not in front of the person says so once.
       if (error === undefined) this.announceReply(line.chat)
       // Messages that landed in the last instant of the run, or while it was being stopped, still get an answer.
@@ -2271,10 +2282,21 @@ export class Runner {
         const line = this.line(chat)
         await line.audienceReady
         const visibility = event.userFacing === true ? 'foreground' : line.replyVisibility ?? 'foreground'
+        // A turn answering another agent with nothing for him says QUIET: nothing is written, nothing rings.
+        if (chat === MAIN_CHAT && visibility === 'background' && isQuietReply(event.text)) {
+          // QUIET is the turn's last word for him: what it said before stays background too.
+          delete line.backgroundSaid
+          return
+        }
         const audience = chat === MAIN_CHAT ? { visibility, replyTo: line.replyTo ?? '', ...(event.userFacing === true ? { userFacing: true } : {}) } : {}
-        await this.store.upsert('chat_item', { kind: 'agent', text: event.text, meta: JSON.stringify({ ...chatTag(chat), ...audience }) })
+        const said = await this.store.upsert('chat_item', { kind: 'agent', text: event.text, meta: JSON.stringify({ ...chatTag(chat), ...audience }) })
         // Only a reply addressed to the person may announce a finished main-chat turn.
         if (chat !== MAIN_CHAT || visibility === 'foreground') line.lastSaid = event.text
+        if (chat === MAIN_CHAT) {
+          if (event.userFacing === true) line.toldHim = true
+          if (visibility === 'background') line.backgroundSaid = { id: said.id, text: event.text }
+          else delete line.backgroundSaid
+        }
         this.emitFor(chat, { type: 'chat_changed' })
         return
       }
@@ -2367,6 +2389,26 @@ export class Runner {
   }
 
   /** Merge fields into a row's meta. An empty string removes the field. */
+  /**
+   * The final words of a main-chat turn that answered another agent (a helper's result, a project's report, a routine)
+   * are shown to him and ring once (8 Dec 2026). They used to stay background unless the agent called message_user,
+   * and on the server it never did: 53 of its answers in one day ("the release went live", "the email went to Londa")
+   * were hidden from his chat, and the only copy he saw was a notification. The agent says QUIET when nothing in the
+   * report matters to him; its words before the last stay background. Never throws.
+   */
+  private async surfaceBackgroundReply(line: ChatLine): Promise<void> {
+    const said = line.backgroundSaid
+    delete line.backgroundSaid
+    if (said === undefined || line.toldHim === true || said.text.trim() === '') return
+    try {
+      await this.patchMeta(said.id, { visibility: 'foreground', userFacing: true, surfaced: true })
+      line.lastSaid = said.text
+      this.emitFor(MAIN_CHAT, { type: 'chat_changed' })
+    } catch {
+      // The words stay in the data; a row that cannot be patched must not take the turn's end down.
+    }
+  }
+
   private async patchMeta(id: string, patch: Record<string, unknown>): Promise<void> {
     const row = await this.store.get('chat_item', id)
     if (row === null) return
@@ -2892,6 +2934,15 @@ export function toolStepLabel(name: string): string {
 
 function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}...`
+}
+
+/**
+ * The main agent's way to say nothing to him when a report from another agent holds nothing for him: its whole reply
+ * is the word QUIET (any case, with or without brackets or a full stop). A reply that only starts with it is words.
+ */
+export const QUIET_REPLY = 'QUIET'
+export function isQuietReply(text: string): boolean {
+  return /^[\[(]?\s*quiet\s*[\])]?[.!]?$/i.test(text.trim())
 }
 
 /** How long the same words count as the note already in the chat (a reply and its notify_user, one message). */
