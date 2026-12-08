@@ -293,7 +293,6 @@ export class DevicesService {
             },
           }
         },
-        logSeq: () => this.deps.store.logSeq?.() ?? 0,
         callRpc: (session, method, args) => {
           if ((method === 'chat.send' || method === 'chat.sendOnce') && !this.deps.ready()) {
             session.close(4011, 'this brain is not ready')

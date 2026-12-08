@@ -1152,6 +1152,11 @@ export interface DataChange {
    * re-read on every sync burned a core, 28 Oct 2026). Absent: the list really must be read again.
    */
   batch?: DataChange[]
+  /**
+   * The change-log seq a linked device may resume from once it has applied this change (data.since): every change
+   * at or below it has been announced by now. Absent on an event that gives no such point (a reset to read afresh).
+   */
+  seq?: number
 }
 
 /** The rows a list query narrows to (Store.listWhere); every field is optional. */

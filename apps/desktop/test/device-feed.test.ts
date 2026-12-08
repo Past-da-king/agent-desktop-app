@@ -270,6 +270,43 @@ describe('a linked phone on mobile data', () => {
     }
   })
 
+  it('each live event carries its own change seq, and a sync page of 60 rows reaches the phone row by row, not as a reset', async () => {
+    const phone = await link()
+    try {
+      await phone.call('device.prefs', { v: 2, metered: true, helpers: false })
+      phone.events.length = 0
+      const other = new Store(join(dir, 'other.db'))
+      try {
+        for (let i = 0; i < 60; i += 1) await other.upsert('chat_item', { kind: 'agent', text: `from the PC ${i}`, meta: '{}', createdAt: Date.now() + i })
+        await store.applyRemote(other.changesAfter(0, 100).changes, 'pc')
+      } finally {
+        other.close()
+      }
+      await sleep(400)
+      const data = phone.events.filter((e) => e.name === EVENTS.data).map((e) => e.payload as { reset?: boolean; row?: { text: string }; seq?: number })
+      expect(data.some((d) => d.reset === true)).toBe(false)
+      expect(data.map((d) => d.row?.text)).toEqual(Array.from({ length: 60 }, (_, i) => `from the PC ${i}`))
+      // Only the last row of the page says where to resume: a link that drops halfway asks for the whole page again.
+      expect(data.slice(0, -1).every((d) => d.seq === undefined)).toBe(true)
+      expect(data[data.length - 1]?.seq).toBe(store.logSeq())
+      // And a single write afterwards carries its own seq.
+      phone.events.length = 0
+      const row = await store.upsert('chat_item', { kind: 'agent', text: 'one more', meta: '{}' })
+      await store.upsert('chat_item', { kind: 'activity', text: 'a step', meta: JSON.stringify({ helper: 'h1' }) })
+      await sleep(200)
+      const one = phone.events.filter((e) => e.name === EVENTS.data).map((e) => e.payload as { row?: { id: string }; seq?: number })
+      expect(one).toHaveLength(1)
+      expect(one[0]?.row?.id).toBe(row.id)
+      expect(one[0]?.seq).toBe(store.logSeq() - 1)
+      // A paged catch-up over the link.
+      const paged = (await phone.call('data.since', 0, { page: true, limit: 25 })) as { seq: number; more: boolean; changes: unknown[] }
+      expect(paged.changes).toHaveLength(25)
+      expect(paged.more).toBe(true)
+    } finally {
+      phone.close()
+    }
+  })
+
   it('a reconnect asks "since seq" and gets only what it missed, in a few KB; a seq it cannot use means read afresh', async () => {
     await seedChat()
     const phone = await link({ deflate: true })

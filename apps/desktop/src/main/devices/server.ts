@@ -12,7 +12,7 @@ import type { Duplex } from 'node:stream'
 import type { DataChange } from '@agent/core'
 
 import { EVENTS } from '../../shared/channels'
-import { cardsDelta, dropsChatNudge, rememberCards, shapeChange, type CardsSnapshot } from '../../shared/device-feed'
+import { cardsDelta, dropsChatNudge, phoneEvents, rememberCards, shapeChange, type CardsSnapshot } from '../../shared/device-feed'
 import { RPC_EVENTS } from '../../shared/rpc-methods'
 import { feedState } from './feed-state'
 import { ConnectionLog, peerOf } from './conn-log'
@@ -34,8 +34,6 @@ export interface DevicesServerOptions {
   self(): { id: string; facts: DeviceFacts }
   /** Runs one RPC call that no `addRpc` method answered (rpc.ts callAllowed). */
   callRpc(session: RpcSession, method: string, args: unknown[]): Promise<unknown>
-  /** The newest change-log seq, stamped on the data events a v2 phone hears so it can ask for what it missed. */
-  logSeq?(): number
   /** A device connected, said hello or went away. */
   onConnections?(): void
   /** A device was heard from (for lastSeen). */
@@ -200,22 +198,38 @@ export class DevicesServer implements DevicesHost {
     if (!RPC_EVENTS.has(channel)) return
     for (const session of this.sessions) {
       if (session.facts === null || session.facts.wakeOnly === true) continue
+      if (channel === EVENTS.data) {
+        for (const out of this.shapeData(session.deviceId, payload as DataChange)) session.event(channel, out)
+        continue
+      }
       const out = this.shape(session.deviceId, channel, payload)
       if (out !== undefined) session.event(channel, out)
     }
   }
 
+  /**
+   * The data events one device is sent for one change. A v2 phone keeps the newest `seq` it applied and asks
+   * data.since from there after a dropped link, so each event carries the seq the store gave that change
+   * (DataChange.seq: the point it may resume from), never the newest seq of the log when it is sent: that one passed
+   * over changes still on their way, and the phone never asked for them again (8 Dec 2026, a link dropped ~40
+   * times in three days). A batch is unrolled into its kept rows instead of a reset (device-feed.ts phoneEvents).
+   */
+  private shapeData(deviceId: string, change: DataChange): unknown[] {
+    const prefs = feedState.prefsOf(deviceId)
+    if (prefs.v < 2) {
+      if (change.batch !== undefined) return [shapeChange(change, prefs)]
+      if (change.seq === undefined) return [change]
+      const { seq: _seq, ...rest } = change
+      return [rest]
+    }
+    return phoneEvents(change, prefs)
+  }
+
   /** What one device is sent of an event (undefined: nothing). A device that sent no prefs hears it whole. */
   private shape(deviceId: string, channel: string, payload: unknown): unknown {
     const prefs = feedState.prefsOf(deviceId)
-    if (prefs.v < 2) return channel === EVENTS.data && (payload as DataChange).batch !== undefined ? shapeChange(payload as DataChange, prefs) : payload
+    if (prefs.v < 2) return payload
     if (channel === EVENTS.chat) return dropsChatNudge(payload, prefs) ? undefined : payload
-    if (channel === EVENTS.data) {
-      const shaped = shapeChange(payload as DataChange, prefs)
-      if (shaped === null) return undefined
-      const seq = this.options.logSeq?.()
-      return seq === undefined ? shaped : { ...shaped, seq }
-    }
     if (channel === EVENTS.helperCards) {
       if (prefs.metered && !prefs.helpers) return undefined
       const snapshot = payload as CardsSnapshot
