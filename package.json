@@ -17,7 +17,6 @@
     "dev": "npm run dev -w @agent/desktop",
     "dev:web": "npm run dev:web -w @agent/desktop",
     "shoot": "node scripts/shoot.mjs",
-    "gate": "bash scripts/gate.sh",
     "pack": "npm run pack -w @agent/desktop",
     "dist:win": "npm run dist:win -w @agent/desktop",
     "dist:mac": "npm run dist:mac -w @agent/desktop",

@@ -16,3 +16,6 @@ shots-*
 dist-headless/
 # run logs, never source
 *.out
+
+# screenshots the shoot scripts write
+shots-d/

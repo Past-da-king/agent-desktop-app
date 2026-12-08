@@ -1,20 +1,14 @@
-# Rules for the implementing agent
+# Rules for agents working in this repo
 
-You are building the Agent desktop app. Read `PLAN.md` first, then the one `tasks/Mx.md` file you were pointed at.
-Do only that milestone. Do not start the next one.
+This is the Agent desktop app and the headless server node (same code, built two ways). The Android app lives in
+the separate repo Past-da-king/agent. `PLAN.md` is the original architecture; the code is the source of truth now.
 
 ## How to work
-1. Read `PLAN.md` (whole) and your milestone file (whole) before writing code.
-2. Open the reference material the milestone names. `reference/` holds the Kotlin the TypeScript mirrors, and
-   `design/mockup.html` is the UI, to be ported not reinvented.
-3. Work in small steps. After each step run `npm run typecheck` (from the repo root). Fix errors before moving on.
-4. When the milestone's work is done, run the gate: `bash scripts/gate.sh Mx`. It must print `GATE Mx PASSED`.
-   If it fails, read the output, fix the cause, run it again. Do not edit anything under `scripts/` or `tasks/`
-   to make a gate pass. The gate is not yours to change.
-5. When the gate passes, commit: `git add -A && git commit -m "Mx: <short summary>"`.
-   The commit message has NO attribution lines (no "Co-Authored-By", no "Generated with"). Plain message only.
-6. Finish with a short report: what you built, what you could not finish (be honest), anything the next milestone
-   must know. Write it to `tasks/reports/Mx.md`.
+1. Branch from the integration branch, never commit straight to it. One change per branch.
+2. Work in small steps. After each step run `npm run typecheck` (from the repo root). Fix errors before moving on.
+3. Run the tests your change touches (`npx vitest run apps/desktop/test/<file>`), then the full `npm test` before you push.
+4. Every release is cut from the integration branch after the branch is merged, never from a side branch, so no
+   fix lives only on a device.
 
 ## Hard rules
 - TypeScript strict. No `any` unless a comment says why. No `// @ts-ignore`.
@@ -29,7 +23,6 @@ Do only that milestone. Do not start the next one.
 - The renderer talks to the main process ONLY through `window.agent` (see `packages/core/src/ipc.ts`). No `require`,
   no Node APIs, no direct network calls to AI providers from the renderer. `nodeIntegration` is false, `contextIsolation` is true.
 - All network calls to AI providers and the sync server happen in the main process (or in `@agent/core` called from it).
-- Port behaviour from the Kotlin references faithfully. If you must deviate, say why in a code comment and in your report.
 - Prefer boring, small, readable code. Match the style of files already in the repo.
 - Do not add dependencies that are not listed in `PLAN.md` without a one-line justification in your report.
 - Tests: vitest. Core logic gets unit tests. Do not mock what you can run for real (a local fake HTTP server beats a mocked fetch).
