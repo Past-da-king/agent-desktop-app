@@ -282,6 +282,8 @@ export interface HelperManagerDeps {
   /** Every helper works inside one profile. Without this, every helper is in General. */
   profiles?: ProfileLookup
   /** Learned app id -> name, for the helper's YOUR PROFILE line. */
+  /** The prompt's lines on his linked devices and that a helper acts on them too (DeviceToolHub.reachLine). */
+  devicesLine?: () => Promise<string>
   learnedNames?: () => Record<string, string>
   /** Turn leases (runtime/turns.ts): a helper cut off by a crash is sent back to work on the next start. */
   leases?: LeaseHook
@@ -620,6 +622,8 @@ export class HelperManager implements HelperHost {
   private readonly limitHits = new Map<string, number>()
   /** The app is quitting (shutdown): ends are left for the next start. */
   private closing = false
+  /** His devices for the helper prompt (deps.devicesLine). */
+  private readonly devicesLineOf: (() => Promise<string>) | undefined
   /** Runs whose end notice went out from this process (`id:key`), so a race can never send a second one. */
   private readonly noticed = new Set<string>()
   /** End notices restore held back until the runner's start-up repair is done (flushNotices). */
@@ -642,6 +646,7 @@ export class HelperManager implements HelperHost {
     this.git = deps.git ?? null
     this.profiles = deps.profiles ?? null
     this.learnedNames = deps.learnedNames ?? (() => ({}))
+    this.devicesLineOf = deps.devicesLine
     this.workerTools = deps.workerTools
     this.deliver = deps.deliver
     this.alongsideDone = deps.alongsideDone ?? (() => undefined)
@@ -3175,8 +3180,19 @@ export class HelperManager implements HelperHost {
         : { project: { id: project.id, name: project.name, description: project.description, path: project.path, profile: this.profiles?.find(project.profile)?.name ?? 'General' } }),
       learnedNames: this.learnedNames(),
       promptRules,
+      ...(await this.devicesLine()),
       ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
     })
+  }
+
+  /** His devices for the prompt; a failure to read them never stops a helper. */
+  private async devicesLine(): Promise<{ devicesLine?: string }> {
+    try {
+      const line = (await this.devicesLineOf?.()) ?? ''
+      return line === '' ? {} : { devicesLine: line }
+    } catch {
+      return {}
+    }
   }
 
   private generalProfile(): AgentProfileInfo {

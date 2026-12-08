@@ -27,7 +27,7 @@ import { originFromFacts, originLine, latestOrigin } from './origin'
 import { pinnedFetch } from './pinned-fetch'
 import { closeKeptAgents } from './socks'
 import { mergePeers, Replicator, registerSyncRoutes, type PeerTarget, type ReplicaStore } from './replicate'
-import type { DevicesHost, MessageOrigin } from './types'
+import type { DevicesHost, DeviceTool, DeviceToolResult, MessageOrigin } from './types'
 
 export interface DevicesSyncDeps {
   /** The local database (db.ts Store). */
@@ -47,6 +47,16 @@ export interface DevicesSyncDeps {
   noteBack: (chat: string, text: string, owner?: string) => void | Promise<void>
   /** This node's own tools other devices may use (s11): the helpers' toolset. Filtered by `shareGroups`. */
   localTools?: () => Tool[]
+  /**
+   * This node's lent tools as DevicesService runs them for a brain over the link (DeviceToolHost): what its own row
+   * lists, and how a command from a replicated row runs, so both ways run the same tools once.
+   */
+  lent?: {
+    catalogue: () => DeviceTool[]
+    run: (command: unknown) => Promise<DeviceToolResult>
+    /** The brain this node's link serves now, or null. */
+    servingTo: () => string | null
+  }
   /** Settings devicesShareGroups and devicesPreferred. */
   shareGroups?: () => Partial<Record<string, boolean>>
   preferred?: () => Partial<Record<string, string>>
@@ -169,6 +179,9 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
     ...(deps.imageDir === undefined ? {} : { imageDir: deps.imageDir }),
     // Another node counts as online while its replication link is up.
     reachable: (id) => replicator.status().some((link) => link.peer === id && link.ok),
+    // A phone another brain holds is reached through that brain while this node has a working link to one.
+    relayUp: () => replicator.status().some((link) => link.ok) || (deps.lent?.servingTo() ?? null) !== null,
+    ...(deps.lent === undefined ? {} : { lentCatalogue: deps.lent.catalogue }),
   })
   tools.attach(host)
   const transferRoot = deps.imageDir === undefined ? join(tmpdir(), 'agent-file-transfers', host.self().id) : join(dirname(deps.imageDir), 'file-transfers')
@@ -214,6 +227,7 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
     tools: local,
     ...(deps.shareGroups === undefined ? {} : { shareGroups: deps.shareGroups }),
     ...(deps.context === undefined ? {} : { context: deps.context }),
+    ...(deps.lent === undefined ? {} : { lent: deps.lent.run, servingTo: deps.lent.servingTo }),
   })
   runner.start()
 

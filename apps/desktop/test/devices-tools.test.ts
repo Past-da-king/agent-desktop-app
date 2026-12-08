@@ -198,7 +198,7 @@ describe('shared device tools: a phone', () => {
     const out = await hub.call('Test Phone', 'browser_open', { url: 'https://early.example' }, 'pc4')
     expect(Date.now() - started).toBeLessThan(1000)
     expect(out.state).toBe('waiting')
-    expect(out.text).toContain('offline, retrying')
+    expect(out.text).toMatch(/offline since \d\d:\d\d/)
     expect(out.text).toMatch(/queued since \d\d:\d\d/)
     const row = (await store.list('device_command'))[0]
     expect(row?.status).toBe('queued')
@@ -212,7 +212,7 @@ describe('shared device tools: a phone', () => {
     await waitFor(() => host.events.filter((e) => e.name === 'device.command').length === 1, 3000)
     host.connected.delete('dev_phone')
     await hub.refresh()
-    expect((await pending).text).toContain('offline, retrying')
+    expect((await pending).text).toMatch(/offline since \d\d:\d\d, so browser_open has not run/)
     host.connected.add('dev_phone')
     await hub.refresh()
     const sent = host.events.filter((e) => e.name === 'device.command').map((e) => (e.payload as { id: string }).id)

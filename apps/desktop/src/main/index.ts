@@ -1390,6 +1390,8 @@ async function startServices(win: BrowserWindow): Promise<void> {
   })
   const helpers: HelperManager = (helperManager = new HelperManager({
     acts,
+    // His devices and that a helper acts on them too (devices/device-tools.ts reachLine).
+    devicesLine: async () => (await devicesState.sync?.tools.reachLine()) ?? '',
     leases,
     dataDir: dir,
     store,
@@ -1556,6 +1558,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
       commands: () => devicesState.sync?.commands ?? null,
       transfers: () => devicesState.sync?.transfers ?? null,
       resolveTarget: async (ref, chat) => devicesState.sync?.tools.resolveFileTarget(ref, chat) ?? { error: 'Devices is off.' },
+      sendFile: async (path, target, name, chat) => (await devicesState.sync?.tools.sendFile(path, target, name, chat)) ?? { text: 'Transfers are unavailable while Devices is off.' },
       openLocal: (url) => {
         if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
       },
@@ -1611,6 +1614,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
       shellFor: (chat) => offloadWire?.shellFor(chat),
       selfOrigin: () => devicesState.sync?.selfOrigin() ?? null,
       originLine: async (chat) => (await devicesState.sync?.originLine(chat)) ?? '',
+      devicesLine: async () => (await devicesState.sync?.tools.reachLine()) ?? '',
     },
     presence,
     local: { get: (key) => store?.localValue(key) ?? null, set: (key, value) => store?.setLocalValue(key, value) },
