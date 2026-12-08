@@ -36,7 +36,9 @@ export function attachDevicesSync(service: DevicesService, deps: AttachDeps): ()
   const on = (): void => {
     if (sync === null) {
       const { pairedPass: _pairedPass, ...rest } = deps
-      sync = registerDevicesSync(service.host(), { ...rest, extraPeers, pass, onLinkState: () => service.linksChanged() })
+      // The tools this node lends run the same way whether a command comes over its link or as a synced row.
+      const lent = { catalogue: () => service.lentTools(), run: (command: unknown) => service.runTool(command), servingTo: () => service.servingTo() }
+      sync = registerDevicesSync(service.host(), { ...rest, extraPeers, pass, lent, onLinkState: () => service.linksChanged() })
     } else { sync.replicator.start(); sync.startTransfers() }
     devicesState.sync = sync
   }

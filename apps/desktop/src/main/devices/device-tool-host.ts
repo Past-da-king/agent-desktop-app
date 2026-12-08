@@ -24,6 +24,13 @@ const HUMAN_TOOLS = new Set(['request_approval', 'ask_user', 'browser_handoff'])
 /** Files up to this size travel inside the answer (base64); a bigger one is refused rather than half sent. */
 export const MAX_INLINE_FILE = 16 * 1024 * 1024
 const IMAGE_MARKER = /\[\[image:([^\]]+)]]/g
+/** The description length a receiving node keeps (device-tools.ts cleanTools), so both sides write the same row. */
+const MAX_DESCRIPTION = 600
+/**
+ * How long a command id is remembered. One command can reach this node twice: over its link to the brain (the
+ * device.command event) and as the replicated device_command row (DeviceToolRunner). It must run once.
+ */
+const RAN_TTL_MS = 30 * 60_000
 
 const FIXED_GROUPS: Record<string, ShareGroup> = {
   notify_user: 'notifications',
@@ -33,10 +40,17 @@ const FIXED_GROUPS: Record<string, ShareGroup> = {
   files_read: 'files',
   files_find: 'files',
   files_write: 'files',
+  // Tidying his folders from another device (the server holds the chat, the files are on his PC).
+  files_move: 'files',
   file_send: 'files',
   file_receive: 'files',
   shell_run: 'shell',
   run_code: 'shell',
+  // Working in his programs (agent-cursor/) acts on this computer as he would: it goes with the shell switch, so it
+  // is off until he lends this computer's shell.
+  screen_windows: 'shell',
+  screen_read: 'shell',
+  screen_act: 'shell',
 }
 
 const READ_ONLY = new Set(['browser_look', 'browser_read', 'browser_wait_for', 'files_list', 'files_read', 'files_find', 'file_send'])
@@ -133,6 +147,8 @@ function safeRead(path: string): Buffer | null {
 
 export class DeviceToolHost {
   private readonly own: Tool[]
+  /** Commands started here, by id, so a second delivery of one gets the first run's answer instead of a second run. */
+  private readonly ran = new Map<string, { at: number; result: Promise<DeviceToolResult> }>()
 
   constructor(private readonly deps: DeviceToolHostDeps) {
     this.own = fileTools(deps.inbox)
@@ -153,17 +169,31 @@ export class DeviceToolHost {
   catalogue(): DeviceTool[] {
     return [...this.available().values()].map(({ tool, group }) => ({
       name: tool.spec.name,
-      description: tool.spec.description,
+      description: tool.spec.description.slice(0, MAX_DESCRIPTION),
       params: tool.spec.schema as Record<string, unknown>,
       group: group as DeviceToolGroup,
       readOnly: READ_ONLY.has(tool.spec.name),
     }))
   }
 
-  /** Runs one command. Never throws: every failure is an answer the brain can read. */
-  async run(raw: unknown): Promise<DeviceToolResult> {
+  /**
+   * Runs one command. Never throws: every failure is an answer the brain can read. The same command id twice (the
+   * link and the replicated row both brought it, or the brain sent it again after a reconnect) runs once: the second
+   * caller gets the first run's answer.
+   */
+  run(raw: unknown): Promise<DeviceToolResult> {
     const command = toolCommand(raw)
-    if (command === null) return { ok: false, error: 'That is not a tool command.' }
+    if (command === null) return Promise.resolve({ ok: false, error: 'That is not a tool command.' })
+    const now = Date.now()
+    for (const [id, entry] of this.ran) if (now - entry.at > RAN_TTL_MS) this.ran.delete(id)
+    const before = this.ran.get(command.id)
+    if (before !== undefined) return before.result
+    const result = this.runOnce(command)
+    this.ran.set(command.id, { at: now, result })
+    return result
+  }
+
+  private async runOnce(command: DeviceToolCommand): Promise<DeviceToolResult> {
     const found = this.available().get(command.tool)
     if (found === undefined) return { ok: false, error: `${command.tool} is not shared on this device.` }
     const limit = HUMAN_TOOLS.has(command.tool) || found.group === 'browser' ? BROWSER_DEADLINE_MS : DEFAULT_DEADLINE_MS

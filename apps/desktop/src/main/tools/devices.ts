@@ -24,6 +24,8 @@ export interface DeviceToolDeps {
   commands: () => DeviceCommands | null
   transfers?: () => TransferSender | null
   resolveTarget?: (ref: string, chat: string) => Promise<{ id: string; name: string } | { error: string }>
+  /** Puts the file on that device (DeviceToolHub.sendFile): the transfer queue for a phone, one message for a PC. */
+  sendFile?: (path: string, target: string, name: string, chat: string) => Promise<{ text: string }>
   /** Opens a link in the person's own browser on this computer. */
   openLocal: (url: string) => void
 }
@@ -64,8 +66,8 @@ function sendFileTool(deps: DeviceToolDeps): Tool {
     spec: {
       name: 'send_file',
       description:
-        'Send a file on this computer to the device the user is using right now (their phone when they wrote from it). It lands in their downloads. When they are on this computer, the file is already here: give them its path.',
-      schema: schema(['path'], { path: str('Full path of the file on this computer'), name: str('File name to show, optional'), device: str('Optional linked device name or id') }),
+        'Send a file on this computer to the user: to the device they are using right now (their phone when they wrote from it), or to the linked device you name (their phone, or their PC: it lands in its received files). When they are on this computer, the file is already here: give them its path.',
+      schema: schema(['path'], { path: str('Full path of the file on this computer'), name: str('File name to show, optional'), device: str('Optional linked device name or id (their phone or PC)') }),
     },
     run: async (input, ctx) => {
       const path = typeof input['path'] === 'string' ? input['path'].trim() : ''
@@ -82,6 +84,8 @@ function sendFileTool(deps: DeviceToolDeps): Tool {
         if (found === null) return explicit === '' ? `The user is on this computer, so the file is already here: ${path}` : 'Could not find the requested device.'
         if ('error' in found) return found.error
         if (found.id === deps.selfId()) return `The user is on this computer, so the file is already here: ${path}`
+        // The hub knows how each device takes a file: a phone through the transfer queue, a PC over its link here.
+        if (deps.sendFile !== undefined) return (await deps.sendFile(path, found.id, name, chat)).text
         try {
           const transfer = await transfers.enqueue(path, found.id, name)
           void transfers.tick?.().catch(() => undefined)

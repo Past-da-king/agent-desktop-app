@@ -16,9 +16,9 @@ import { compareDeviceOrder } from '@agent/core'
  * The agent waits up to the deadline (120 s, browser 600 s). A result that comes later is posted to the chat.
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, extname, isAbsolute, join } from 'node:path'
 
 import {
   MAIN_CHAT,
@@ -38,7 +38,7 @@ import { listWhere, type DataStore } from '../runtime/data'
 import { OPEN_STATUSES } from './commands'
 import { latestOrigin } from './origin'
 import { MAIN_IDLE_MS, runEnded } from '../browser/run-tabs'
-import type { DeviceTool, DeviceToolGroup, DevicesHost } from './types'
+import type { DeviceTool, DeviceToolGroup, DeviceToolResult, DevicesHost } from './types'
 import { appNow } from '../clock/app-clock'
 
 export const TOOL_GROUPS: readonly DeviceToolGroup[] = ['browser', 'notifications', 'files', 'shell', 'approval', 'phone', 'location', 'other']
@@ -78,8 +78,12 @@ export const OFFLINE_STATUS_MS = 25_000
  * Its row's lastSeen is refreshed about once a minute while it talks to us (devices/service.ts seen).
  */
 export const HEARD_MS = 150_000
+/** How often a device connected here has its row's lastSeen refreshed (well inside HEARD_MS). */
+const SEEN_EVERY_MS = 60_000
 const MAX_RESULT_CHARS = 1_500_000
 const MAX_TEXT_TO_AGENT = 12_000
+/** A file to another computer travels in one message over its link (the link takes 48 MB; base64 adds a third). */
+export const MAX_NODE_FILE = 16 * 1024 * 1024
 /** Work that is slow or heavy on a phone: a phone is the last choice for it. */
 const HEAVY: ReadonlySet<DeviceToolGroup> = new Set(['browser', 'shell', 'files'])
 
@@ -172,6 +176,14 @@ export interface DeviceToolHubDeps {
   selfId: () => string
   /** This node's own tools that others may use (already filtered by its share switches), run in place for "self". */
   localTools?: () => Tool[]
+  /**
+   * What this node lends others as its hello says it (DeviceToolHost.catalogue). When given, this node's own row
+   * carries exactly that list: the brain it links to writes the same row from that hello, and two different lists
+   * used to overwrite each other every few seconds.
+   */
+  lentCatalogue?: () => DeviceTool[]
+  /** A working link to another brain right now: a phone that brain holds is reached through it (its row replicates). */
+  relayUp?: () => boolean
   /** This node's share switches (settings devicesShareGroups). */
   shareGroups?: () => Partial<Record<string, boolean>>
   /** Preferred device per group (settings devicesPreferred). */
@@ -184,7 +196,7 @@ export interface DeviceToolHubDeps {
    * No owner (a row from an older version): the chat.
    */
   noteBack: (chat: string, text: string, owner?: string) => void | Promise<void>
-  /** Where pictures from devices are saved, so the model can see them ([[image:path]]). */
+  /** Where pictures from devices are saved, so the model can see them ([[image:path]]). Files pulled from devices go next to it. */
   imageDir?: string
   /** Tests shorten how long the agent waits; the device still gets the real deadline. */
   waitMs?: number
@@ -222,6 +234,13 @@ export class DeviceToolHub {
   private seenOnce = false
   /** Devices seen connected at the last refresh, to spot a reconnect. */
   private readonly wasConnected = new Set<string>()
+  /**
+   * When a device's link here closed (it was connected at one refresh and not at the next). His PC links out to the
+   * server; once that link is gone the server must not count the PC online for minutes on an older lastSeen.
+   */
+  private readonly lostAt = new Map<string, number>()
+  /** Each device row as the last refresh read it: a long wait asks about that, not the row it started with. */
+  private readonly latest = new Map<string, DeviceRow>()
 
   constructor(private readonly deps: DeviceToolHubDeps) {
     this.now = deps.now ?? appNow
@@ -276,15 +295,25 @@ export class DeviceToolHub {
     const first = !this.seenOnce
     this.seenOnce = true
     for (const row of rows) {
-      const connected = row.id !== this.deps.selfId() && this.host?.isConnected(row.id) === true
+      this.latest.set(row.id, row)
+      const connected = row.id !== this.deps.selfId() && this.linked(row.id)
       const returned = connected && !this.wasConnected.has(row.id) && !first
-      if (connected) this.wasConnected.add(row.id)
-      else this.wasConnected.delete(row.id)
+      // Its link here just closed: from now it counts as away until it is heard from again (isOnline).
+      if (!connected && this.wasConnected.has(row.id)) this.lostAt.set(row.id, this.now())
+      if (connected) {
+        this.wasConnected.add(row.id)
+        this.lostAt.delete(row.id)
+      } else this.wasConnected.delete(row.id)
       if (returned) await this.resendSent(row.id).catch(() => undefined)
+      // A device connected here is seen here: its row says so about once a minute, so the other nodes (a PC that
+      // reaches his phone only through this server) know it is there to be reached.
+      if (connected && this.now() - (typeof row.lastSeen === 'number' ? row.lastSeen : 0) > SEEN_EVERY_MS) {
+        await this.deps.store.upsert('device', { id: row.id, lastSeen: this.now() } as Partial<DeviceRow> & { id: string })
+      }
       let tools: DeviceTool[] | null = null
       if (row.id === this.deps.selfId()) {
-        const local = this.deps.localTools?.() ?? []
-        tools = catalogueOf(local, shareOf(this.deps.shareGroups?.()))
+        const lent = this.deps.lentCatalogue
+        tools = lent !== undefined ? cleanTools(lent()) : catalogueOf(this.deps.localTools?.() ?? [], shareOf(this.deps.shareGroups?.()))
       } else if (this.host?.isConnected(row.id) === true) {
         const facts = this.host.factsOf(row.id) as (ReturnType<DevicesHost['factsOf']> & { tools?: unknown }) | null
         if (facts !== null && facts.tools !== undefined) tools = cleanTools(facts.tools)
@@ -301,12 +330,21 @@ export class DeviceToolHub {
    */
   async resendSent(deviceId: string): Promise<void> {
     const host = this.host
-    if (host === null || !host.isConnected(deviceId)) return
+    if (host === null || !this.linked(deviceId)) return
     const rows = await listWhere(this.deps.store, 'device_command', { statuses: ['sent'] })
     for (const row of rows) {
       if (row.kind !== 'tool' || row.target !== deviceId || row.expiresAt <= this.now()) continue
       host.emit(row.target, 'device.command', toolPayload(row))
     }
+  }
+
+  /**
+   * A device whose link here is open AND has said hello. A command sent before the hello is dropped by the server
+   * (it sends events only to a link that said who it is), and nothing sent it again: it waited out its deadline.
+   * Until the hello it stays queued, and the tick sends it.
+   */
+  private linked(id: string): boolean {
+    return this.host?.isConnected(id) === true && this.host.factsOf(id) !== null
   }
 
   /** This node's own device id. */
@@ -324,28 +362,58 @@ export class DeviceToolHub {
     if (row.id === this.deps.selfId()) return true
     if (this.host?.isConnected(row.id) === true) return true
     if (this.deps.reachable?.(row.id) === true) return true
-    // A node (not a phone, which only an RPC connection reaches) that talked to us a moment ago.
-    if (row.kind === 'phone' || row.kind === 'tablet') return false
     const seen = typeof row.lastSeen === 'number' ? row.lastSeen : 0
-    return seen > 0 && this.now() - seen < HEARD_MS
+    const lost = this.lostAt.get(row.id)
+    const heard = seen > 0 && this.now() - seen < HEARD_MS && (lost === undefined || seen > lost)
+    // A phone is reached only over an RPC connection: here (above), or at another brain this node has a working link
+    // to. That brain delivers the replicated command and its answer replicates back (8 Dec 2026: his PC reaches his
+    // phone through the server, which holds the phone's link). With no such link a phone not connected here is away.
+    if (row.kind === 'phone' || row.kind === 'tablet') return heard && this.deps.relayUp?.() === true
+    // A node that talked to us a moment ago.
+    return heard
+  }
+
+  /** "offline since 14:02" (from its row's lastSeen), or plain "offline" when it was never seen. */
+  private offlineSince(row: DeviceRow): string {
+    const seen = this.lostAt.get(row.id) ?? (typeof row.lastSeen === 'number' ? row.lastSeen : 0)
+    return seen > 0 ? `offline since ${hhmm(seen)}${dayOf(seen, this.now())}` : 'offline'
   }
 
   /** What devices_list shows. */
-  async list(): Promise<Array<{ id: string; name: string; kind: string; online: boolean; self: boolean; groups: DeviceToolGroup[]; tools: string[] }>> {
+  async list(): Promise<Array<{ id: string; name: string; kind: string; online: boolean; state: string; self: boolean; groups: DeviceToolGroup[]; tools: string[] }>> {
     await this.refresh().catch(() => undefined)
     const rows = (await this.deps.store.list('device')).filter((row) => !row.revoked).sort((a, b) => compareDeviceOrder(a, b))
     return rows.map((row) => {
       const tools = toolsOfRow(row)
+      const online = this.isOnline(row)
       return {
         id: row.id,
         name: row.name,
         kind: row.kind,
-        online: this.isOnline(row),
+        online,
+        state: online ? 'online' : this.offlineSince(row),
         self: row.id === this.deps.selfId(),
         groups: [...new Set(tools.map((tool) => tool.group))],
         tools: tools.map((tool) => tool.name),
       }
     })
+  }
+
+  /**
+   * The prompt's lines on his other devices (8 Dec 2026): the server holds the chat, yet he talks to the agent as if
+   * it were on his PC and his phone. Which are online now (offline since when), and the tools that act on them.
+   * Empty when no other device is linked.
+   */
+  async reachLine(): Promise<string> {
+    const rows = (await this.deps.store.list('device')).filter((row) => !row.revoked && row.id !== this.deps.selfId()).sort((a, b) => compareDeviceOrder(a, b))
+    if (rows.length === 0) return ''
+    const phone = (row: DeviceRow): boolean => row.kind === 'phone' || row.kind === 'tablet'
+    const named = rows.map((row) => `${row.name} (${phone(row) ? 'his phone' : row.kind === 'server' ? 'a server' : 'his computer'}, ${this.isOnline(row) ? 'online' : this.offlineSince(row)})`)
+    return [
+      `His linked devices: ${named.join(', ')}. One agent across his devices: when he says "my PC", "my phone" or "on my computer", act on that device yourself, as if you were on it.`,
+      'device_tool with device "<name>" runs that device\'s own tools: on a computer files_list, files_read, files_write, files_move, file_send (brings a file here and gives its path), shell_run (commands and apps, when it lends its shell), screen_* and browser_*; on his phone phone_files and its other tools. devices_list shows what each one offers now. To put a file from here on his phone or PC: send_file with its device, or device_tool with tool send_file.',
+      'A device that is offline cannot be reached: say so plainly (it is offline since when) instead of waiting on it.',
+    ].join('\n')
   }
 
   /** The device meant by `ref` (id, name said loosely, or "best" for this tool), or why none. */
@@ -396,7 +464,8 @@ export class DeviceToolHub {
 
   /** Transfer chunks stay on the wire, not in the replicated command history. */
   async callEphemeral(target: string, tool: string, args: JsonObject): Promise<unknown> {
-    if (tool !== 'receive_file') throw new Error('This channel is only for file reception')
+    // A phone's receive_file (transfer chunks) and a computer's file_receive (a whole file, sendToNode).
+    if (tool !== 'receive_file' && tool !== 'file_receive') throw new Error('This channel is only for file reception')
     const host = this.host
     if (host === null || !host.isConnected(target)) throw new Error('Device connection unavailable')
     const facts = host.factsOf(target)
@@ -416,21 +485,9 @@ export class DeviceToolHub {
   /** Call one tool on one device and wait for its answer (up to the deadline). */
   async call(ref: string, tool: string, args: JsonObject, chat: string = MAIN_CHAT, ctx?: ToolContext): Promise<ToolOutcome> {
     if (tool === 'send_file' && this.deps.transfers !== undefined) {
-      const transfers = this.deps.transfers()
-      if (transfers === null) return { ok: false, state: 'failed', text: 'Transfers are unavailable while Devices is off.', device: '' }
       const path = typeof args['path'] === 'string' ? args['path'].trim() : ''
-      if (path === '' || !isAbsolute(path) || !existsSync(path) || !statSync(path).isFile()) return { ok: false, state: 'failed', text: 'send_file needs the full path of an existing file on this computer.', device: '' }
-      const target = await this.resolveFileTarget(ref, chat)
-      if ('error' in target) return { ok: false, state: 'failed', text: target.error, device: '' }
-      if (target.id === this.deps.selfId()) return { ok: true, state: 'done', text: `The file is already on this computer: ${path}`, device: target.name }
-      const name = (typeof args['name'] === 'string' && args['name'].trim() !== '' ? args['name'].trim() : basename(path)).slice(0, 200)
-      try {
-        const row = await transfers.enqueue(path, target.id, name)
-        void transfers.tick().catch(() => undefined)
-        return { ok: true, state: 'waiting', text: `Transfer ${row.id}: queued for ${target.name}. Use transfer_status to check progress.`, device: target.name }
-      } catch (error) {
-        return { ok: false, state: 'failed', text: `Could not queue the file: ${error instanceof Error ? error.message : String(error)}`, device: target.name }
-      }
+      const name = typeof args['name'] === 'string' ? args['name'] : ''
+      return this.sendFile(path, ref, name, chat)
     }
     // What connected devices offer right now (a phone that just said hello).
     await this.refresh().catch(() => undefined)
@@ -442,7 +499,7 @@ export class DeviceToolHub {
     if (spec !== undefined) tool = spec.name
     if (spec === undefined) {
       const names = offered.map((t) => t.name)
-      return { ok: false, state: 'failed', device: row.name, text: names.length === 0 ? `${row.name} offers no tools to other devices.` : `${row.name} has no ${tool}. It offers: ${names.join(', ')}.` }
+      return { ok: false, state: 'failed', device: row.name, text: (names.length === 0 ? `${row.name} offers no tools to other devices.` : `${row.name} has no ${tool}. It offers: ${names.join(', ')}.`) + switchedOff(row, tool) }
     }
     // This node itself: run it here.
     if (row.id === this.deps.selfId()) {
@@ -472,21 +529,62 @@ export class DeviceToolHub {
       expiresAt: at + QUEUE_TTL_MS + deadlineMs,
       updatedAt: at,
     } as Partial<DeviceCommandRow> & { target: string })
-    const answer = this.wait(command.id, this.deps.waitMs ?? deadlineMs, ctx?.signal, this.deps.offlineStatusMs ?? OFFLINE_STATUS_MS, () => !this.isOnline(row))
-    if (this.host?.isConnected(row.id) === true) await this.deliver(command)
+    // Away already: say so now instead of waiting on it (8 Dec 2026: an agent on the server waited minutes on a PC
+    // that had dropped). The command stays queued and runs once if it comes back in time.
+    if (!this.isOnline(row)) return { ok: false, state: 'waiting', device: row.name, text: this.offlineText(row, tool, command.id, at) }
+    const answer = this.wait(command.id, this.deps.waitMs ?? deadlineMs, ctx?.signal, this.deps.offlineStatusMs ?? OFFLINE_STATUS_MS, () => !this.isOnline(this.latest.get(row.id) ?? row))
+    if (this.linked(row.id)) await this.deliver(command)
     const done = await answer
     if (done === null) {
-      const online = this.isOnline(row)
-      return {
-        ok: false,
-        state: 'waiting',
-        device: row.name,
-        text: online
-          ? `${row.name} is still working on ${tool}. Its result will come to you as a message when it arrives.`
-          : `${row.name} is offline, retrying; ${tool} (call ${command.id}) queued since ${hhmm(at)}. It stays queued and runs once when ${row.name} reconnects, within 10 minutes; its result then comes to you as a message. If it stays offline you get a final note that ${row.name} stayed offline and ${tool} was not run.`,
-      }
+      const fresh = (await this.deps.store.get('device', row.id)) ?? row
+      if (this.isOnline(fresh)) return { ok: false, state: 'waiting', device: row.name, text: `${row.name} is still working on ${tool}. Its result will come to you as a message when it arrives.` }
+      return { ok: false, state: 'waiting', device: row.name, text: this.offlineText(fresh, tool, command.id, at) }
     }
     return this.outcome(done, row.name)
+  }
+
+  /** What the agent is told when the device is away: since when, that nothing ran, and what happens to the call. */
+  private offlineText(row: DeviceRow, tool: string, id: string, at: number): string {
+    return `${row.name} is ${this.offlineSince(row)}, so ${tool} has not run. Retrying: the call (${id}) is queued since ${hhmm(at)} and runs once if ${row.name} reconnects within 10 minutes; its result then comes to you as a message. If it stays offline you get a final note that ${row.name} stayed offline and ${tool} was not run. Tell the user if it matters.`
+  }
+
+  /**
+   * Put a file from this node on one of his devices. A phone gets it through the resumable transfer queue (it may
+   * need a brain that holds its link). Another computer gets it in one step over its link here (file_receive, into
+   * its received files): the transfer queue only knows phones, and used to leave a file for the PC queued forever.
+   */
+  async sendFile(path: string, ref: string, name: string, chat: string): Promise<ToolOutcome> {
+    const transfers = this.deps.transfers?.() ?? null
+    if (transfers === null) return { ok: false, state: 'failed', text: 'Transfers are unavailable while Devices is off.', device: '' }
+    if (path === '' || !isAbsolute(path) || !existsSync(path) || !statSync(path).isFile()) return { ok: false, state: 'failed', text: 'send_file needs the full path of an existing file on this computer.', device: '' }
+    const target = await this.resolveFileTarget(ref === '' ? 'best' : ref, chat)
+    if ('error' in target) return { ok: false, state: 'failed', text: target.error, device: '' }
+    if (target.id === this.deps.selfId()) return { ok: true, state: 'done', text: `The file is already on this computer: ${path}`, device: target.name }
+    const shown = (name.trim() !== '' ? name.trim() : basename(path)).slice(0, 200)
+    const row = await this.deps.store.get('device', target.id)
+    if (row !== null && row.kind !== 'phone' && row.kind !== 'tablet') return this.sendToNode(path, row, shown)
+    try {
+      const queued = await transfers.enqueue(path, target.id, shown)
+      void transfers.tick().catch(() => undefined)
+      return { ok: true, state: 'waiting', text: `Transfer ${queued.id}: queued for ${target.name}. Use transfer_status to check progress.`, device: target.name }
+    } catch (error) {
+      return { ok: false, state: 'failed', text: `Could not queue the file: ${error instanceof Error ? error.message : String(error)}`, device: target.name }
+    }
+  }
+
+  /** A file to another computer linked here (it dialled in): one file_receive over that link, never a synced row. */
+  private async sendToNode(path: string, row: DeviceRow, name: string): Promise<ToolOutcome> {
+    const size = statSync(path).size
+    if (size > MAX_NODE_FILE) return { ok: false, state: 'failed', device: row.name, text: `${name} is ${Math.round(size / 1048576)} MB; a file to ${row.name} goes in one piece of at most ${MAX_NODE_FILE / 1048576} MB. It stays at ${path}.` }
+    if (!this.linked(row.id)) return { ok: false, state: 'failed', device: row.name, text: `${row.name} is ${this.isOnline(row) ? 'not linked to this computer right now' : this.offlineSince(row)}, so ${name} was not sent. It stays at ${path}; send it again when ${row.name} is back.` }
+    if (!cleanTools(this.host?.factsOf(row.id)?.tools).some((t) => t.name === 'file_receive')) return { ok: false, state: 'failed', device: row.name, text: `${row.name} does not take files from other devices (its files group is off).${switchedOff(row, 'file_receive')} ${name} stays at ${path}.` }
+    try {
+      const value = await this.callEphemeral(row.id, 'file_receive', { name, data: readFileSync(path).toString('base64') })
+      const saved = typeof value === 'object' && value !== null && typeof (value as Record<string, unknown>)['path'] === 'string' ? String((value as Record<string, unknown>)['path']) : ''
+      return { ok: true, state: 'done', device: row.name, text: saved === '' ? `Sent ${name} to ${row.name}.` : `Sent ${name} to ${row.name}: it is at ${saved} there.` }
+    } catch (error) {
+      return { ok: false, state: 'failed', device: row.name, text: `${row.name} did not take ${name}: ${error instanceof Error ? error.message : String(error)}. It stays at ${path}.` }
+    }
   }
 
   async resolveFileTarget(ref: string, chat: string): Promise<{ id: string; name: string } | { error: string }> {
@@ -518,8 +616,26 @@ export class DeviceToolHub {
     const row = await this.deps.store.get('device_command', id)
     if (row === null || row.target !== deviceId) return false
     if (row.status === 'done' || row.status === 'failed' || row.status === 'expired') return true
-    await this.deps.store.upsert('device_command', { id, status: ok ? 'done' : 'failed', result: encodeResult(value), updatedAt: this.now() } as Partial<DeviceCommandRow> & { id: string })
+    // A file pulled for an agent here (a phone's file, the PC's file_send) is written to disk here before the row
+    // keeps the answer: a row holds at most 1.5 MB, and the agent needs a path it can open, not base64.
+    const kept = ok && row.brainId === this.deps.selfId() ? this.keepFiles(value) : value
+    await this.deps.store.upsert('device_command', { id, status: ok ? 'done' : 'failed', result: encodeResult(kept), updatedAt: this.now() } as Partial<DeviceCommandRow> & { id: string })
     return true
+  }
+
+  /** Every { type: 'file', data } in a device's answer saved on this node, and replaced by where it now is. */
+  private keepFiles(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map((each) => this.keepFiles(each))
+    if (typeof value !== 'object' || value === null) return value
+    const o = value as Record<string, unknown>
+    if (o['type'] === 'file' && typeof o['data'] === 'string') {
+      const name = typeof o['name'] === 'string' ? o['name'] : 'file'
+      const path = this.saveFile(o['data'], name)
+      const { data: _data, ...rest } = o
+      void _data
+      return path === null ? { ...rest, error: 'It could not be saved here.' } : { ...rest, path, savedOn: this.deps.selfId() }
+    }
+    return Object.fromEntries(Object.entries(o).map(([k, inner]) => [k, this.keepFiles(inner)]))
   }
 
   /** Queued tool commands for devices that are on RPC now. */
@@ -532,7 +648,7 @@ export class DeviceToolHub {
     for (const row of rows) {
       if (row.kind !== 'tool' || row.status !== 'queued' || row.expiresAt <= this.now()) continue
       this.queued.add(row.id)
-      if (host.isConnected(row.target)) await this.deliver(row)
+      if (this.linked(row.target)) await this.deliver(row)
     }
   }
 
@@ -593,11 +709,15 @@ export class DeviceToolHub {
     return { ok, state: ok ? 'done' : 'failed', device, text: this.render(decodeResult(row.result), ok) }
   }
 
-  /** A device's value as text for the model; pictures become files it can see. */
+  /**
+   * A device's value as text for the model; pictures become files it can see, and a file a device sent becomes a
+   * path on this node. A plain answer ({ text }, or the phone's list of text and image parts) reads as its text.
+   */
   private render(value: unknown, ok: boolean): string {
     if (typeof value === 'string') return clip(value)
     if (value === null || value === undefined) return ok ? 'Done.' : 'It failed.'
     const images: string[] = []
+    const files: string[] = []
     const strip = (v: unknown): unknown => {
       if (Array.isArray(v)) return v.map(strip)
       if (typeof v === 'object' && v !== null) {
@@ -607,13 +727,48 @@ export class DeviceToolHub {
           if (path !== null) images.push(path)
           return '[picture]'
         }
+        if (o['type'] === 'file') {
+          files.push(this.fileLine(o))
+          return '[file]'
+        }
         return Object.fromEntries(Object.entries(o).map(([k, inner]) => [k, strip(inner)]))
       }
       return v
     }
     const cleaned = strip(value)
-    const text = typeof cleaned === 'string' ? cleaned : JSON.stringify(cleaned)
-    return clip([text, ...images.map((path) => `[[image:${path}]]`)].join('\n'))
+    const text = plainText(cleaned) ?? JSON.stringify(cleaned)
+    return clip([text === '[file]' ? '' : text, ...files, ...images.map((path) => `[[image:${path}]]`)].filter((line) => line !== '').join('\n'))
+  }
+
+  /** One line for a file in a device's answer: where it is now, on this node or on the device. */
+  private fileLine(o: Record<string, unknown>): string {
+    const name = typeof o['name'] === 'string' ? o['name'] : 'file'
+    const size = typeof o['size'] === 'number' ? ` (${sizeText(o['size'])})` : ''
+    if (typeof o['data'] === 'string') {
+      const path = this.saveFile(o['data'], name)
+      return path === null ? `${name}${size} came back but could not be saved here.` : `File ${name}${size} saved on this computer: ${path}`
+    }
+    const path = typeof o['path'] === 'string' ? o['path'] : ''
+    if (path === '') return `${name}${size}: ${typeof o['error'] === 'string' ? o['error'] : 'no copy came back.'}`
+    if (o['savedOn'] === this.deps.selfId()) return `File ${name}${size} saved on this computer: ${path}`
+    return `${name}${size} is at ${path} on that device.`
+  }
+
+  /** A file a device sent, kept beside its pictures under its own name (a number added when the name is taken). */
+  private saveFile(base64: string, name: string): string | null {
+    try {
+      const dir = this.deps.imageDir ?? join(tmpdir(), 'agent-device-images')
+      mkdirSync(dir, { recursive: true })
+      const raw = basename(name.replace(/\\/g, '/')).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
+      const clean = raw === '' || raw === '.' || raw === '..' ? 'file' : raw.slice(0, 120)
+      const ext = extname(clean)
+      let path = join(dir, clean)
+      for (let n = 2; existsSync(path); n += 1) path = join(dir, `${clean.slice(0, clean.length - ext.length)} (${n})${ext}`)
+      writeFileSync(path, Buffer.from(base64, 'base64'))
+      return path
+    } catch {
+      return null
+    }
   }
 
   private saveImage(base64: string, mime: string): string | null {
@@ -635,6 +790,38 @@ function hhmm(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** " on 7 Dec" when that moment was not today, else nothing. */
+function dayOf(ms: number, now: number): string {
+  const d = new Date(ms)
+  return d.toDateString() === new Date(now).toDateString() ? '' : ` on ${d.getDate()} ${MONTHS[d.getMonth()] ?? ''}`
+}
+
+/** A computer's group the person switches off (Settings > Devices on that computer), named so the agent can say which. */
+const NODE_GROUP_OF: Record<string, string> = {
+  shell_run: 'shell',
+  run_code: 'shell',
+  screen_windows: 'shell',
+  screen_read: 'shell',
+  screen_act: 'shell',
+  files_list: 'files',
+  files_read: 'files',
+  files_find: 'files',
+  files_write: 'files',
+  files_move: 'files',
+  file_send: 'files',
+  file_receive: 'files',
+}
+
+/** Why a computer may lack a tool it has: its group is switched off there. Nothing for a phone (its own settings say). */
+function switchedOff(row: DeviceRow, tool: string): string {
+  if (row.kind === 'phone' || row.kind === 'tablet') return ''
+  const group = NODE_GROUP_OF[tool] ?? (tool.startsWith('browser_') ? 'browser' : '')
+  if (group === '') return ''
+  return ` ${row.name} does not lend its ${group} tools now: the user switches that on there (Settings > Devices > What your other devices may use here: ${group}), or the agent on ${row.name} can with device_share.`
+}
+
 export function toolPayload(row: DeviceCommandRow): Record<string, unknown> {
   return { ...(row.owner === undefined ? {} : { owner: row.owner }), ...(row.body === undefined ? {} : { request: decodeResult(row.body) }), id: row.id, kind: 'tool', tool: row.tool ?? '', args: decodeResult(row.args) ?? {}, chatId: row.chat, deadlineMs: row.deadlineMs ?? DEFAULT_DEADLINE_MS }
 }
@@ -653,6 +840,26 @@ function decodeResult(text: string | undefined): unknown {
   }
 }
 
+/** The words of a plain answer: a string, { text } (with pictures beside it), or a list of text parts. */
+function plainText(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    const parts = value.map((part) => plainText(part))
+    return parts.every((part) => part !== null) ? parts.filter((part) => part !== '' && part !== '[picture]').join('\n') : null
+  }
+  if (typeof value !== 'object' || value === null) return null
+  const o = value as Record<string, unknown>
+  const keys = Object.keys(o).filter((key) => key !== 'images' && key !== 'type')
+  if (keys.length === 1 && keys[0] === 'text' && typeof o['text'] === 'string' && (o['type'] === undefined || o['type'] === 'text')) return o['text']
+  return null
+}
+
+function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1048576) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1048576).toFixed(1)} MB`
+}
+
 function clip(text: string): string {
   return text.length > MAX_TEXT_TO_AGENT ? `${text.slice(0, MAX_TEXT_TO_AGENT)}\n[cut]` : text
 }
@@ -667,6 +874,17 @@ export interface DeviceToolRunnerDeps {
   shareGroups?: () => Partial<Record<string, boolean>>
   /** The context a tool runs with here: the person on this node answers ask_user / request_approval. */
   context?: (chat: string, signal: AbortSignal, owner?: string, request?: RequestSource) => Partial<ToolContext>
+  /**
+   * This node's lent tools (DeviceToolHost.run through DevicesService.runTool). When given, a command from a row runs
+   * there, exactly as one over the link to the brain: the same tools, the same share switches, and one run per id
+   * when both bring the same command.
+   */
+  lent?: (command: unknown) => Promise<DeviceToolResult>
+  /**
+   * The brain this node's link serves now (DevicesService.servingTo). That brain sends its commands over the link,
+   * so its rows are left to it here; the run-once guard above covers a command caught on both.
+   */
+  servingTo?: () => string | null
   now?: () => number
   /** The safety sweep's period (tests shorten it). */
   sweepMs?: number
@@ -708,9 +926,18 @@ export class DeviceToolRunner {
     if (row.kind !== 'tool' || row.target !== this.deps.selfId()) return
     if (row.status !== 'queued' && row.status !== 'sent') return
     if (row.expiresAt <= now || this.running.has(row.id)) return
+    if (row.brainId !== undefined && row.brainId !== '' && this.deps.servingTo?.() === row.brainId) return
     this.running.add(row.id)
     try {
       await this.deps.store.upsert('device_command', { id: row.id, status: 'sent', note: 'running', updatedAt: now })
+      const lent = this.deps.lent
+      if (lent !== undefined) {
+        const result = await lent(toolPayload(row))
+        await this.finish(row.id, result.ok, result.ok ? result.value : result.error)
+        // The lent tools run as owner "device" (runner.deviceToolContext), as over the link: that tab closes when idle.
+        if (groupOf(row.tool ?? '') === 'browser') runEnded('device', MAIN_IDLE_MS)
+        return
+      }
       const tool = this.deps.tools().find((t) => t.spec.name === row.tool)
       const shared = shareOf(this.deps.shareGroups?.())
       if (tool === undefined || !shared[groupOf(tool.spec.name)]) {
@@ -776,7 +1003,7 @@ function devicesListTool(deps: DeviceAgentToolDeps): Tool {
       const list = await hub.list()
       if (list.length === 0) return 'No linked devices.'
       return list
-        .map((d) => `- ${d.name} (${d.kind}${d.self ? ', this computer' : ''}, ${d.online ? 'online' : 'offline'}, id ${d.id}): ${d.groups.length === 0 ? 'no shared tools' : `${d.groups.join(', ')}; tools ${d.tools.join(', ')}`}`)
+        .map((d) => `- ${d.name} (${d.kind}${d.self ? ', this computer' : ''}, ${d.state}, id ${d.id}): ${d.groups.length === 0 ? 'no shared tools' : `${d.groups.join(', ')}; tools ${d.tools.join(', ')}`}`)
         .join('\n')
     },
   }
@@ -787,7 +1014,7 @@ function deviceToolTool(deps: DeviceAgentToolDeps): Tool {
     spec: {
       name: 'device_tool',
       description:
-        'Run one tool on one of the user\'s linked devices (see devices_list): their phone\'s browser when a site blocks this computer, a notification or a question on their phone, where their phone is (phone_location), a file from another computer. device: its name or id, or "best" to let the app choose (the device the user wrote from first).',
+        'Run one tool on one of the user\'s linked devices (see devices_list), as if you were on it: files on their PC (files_list, files_read, files_write, files_move; file_send brings one here and gives its path), commands and apps there (shell_run, when it lends its shell), its browser, their phone\'s files (phone_files) and browser, a notification or a question on their phone, where their phone is (phone_location). An offline device is reported at once; nothing waits on it. device: its name or id, or "best" to let the app choose (the device the user wrote from first).',
       schema: schema(['device', 'tool'], {
         device: str('Device name or id, or "best"'),
         tool: str("The tool's name on that device, from devices_list"),

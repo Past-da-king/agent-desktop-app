@@ -34,7 +34,7 @@ import { Uplink, type UplinkTarget } from './uplink'
 import { callAllowed } from './rpc'
 import { wireOf, type HandlerRegistry } from './registry'
 import { DevicesServer, contentTypeFor } from './server'
-import type { BrainRef, DeviceFacts, DeviceKind, DeviceRecord, DeviceRole, DevicesHost, DeviceToolResult, RouteReply, RouteRequest } from './types'
+import type { BrainRef, DeviceFacts, DeviceKind, DeviceRecord, DeviceRole, DevicesHost, DeviceTool, DeviceToolResult, RouteReply, RouteRequest } from './types'
 import { appNow } from '../clock/app-clock'
 
 const SEEN_EVERY_MS = 60_000
@@ -458,6 +458,11 @@ export class DevicesService {
     if (!this.enabled) return Promise.resolve({ ok: false, error: 'Devices is off on this computer.' })
     if (this.deps.deviceTools === undefined) return Promise.resolve({ ok: false, error: 'This device shares no tools.' })
     return this.deps.deviceTools.run(command)
+  }
+
+  /** What this node lends other devices now: the same list its hello carries, so its own row says the same. */
+  lentTools(): DeviceTool[] {
+    return this.enabled ? (this.deps.deviceTools?.catalogue() ?? []) : []
   }
 
   private async otherCommand(command: Record<string, unknown>): Promise<{ ok: boolean; note: string }> {

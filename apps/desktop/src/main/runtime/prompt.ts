@@ -59,6 +59,11 @@ export interface PromptInput {
   /** Devices: one line on which of the person's devices the newest message came from (devices/origin.ts). */
   deviceLine?: string
   /**
+   * His linked devices, which are online now, and that an agent here acts on them (DeviceToolHub.reachLine). Read
+   * at the start of every run, so it follows the devices coming and going. Every role gets it.
+   */
+  devicesLine?: string
+  /**
    * The person's standing instructions (shared/prompt-rules.ts), read from the store at the start of THIS run
    * (runtime/prompt-rules.ts promptRulesFor). Required, so no place that builds a prompt can leave them out; null only
    * where there is no store at all.
@@ -493,6 +498,11 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push('')
     lines.push('THE DEVICE THE USER IS ON')
     lines.push(`- ${input.deviceLine.trim()}`)
+  }
+  if (input.devicesLine !== undefined && input.devicesLine.trim() !== '') {
+    lines.push('')
+    lines.push('HIS DEVICES')
+    lines.push(...input.devicesLine.trim().split('\n').map((line) => `- ${line}`))
   }
   if (input.role === undefined || input.role === 'main') {
     lines.push('')

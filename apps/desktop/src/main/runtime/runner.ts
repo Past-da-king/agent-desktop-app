@@ -202,6 +202,8 @@ export interface RunnerDevices {
   selfOrigin?: () => object | null
   /** The prompt's one line about which device the newest message came from. */
   originLine?: (chat: string) => Promise<string>
+  /** The prompt's lines on his linked devices, which are online, and that the agent acts on them (every role). */
+  devicesLine?: () => Promise<string>
   /**
    * A project chat another computer placed here works with that computer's commands-and-files choice (the person
    * made it there). Undefined: this computer's own setting.
@@ -1556,6 +1558,18 @@ export class Runner {
     return value === null ? {} : { origin: value }
   }
 
+  /** The prompt's lines on his devices and what the agent can do on them, when Devices is on. */
+  private async devicesLine(): Promise<{ devicesLine?: string }> {
+    const make = this.devices?.devicesLine
+    if (make === undefined) return {}
+    try {
+      const line = await make()
+      return line === '' ? {} : { devicesLine: line }
+    } catch {
+      return {}
+    }
+  }
+
   /** The prompt's line about where the newest message came from, when Devices is on. */
   private async deviceLine(chat: string): Promise<{ deviceLine?: string }> {
     const make = this.devices?.originLine
@@ -1717,6 +1731,7 @@ export class Runner {
       ...this.profilePrompt(),
       ...(await this.projectPrompt(chat)),
       ...(await this.deviceLine(chat)),
+      ...(await this.devicesLine()),
       promptRules: await promptRulesFor(this.store),
       environment: this.environment(),
       ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
@@ -1845,6 +1860,7 @@ export class Runner {
       ...(role === 'main' ? await this.projectPrompt(chat) : {}),
       ...(role === 'main' ? await this.deviceLine(chat) : {}),
       ...(role === 'main' ? this.capPrompt(chat) : {}),
+      ...(await this.devicesLine()),
       canDelegate: this.helpers !== undefined,
       promptRules: await promptRulesFor(this.store),
       environment: this.environment(),

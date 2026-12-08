@@ -450,6 +450,8 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   })
   const helpers: HelperManager = new HelperManager({
     acts,
+    // His devices and that a helper acts on them too (devices/device-tools.ts reachLine).
+    devicesLine: async () => (await devicesState.sync?.tools.reachLine()) ?? '',
     git: gitHook,
     leases,
     store,
@@ -530,6 +532,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
         commands: () => devicesState.sync?.commands ?? null,
         transfers: () => devicesState.sync?.transfers ?? null,
         resolveTarget: async (ref, chat) => devicesState.sync?.tools.resolveFileTarget(ref, chat) ?? { error: 'Devices is off.' },
+        sendFile: async (path, target, name, chat) => (await devicesState.sync?.tools.sendFile(path, target, name, chat)) ?? { text: 'Transfers are unavailable while Devices is off.' },
         // No screen here: a link the person should see goes to the device they asked from (device commands).
         openLocal: (url) => {
           void actions.openUrl(url)
@@ -588,6 +591,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
       shellFor: (chat) => offloadWire?.shellFor(chat),
       selfOrigin: () => devicesState.sync?.selfOrigin() ?? null,
       originLine: async (chat) => (await devicesState.sync?.originLine(chat)) ?? '',
+      devicesLine: async () => (await devicesState.sync?.tools.reachLine()) ?? '',
     },
     presence,
     local: { get: (key) => store.localValue(key), set: (key, value) => store.setLocalValue(key, value) },
