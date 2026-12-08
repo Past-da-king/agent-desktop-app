@@ -26,7 +26,8 @@ describe('what the window hears', () => {
     const row = await store.upsert('chat_item', { kind: 'user', text: 'hi', meta: '{}' })
     expect(seen[0]).toMatchObject({ entity: 'chat_item', row: { id: row.id, text: 'hi' } })
     await store.remove('chat_item', row.id)
-    expect(seen[1]).toEqual({ entity: 'chat_item', id: row.id, deleted: true })
+    // With the change-log seq a linked phone resumes from (db.ts announce).
+    expect(seen[1]).toEqual({ entity: 'chat_item', id: row.id, deleted: true, seq: 2 })
 
     seen.length = 0
     await store.batch(async () => {
