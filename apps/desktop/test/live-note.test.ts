@@ -9,6 +9,8 @@ import { coverage, liveNote, liveScript, readerPrompt } from '../src/main/voice/
 import { VoiceService, type NoteStreamEvent } from '../src/main/voice/service'
 import { startFakeLive, type FakeLive, type LiveConnection } from './fake-live'
 import { testContext, toolNamed } from './support'
+import { RPC_EVENTS } from '../src/shared/rpc-methods'
+import { EVENTS } from '../src/shared/channels'
 
 /**
  * 9 Dec 2026: voice notes are spoken by a Live model and streamed to his phone as they are said (first audio in about
@@ -149,6 +151,9 @@ describe('live voice notes', () => {
 })
 
 describe('reading word for word', () => {
+  it('linked devices may hear the live note event (9 Dec 2026: they never did)', () => {
+    expect(RPC_EVENTS.has(EVENTS.voiceNote)).toBe(true)
+  })
   it('counts the share of the script that was said', () => {
     expect(coverage('One two three four.', 'one two three four')).toBe(1)
     expect(coverage('One two three four.', 'one two')).toBe(0.5)

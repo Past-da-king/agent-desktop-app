@@ -119,6 +119,8 @@ export const RPC_EVENTS: ReadonlySet<string> = new Set([
   EVENTS.apps,
   EVENTS.profiles,
   EVENTS.helperCards,
+  // A live voice note as it is spoken (9 Dec 2026: left out, so the phone never heard one live).
+  EVENTS.voiceNote,
   MEMORY_EVENTS.upkeep,
   MEMORY_EVENTS.tidy,
   DEVICES_EVENTS.changed,
