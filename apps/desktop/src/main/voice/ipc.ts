@@ -42,6 +42,7 @@ export function registerVoiceIpc(
     voice.setKey(key)
   })
   ipcMain.handle(CHANNELS.voice.check, async () => voice.check())
+  ipcMain.handle(CHANNELS.voice.dictationModels, async () => voice.dictationModels())
   ipcMain.handle(CHANNELS.voice.transcribe, async (_event, pcm, rawExtra) => {
     const audio = bytes(pcm, MAX_DICTATION)
     // `{whole: true, names, languages}` (phone 0.15.75): the audio is the entire take, so ONE pass with these names and

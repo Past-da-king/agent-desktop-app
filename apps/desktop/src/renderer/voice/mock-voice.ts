@@ -3,6 +3,7 @@
  * captions, one visual and one hand-off, so every voice screen can be clicked and screenshotted.
  */
 import type { CallEvent, CallLine, CallVisual, ChatItem, Settings, Unsubscribe, VoiceApi } from '@agent/core'
+import { DICTATION_MODELS } from '@agent/core'
 
 export interface MockVoiceDeps {
   settings: () => Settings
@@ -88,6 +89,9 @@ export function mockVoice(deps: MockVoiceDeps): VoiceApi {
       await wait(500)
       if (!deps.settings().hasVoiceKey) return { ok: false, message: 'Add a Gemini key first.' }
       return { ok: true, message: 'That key works. Calls use gemini-3.8-live.' }
+    },
+    async dictationModels() {
+      return { models: DICTATION_MODELS.map((model) => ({ ...model })), live: false }
     },
     async transcribe() {
       await wait(500)

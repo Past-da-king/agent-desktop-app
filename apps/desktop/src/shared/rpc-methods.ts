@@ -77,6 +77,8 @@ export const RPC_ALLOWED: ReadonlySet<string> = new Set([
   'system.info',
   'environment.scan',
   'voice.check',
+  // Model names only (the dictation picker); never the key.
+  'voice.dictationModels',
   'voice.transcribe',
   'voice.speak',
   'voice.noteAudio',
