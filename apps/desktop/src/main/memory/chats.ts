@@ -121,6 +121,17 @@ export function latestDividerAt(all: ChatItem[]): number {
   return at
 }
 
+/**
+ * The newest divider's id, or '' when there is none: which stretch of a chat a conversation on the person's plan
+ * belongs to. A plan session saved under another stretch is not resumed (runtime/cli-host.ts), so New chat starts
+ * fresh on whichever computer runs the chat, not only on the one where the button was pressed (8 Dec 2026).
+ */
+export function latestDividerId(all: ChatItem[]): string {
+  let newest: ChatItem | null = null
+  for (const item of all) if (isDividerRow(item) && (newest === null || item.createdAt > newest.createdAt)) newest = item
+  return newest?.id ?? ''
+}
+
 /** What was said in a chat, one line per message, as "Person:" and "Agent:". */
 export function spokenRows(segment: ChatSegment): ChatItem[] {
   return segment.items.filter((item) => SPOKEN.has(item.kind) && item.text.trim() !== '')

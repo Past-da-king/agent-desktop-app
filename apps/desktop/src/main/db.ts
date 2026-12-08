@@ -1149,7 +1149,7 @@ export class Store implements SyncStore {
             .prepare('UPDATE rows SET stamp = ?, payload = ?, local = ? WHERE entity = ? AND cid = ?')
             .run(ours ? existing.stamp : change.stamp, JSON.stringify(merged), ours ? 1 : 0, change.entity, change.id)
           this.logChange(change.entity, change.id, ours ? '' : via)
-          touched.push({ entity: change.entity, row: { id: change.id, ...merged } as EntityMap[EntityName] })
+          touched.push({ entity: change.entity, row: { id: change.id, ...merged } as EntityMap[EntityName], remote: true })
           continue
         }
       }
@@ -1194,7 +1194,8 @@ export class Store implements SyncStore {
       if (existing?.archived === true) this.dropBody(change.entity, change.id)
       this.logChange(change.entity, change.id, via)
       if (change.entity === 'chat_item' && !change.deleted) this.noteChatAt(payload.createdAt)
-      touched.push(change.deleted ? { entity: change.entity, id: change.id, deleted: true } : { entity: change.entity, row: { id: change.id, ...payload } as EntityMap[EntityName] })
+      // Marked as another device's write, so a watcher can tell a reply that arrived from one this device made.
+      touched.push(change.deleted ? { entity: change.entity, id: change.id, deleted: true, remote: true } : { entity: change.entity, row: { id: change.id, ...payload } as EntityMap[EntityName], remote: true })
     }
     for (const id of new Set(keep)) {
       const kept = this.readRow('chat_item', id)

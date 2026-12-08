@@ -262,6 +262,7 @@ export interface HelperManagerDeps {
   /** How long helper_steer waits for a message to be read before it answers Queued. */
   steerWaitMs?: number
   emit?: (event: ChatEvent) => void
+  /** Kept for callers that still pass it; unused since 8 Dec 2026: a helper's notify_user goes to whoever started it. */
   notify?: (title: string, body: string) => void
   /** On the person's own plan, every helper is its own Claude Agent SDK / Codex SDK session. */
   cli?: CliHost | null
@@ -567,7 +568,6 @@ export class HelperManager implements HelperHost {
   private readonly maxConcurrent: () => number
   private readonly maxSteps: () => number
   private readonly emit: (event: ChatEvent) => void
-  private readonly notifyUser: (title: string, body: string) => void
   private readonly leases: LeaseHook | undefined
   private offload: OffloadLink | null
   private readonly resources: HelperResources | null
@@ -662,7 +662,6 @@ export class HelperManager implements HelperHost {
     this.maxSteps =
       typeof steps === 'function' ? () => limitOf(steps()) : steps !== undefined ? () => limitOf(steps) : () => limitOf(this.settings.get().helperMaxSteps)
     this.emit = deps.emit ?? (() => undefined)
-    this.notifyUser = deps.notify ?? (() => undefined)
     this.leases = deps.leases
     this.offload = deps.offload ?? null
     this.resources = deps.resources ?? null
@@ -1931,10 +1930,10 @@ export class HelperManager implements HelperHost {
     return { modelTakesNoImages: support.state === 'no' && (support.source === 'catalogue' || support.source === 'learned') }
   }
 
-  /** One plain line in a chat, the way the runner's own notices read. */
+  /** One plain line in a chat, the way the runner's own notices read. A helper's line is background (8 Dec 2026). */
   private async noticeLine(text: string, chat: string = MAIN_CHAT): Promise<void> {
     try {
-      await this.store.upsert('chat_item', { kind: 'notice', text, meta: JSON.stringify(chatTag(chat)) })
+      await this.store.upsert('chat_item', { kind: 'notice', text, meta: JSON.stringify({ ...chatTag(chat), visibility: 'background' }) })
       this.emit({ type: 'chat_changed' })
     } catch {
       // A line that cannot be written must never take a helper down.
@@ -2815,13 +2814,12 @@ export class HelperManager implements HelperHost {
       ask: (question, options, _card, origin) => this.ask(run, question, options, signal, origin),
       approve: (summary, details, scope, origin) => this.approve(run, summary, details, signal, scope, origin),
       ...(run.shell === undefined ? {} : { shell: run.shell }),
+      // A helper never rings him itself (8 Dec 2026, Ayanda: only the main agent talks to him): what it wanted him told
+      // goes to whoever started it, as background, and that agent decides whether it matters to him.
       notify: async (title, body) => {
-        if (!this.settings.get().notifications) return
-        try {
-          this.notifyUser(title, body)
-        } catch {
-          // A notification failing must never take a helper down with it.
-        }
+        const words = [title.trim(), body.trim()].filter((part, index, all) => part !== '' && all.indexOf(part) === index).join(': ')
+        if (words === '') return
+        await this.handOver(`[Helper #${run.id} "${run.label}" asked for the user to be notified] ${words}`, run.chat, run.parentHelper ?? '')
       },
       signal,
     }

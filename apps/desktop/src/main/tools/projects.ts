@@ -251,7 +251,7 @@ function messageMain(deps: ProjectToolDeps): Tool {
     spec: {
       name: 'message_main',
       description:
-        "From a project chat: write to the main agent in the user's main thread (a result it asked for, something that needs another project, a question for the user that does not belong here). It shows there labelled with this project, and the main agent acts on it.",
+        "From a project chat: report to the main agent, who decides what the user hears (the user does not see this message). Use it ONCE when the task is done or you are truly blocked: a few lines with the result, decisions needed and real problems. Not for progress updates.",
       schema: schema(['message'], { message: str('What to tell the main agent, complete and self-contained') }),
     },
     run: async (input, ctx) => {

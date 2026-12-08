@@ -22,15 +22,21 @@ export function newChatId(): string {
  * New chat. In the main thread it is not a new chat: the conversation is compressed into a summary in the
  * background and the agent carries on fresh with it (main/memory/service.ts compressChat), and the old stretch is
  * filed into memory. In a project chat it opens a new chat in that project (startProjectChat).
+ *
+ * Which one is decided by the page he is on (8 Dec 2026): a project chat ON SCREEN gets a new project chat. From Home,
+ * Projects, Settings or anywhere else the button means the main chat, even when the chat he last had open (kept for
+ * the next time the chat page shows) was a project's; before, New chat on Home quietly opened a chat in that project.
  */
 export async function startNewChat(): Promise<void> {
   const ui = useUi.getState()
-  const previous = useChats.getState().open
+  const previous = ui.route.page === 'chat' ? (ui.route.chat ?? useChats.getState().open) : MAIN_CHAT
   let projects: ProjectRow[] = []
-  try {
-    projects = await agent.data.list('project')
-  } catch {
-    projects = []
+  if (previous !== MAIN_CHAT) {
+    try {
+      projects = await agent.data.list('project')
+    } catch {
+      projects = []
+    }
   }
   const project = projectOfChat(projects, previous)
   if (project !== null) {
@@ -47,20 +53,42 @@ export async function startNewChat(): Promise<void> {
   ui.scrollChat()
 }
 
+/** A New chat already on its way, per project: a second press waits for it instead of making a second chat. */
+const starting = new Map<string, Promise<void>>()
+
 /**
  * A new chat in a project: its own agent with its own context. The project chat the person was in keeps going;
  * what it said so far is filed into memory in the background. A project chat with nothing in it yet is reused.
  */
-export async function startProjectChat(project: ProjectRow): Promise<void> {
+export function startProjectChat(project: ProjectRow): Promise<void> {
+  const already = starting.get(project.id)
+  if (already !== undefined) return already
+  const work = openProjectChat(project).finally(() => starting.delete(project.id))
+  starting.set(project.id, work)
+  return work
+}
+
+async function openProjectChat(given: ProjectRow): Promise<void> {
   const ui = useUi.getState()
   const previous = useChats.getState().open
-  // Each chat's own rows by index (a few, never the whole chat table): is anything in it yet?
+  // The project as stored now, not as the page last drew it: the main agent may have added a chat since, and writing
+  // the list back from a stale copy would drop that chat from the project (8 Dec 2026).
+  let project = given
+  try {
+    project = (await agent.data.get('project', given.id)) ?? given
+  } catch {
+    project = given
+  }
+  const runs = useChats.getState().runs
+  // Each chat's own rows by index (a few, never the whole chat table): is anything in it yet? A chat at work, or one
+  // that cannot be read, counts as used: New chat must never land him in a chat with an old conversation in it.
   const said = async (chat: string): Promise<boolean> => {
+    if (runs[chat]?.running === true) return true
     try {
       const rows: ChatItem[] = await agent.data.where('chat_item', { chat, exceptKinds: ['branch'], limit: 20 })
       return rows.some((row) => chatOf(row) === chat && row.kind !== 'branch' && !isDivider(row))
     } catch {
-      return false
+      return true
     }
   }
   let empty: string | undefined
