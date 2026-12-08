@@ -33,6 +33,7 @@ import type { FirewallState, WindowsFirewall } from './firewall'
 import { Uplink, type UplinkTarget } from './uplink'
 import { callAllowed } from './rpc'
 import { wireOf, type HandlerRegistry } from './registry'
+import { startReplyWake, type ReplyWakeDeps } from './reply-wake'
 import { DevicesServer, contentTypeFor } from './server'
 import type { BrainRef, DeviceFacts, DeviceKind, DeviceRecord, DeviceRole, DevicesHost, DeviceToolResult, RouteReply, RouteRequest } from './types'
 import { appNow } from '../clock/app-clock'
@@ -318,6 +319,11 @@ export class DevicesService {
         log: this.deps.log,
       })
       this.mountRoutes()
+      const srv = this.srv
+      startReplyWake({
+        store: this.deps.store as unknown as ReplyWakeDeps['store'],
+        host: { emitToPhones: (name, payload) => srv.emitToPhones(name, payload), addRpc: (name, method) => srv.addRpc(name, method) },
+      })
     }
     return this.srv
   }

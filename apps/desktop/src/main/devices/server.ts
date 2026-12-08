@@ -170,6 +170,15 @@ export class DevicesServer implements DevicesHost {
     }
   }
 
+  /** An event for every phone linked here, its wake channel included (a reply wake, devices/reply-wake.ts). */
+  emitToPhones(name: string, payload: unknown): void {
+    for (const session of this.sessions) {
+      if (session.facts === null || session.facts.kind !== 'phone') continue
+      if (session.facts.wakeOnly === true && !name.startsWith('wakeups.')) continue
+      session.event(name, payload)
+    }
+  }
+
   factsOf(deviceId: string): DeviceFacts | null {
     let latest: DeviceFacts | null = null
     for (const session of this.sessions) if (session.deviceId === deviceId && session.facts !== null && session.facts.wakeOnly !== true) latest = session.facts

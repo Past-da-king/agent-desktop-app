@@ -307,6 +307,36 @@ describe('a linked phone on mobile data', () => {
     }
   })
 
+  it('a reply to him wakes the phone on its wake channel once; background, project and helper rows never do', async () => {
+    const status = service.status()
+    const base = `https://127.0.0.1:${status.port}`
+    const pair = await pinnedRequest(`${base}/v1/pair`, status.fp, { method: 'POST', body: { code: service.offer().shortCode.replace('-', ''), device: PHONE, wantRoles: ['screen'] } })
+    const { pass } = pair.json() as { pass: string }
+    const wake = await connectRpc(base, status.fp, pass, { ...PHONE, wakeOnly: true })
+    try {
+      await sleep(100)
+      const reply = await store.upsert('chat_item', { kind: 'agent', text: 'Done: the invoice is sent.', meta: JSON.stringify({ visibility: 'foreground', replyTo: 'u1' }) })
+      await store.upsert('chat_item', { kind: 'agent', text: 'noted the helper report', meta: JSON.stringify({ visibility: 'background' }) })
+      await store.upsert('chat_item', { kind: 'agent', text: 'project talk', meta: JSON.stringify({ chat: 'proj-a' }) })
+      await store.upsert('chat_item', { kind: 'activity', text: 'a step', meta: JSON.stringify({ helper: 'h1' }) })
+      await store.upsert('chat_item', { kind: 'agent', text: 'a helper says', meta: JSON.stringify({ helper: 'h1' }) })
+      await store.upsert('chat_item', { kind: 'user', text: 'my own words', meta: '{}' })
+      // An edit of the same reply does not wake twice.
+      await store.upsert('chat_item', { id: reply.id, kind: 'agent', text: 'Done: the invoice is sent!' })
+      await sleep(300)
+      const wakes = wake.events.filter((e) => e.name === 'wakeups.reply').map((e) => e.payload as { id: string; chat: string; text: string; at: number })
+      expect(wakes).toEqual([{ id: reply.id, chat: 'main', text: 'Done: the invoice is sent.', at: reply.createdAt }])
+      // The wake channel hears nothing else.
+      expect(wake.events.every((e) => e.name.startsWith('wakeups.'))).toBe(true)
+      // Back after a gap: what it missed.
+      const missed = (await wake.call('wakeups.replies', 0)) as { replies: Array<{ id: string }> }
+      expect(missed.replies.map((r) => r.id)).toEqual([reply.id])
+      expect(((await wake.call('wakeups.replies', reply.createdAt)) as { replies: unknown[] }).replies).toEqual([])
+    } finally {
+      wake.close()
+    }
+  })
+
   it('a reconnect asks "since seq" and gets only what it missed, in a few KB; a seq it cannot use means read afresh', async () => {
     await seedChat()
     const phone = await link({ deflate: true })

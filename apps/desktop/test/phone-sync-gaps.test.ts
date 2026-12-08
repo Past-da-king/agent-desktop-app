@@ -14,6 +14,7 @@ import type { DataChange } from '@agent/core'
 
 import { Store, resumePoints } from '../src/main/db'
 import { SINCE_MAX_KEPT, changesForPhone, sinceOpts } from '../src/main/devices/phone-reads'
+import { REPLY_WAKE_EVENT, REPLY_WAKE_MAX_AGE_MS, replyWakeOf, startReplyWake } from '../src/main/devices/reply-wake'
 import { PHONE_BATCH_MAX, parsePrefs, phoneEvents } from '../src/shared/device-feed'
 
 let dir = ''
@@ -228,4 +229,38 @@ describe('a page of the main chat between two points', () => {
     expect(second.rows.map((r) => r.text)).toEqual(['old'])
     expect(second.more).toBe(false)
   }, 120_000)
+})
+
+describe('reply wakes', () => {
+  it('a reply that comes in a sync page wakes once; an old one or a routine report does not', async () => {
+    const sent: Array<{ name: string; payload: { id: string } }> = []
+    const off = startReplyWake({
+      store: store as never,
+      host: { emitToPhones: (name, payload) => void sent.push({ name, payload: payload as { id: string } }), addRpc: () => undefined },
+    })
+    try {
+      const other = new Store(join(dir, 'pc.db'))
+      try {
+        for (let i = 0; i < 45; i += 1) await other.upsert('chat_item', { kind: 'activity', text: `s${i}`, meta: JSON.stringify({ helper: 'h' }) })
+        const reply = await other.upsert('chat_item', { kind: 'agent', text: 'from the PC turn', meta: JSON.stringify({ visibility: 'foreground' }) })
+        await other.upsert('chat_item', { kind: 'agent', text: 'routine report', meta: JSON.stringify({ visibility: 'background' }) })
+        await other.upsert('chat_item', { kind: 'agent', text: 'yesterday', meta: '{}', createdAt: Date.now() - REPLY_WAKE_MAX_AGE_MS - 1 })
+        await store.applyRemote(other.changesAfter(0, 100).changes, 'pc')
+        await store.applyRemote(other.changesAfter(0, 100).changes, 'pc')
+        expect(sent.map((s) => [s.name, s.payload.id])).toEqual([[REPLY_WAKE_EVENT, reply.id]])
+      } finally {
+        other.close()
+      }
+    } finally {
+      off()
+    }
+  })
+
+  it('reads the row rules alone', () => {
+    const now = 10_000_000
+    expect(replyWakeOf({ id: 'a', kind: 'agent', text: ' hi ', meta: '{}', createdAt: now }, now)).toEqual({ id: 'a', chat: 'main', text: 'hi', at: now })
+    expect(replyWakeOf({ id: 'a', kind: 'agent', text: '', meta: '{}', createdAt: now }, now)).toBeNull()
+    expect(replyWakeOf({ id: 'a', kind: 'agent', text: 'x', meta: JSON.stringify({ chat: 'p' }), createdAt: now }, now)).toBeNull()
+    expect(replyWakeOf({ id: 'a', kind: 'notice', text: 'x', meta: '{}', createdAt: now }, now)).toBeNull()
+  })
 })
