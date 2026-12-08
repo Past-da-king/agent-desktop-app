@@ -48,7 +48,7 @@ import { asWriter } from './memory/history'
 import { HELPER_STALE_MS } from '../shared/helper-cards'
 import { isIconImage } from '../shared/project-icon'
 import { feedState } from './devices/feed-state'
-import { changesForPhone, isPhoneListOpts, listForPhone } from './devices/phone-reads'
+import { changesForPhone, isPhoneListOpts, listForPhone, sinceOpts } from './devices/phone-reads'
 import { wireOf } from './devices/registry'
 import { checkRemoteRemove, checkRemoteUpsert } from './devices/rpc-policy'
 import { DEVICE_CHANNELS } from '../shared/device-channels'
@@ -488,18 +488,22 @@ export function registerIpc(deps: IpcDeps): () => void {
     return deps.recordings.fromDevice(note)
   })
 
-  // The rows that changed after a change-log seq, shaped for a phone; a reset when the gap is too wide to be small.
-  handle(DEVICE_CHANNELS.since, async (event, rawSeq) => {
+  // The rows that changed after a change-log seq, shaped for a phone: all at once (a reset when the gap is too wide),
+  // or in pages when the phone asks with { page: true } (phone-reads.ts).
+  handle(DEVICE_CHANNELS.since, async (event, rawSeq, rawOpts) => {
     if (wireOf(event) === null) throw new Error('Only a linked device asks for that.')
-    return changesForPhone(store, typeof rawSeq === 'number' ? rawSeq : -1)
+    return changesForPhone(store, typeof rawSeq === 'number' ? rawSeq : -1, sinceOpts(rawOpts))
   })
 
-  // A page of the main chat, older than `before` (a created-at), newest last.
-  handle(DEVICE_CHANNELS.page, async (event, rawBefore, rawLimit) => {
+  // A page of the main chat, older than `before` (a created-at), newest last; with `after`, only rows newer than it,
+  // so a phone fills the hole between what it held and what it read afresh after a reset. `next` is where the next
+  // page starts (the walk may stop early on a stretch of rows a phone never shows).
+  handle(DEVICE_CHANNELS.page, async (event, rawBefore, rawLimit, rawAfter) => {
     if (wireOf(event) === null) throw new Error('Only a linked device asks for that.')
     const before = typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined
-    const page = await store.phoneChatPage(before, typeof rawLimit === 'number' ? rawLimit : 20)
-    return { rows: page.rows.map((row) => trimHelperRow(lightRow('chat_item', row))), more: page.more }
+    const after = typeof rawAfter === 'number' && Number.isFinite(rawAfter) ? rawAfter : undefined
+    const page = await store.phoneChatPage(before, typeof rawLimit === 'number' ? rawLimit : 20, after)
+    return { rows: page.rows.map((row) => trimHelperRow(lightRow('chat_item', row))), more: page.more, ...(page.next === undefined ? {} : { next: page.next }) }
   })
 
   // The @-mention picker's projects: small, and only "same" when the caller's copy is current (a phone on mobile data).

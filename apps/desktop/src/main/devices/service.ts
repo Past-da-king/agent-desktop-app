@@ -33,6 +33,7 @@ import type { FirewallState, WindowsFirewall } from './firewall'
 import { Uplink, type UplinkTarget } from './uplink'
 import { callAllowed } from './rpc'
 import { wireOf, type HandlerRegistry } from './registry'
+import { startReplyWake, type ReplyWakeDeps } from './reply-wake'
 import { DevicesServer, contentTypeFor } from './server'
 import type { BrainRef, DeviceFacts, DeviceKind, DeviceRecord, DeviceRole, DevicesHost, DeviceTool, DeviceToolResult, RouteReply, RouteRequest } from './types'
 import { appNow } from '../clock/app-clock'
@@ -293,7 +294,6 @@ export class DevicesService {
             },
           }
         },
-        logSeq: () => this.deps.store.logSeq?.() ?? 0,
         callRpc: (session, method, args) => {
           if ((method === 'chat.send' || method === 'chat.sendOnce') && !this.deps.ready()) {
             session.close(4011, 'this brain is not ready')
@@ -319,6 +319,11 @@ export class DevicesService {
         log: this.deps.log,
       })
       this.mountRoutes()
+      const srv = this.srv
+      startReplyWake({
+        store: this.deps.store as unknown as ReplyWakeDeps['store'],
+        host: { emitToPhones: (name, payload) => srv.emitToPhones(name, payload), addRpc: (name, method) => srv.addRpc(name, method) },
+      })
     }
     return this.srv
   }

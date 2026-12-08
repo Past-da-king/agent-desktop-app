@@ -564,15 +564,17 @@ export class Store implements SyncStore {
    * newest), oldest first, leaving out what a phone never shows row by row (a helper's steps, other chats' lines).
    * Walks the created-at index in slices and yields between them, like listChatItemsForDevice.
    */
-  async phoneChatPage(before: number | undefined, limit: number): Promise<{ rows: Array<EntityMap['chat_item']>; more: boolean }> {
+  async phoneChatPage(before: number | undefined, limit: number, after?: number): Promise<{ rows: Array<EntityMap['chat_item']>; more: boolean; next?: number }> {
     const want = Math.max(1, Math.min(200, Math.floor(limit)))
-    const sliceSql = `SELECT cid, stamp, deleted, payload FROM rows WHERE entity = 'chat_item' AND deleted = 0 AND json_extract(payload, '$.createdAt') < ? ORDER BY json_extract(payload, '$.createdAt') DESC, stamp DESC LIMIT ?`
+    const floor = after === undefined || !Number.isFinite(after) ? Number.NEGATIVE_INFINITY : after
+    const sliceSql = `SELECT cid, stamp, deleted, payload FROM rows WHERE entity = 'chat_item' AND deleted = 0 AND json_extract(payload, '$.createdAt') < ? AND json_extract(payload, '$.createdAt') > ? ORDER BY json_extract(payload, '$.createdAt') DESC, stamp DESC LIMIT ?`
     let at = before === undefined ? Number.MAX_SAFE_INTEGER : before
     const out: StoredRow[] = []
     let scanned = 0
     let more = false
+    let next: number | undefined
     for (;;) {
-      const rows = await this.readQuery(sliceSql, [at, SLICE_ROWS], 'phone chat page')
+      const rows = await this.readQuery(sliceSql, [at, floor === Number.NEGATIVE_INFINITY ? -1 : floor, SLICE_ROWS], 'phone chat page')
       for (const row of rows) {
         if (!phoneKeepsChatRow(row.payload as { kind?: unknown; meta?: unknown })) continue
         if (out.length >= want) {
@@ -583,11 +585,21 @@ export class Store implements SyncStore {
       }
       const last = rows[rows.length - 1]
       scanned += rows.length
-      if (more || rows.length < SLICE_ROWS || last === undefined || scanned >= PAGE_WALK_ROWS) break
+      if (more || rows.length < SLICE_ROWS || last === undefined) break
       at = numberField(last.payload.createdAt)
+      if (scanned >= PAGE_WALK_ROWS) {
+        // The walk stopped on a long stretch of rows a phone never shows (a helper's steps): there may be more past
+        // it, and the next page starts where this walk stopped, not at the oldest row the phone got (8 Dec 2026: it
+        // said "no more" there, so a hole behind such a stretch could never be filled).
+        more = true
+        next = at
+        break
+      }
       await yieldNow()
     }
-    return { rows: sortedRows(out, false).map((row) => ({ id: row.cid, ...row.payload }) as EntityMap['chat_item']), more }
+    const page = sortedRows(out, false).map((row) => ({ id: row.cid, ...row.payload }) as EntityMap['chat_item'])
+    if (more && next === undefined) next = numberField(page[0]?.createdAt)
+    return { rows: page, more, ...(next === undefined ? {} : { next }) }
   }
 
   /**
@@ -694,6 +706,7 @@ export class Store implements SyncStore {
     if (UPDATED_AT_ENTITIES.has(entity)) payload.updatedAt = timestamp
 
     const writer = currentWriter()
+    let seq = 0
     this.oneCommit(() => {
       if (entity === 'memory') this.keepVersion(id, existing === null || existing.deleted ? null : existing.payload, payload, writer)
       const stamp = encodeStamp(this.hlc.now())
@@ -711,12 +724,12 @@ export class Store implements SyncStore {
         // Bringing back a deleted row marks it (and its later edits) so other replicas let it beat the tombstone.
         .run(entity, id, stamp, JSON.stringify(payload), existing?.deleted === true || existing?.restored === true ? 1 : 0)
       if (existing?.archived === true) this.dropBody(entity, id)
-      this.logChange(entity, id, '')
+      seq = this.logChange(entity, id, '')
     })
     if (entity === 'chat_item') this.noteChatAt(payload.createdAt)
 
     const saved = { id, ...payload } as EntityMap[E]
-    this.emit({ entity, row: saved })
+    this.emit({ entity, row: saved, seq })
     return saved
   }
 
@@ -764,6 +777,7 @@ export class Store implements SyncStore {
     const payload: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(next)) if (value !== undefined) payload[key] = redactDeep(value)
     if (UPDATED_AT_ENTITIES.has(entity)) payload.updatedAt = this.now()
+    let seq = 0
     this.oneCommit(() => {
       const stamp = encodeStamp(this.hlc.now())
       this.db
@@ -778,9 +792,9 @@ export class Store implements SyncStore {
         )
         .run(entity, id, stamp, JSON.stringify(payload))
       if (existing.archived === true) this.dropBody(entity, id)
-      this.logChange(entity, id, '')
+      seq = this.logChange(entity, id, '')
     })
-    this.emit({ entity, row: { id, ...payload } as EntityMap[E] })
+    this.emit({ entity, row: { id, ...payload } as EntityMap[E], seq })
     return result
   }
 
@@ -790,6 +804,7 @@ export class Store implements SyncStore {
     const existing = this.readRow(entity, id)
     if (existing === null) return
     const writer = currentWriter()
+    let seq = 0
     this.oneCommit(() => {
       if (entity === 'memory' && !existing.deleted) this.keepVersion(id, existing.payload, null, writer)
       const stamp = encodeStamp(this.hlc.now())
@@ -797,9 +812,9 @@ export class Store implements SyncStore {
         .prepare('UPDATE rows SET stamp = ?, deleted = 1, local = 1, restored = 0 WHERE entity = ? AND cid = ?')
         .run(stamp, entity, id)
       if (existing.archived === true) this.dropBody(entity, id)
-      this.logChange(entity, id, '')
+      seq = this.logChange(entity, id, '')
     })
-    this.emit({ entity, id, deleted: true })
+    this.emit({ entity, id, deleted: true, seq })
   }
 
   /** Wipe the synced rows and the watermarks. The device id is kept so HLC stamps stay stable. */
@@ -823,9 +838,11 @@ export class Store implements SyncStore {
     this.batching = touched
     this.db.exec('BEGIN')
     this.inTransaction = true
+    let committed = false
     try {
       const result = await work()
       this.db.exec('COMMIT')
+      committed = true
       return result
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -834,23 +851,38 @@ export class Store implements SyncStore {
     } finally {
       this.inTransaction = false
       this.batching = null
-      this.announce(touched)
+      this.announce(touched, committed)
     }
   }
 
-  /** A few changes go out one by one; a flood becomes one reset per entity, so the window reads the list once. */
-  private announce(changes: StoreChange[]): void {
+  /**
+   * A few changes go out one by one; a flood becomes one reset per entity, so the window reads the list once.
+   * Each event carries the change-log seq a device may resume from once it has applied it (resumePoints): the
+   * events go out grouped by entity, not in log order, so an event's own seq could pass over a change of another
+   * entity still to come, and a phone whose link dropped there would never ask for it again (8 Dec 2026). A batch
+   * that rolled back carries none: its seqs were never kept and the next writes take them again.
+   */
+  private announce(changes: StoreChange[], committed = true): void {
+    // Inside a batch (a sync page applied in one): the batch announces them all at its end, with their own seqs.
+    if (this.batching !== null) {
+      this.batching.push(...changes)
+      return
+    }
     const perEntity = new Map<EntityName, StoreChange[]>()
     for (const change of changes) {
       const list = perEntity.get(change.entity)
       if (list === undefined) perEntity.set(change.entity, [change])
       else list.push(change)
     }
+    const out: Array<{ change: StoreChange; seqs: number[] }> = []
     for (const [entity, list] of perEntity) {
-      if (list.length > MAX_BATCH_CHANGES) this.emit({ entity, reset: true })
-      else if (list.length > MAX_SINGLE_CHANGES) this.emit({ entity, reset: true, batch: lastPerRow(list) })
-      else for (const change of list) this.emit(change)
+      const seqs = list.map((change) => change.seq ?? 0).filter((seq) => seq > 0)
+      if (list.length > MAX_BATCH_CHANGES) out.push({ change: { entity, reset: true }, seqs })
+      else if (list.length > MAX_SINGLE_CHANGES) out.push({ change: { entity, reset: true, batch: lastPerRow(list).map(withoutSeq) }, seqs })
+      else for (const change of list) out.push({ change, seqs: change.seq === undefined ? [] : [change.seq] })
     }
+    resumePoints(out, committed)
+    for (const { change } of out) this.emit(change)
   }
 
   close(): void {
@@ -1148,8 +1180,8 @@ export class Store implements SyncStore {
           this.db
             .prepare('UPDATE rows SET stamp = ?, payload = ?, local = ? WHERE entity = ? AND cid = ?')
             .run(ours ? existing.stamp : change.stamp, JSON.stringify(merged), ours ? 1 : 0, change.entity, change.id)
-          this.logChange(change.entity, change.id, ours ? '' : via)
-          touched.push({ entity: change.entity, row: { id: change.id, ...merged } as EntityMap[EntityName], remote: true })
+          const seq = this.logChange(change.entity, change.id, ours ? '' : via)
+          touched.push({ entity: change.entity, row: { id: change.id, ...merged } as EntityMap[EntityName], remote: true, seq })
           continue
         }
       }
@@ -1192,10 +1224,10 @@ export class Store implements SyncStore {
         )
         .run(change.entity, change.id, change.stamp, change.deleted ? 1 : 0, JSON.stringify(payload), change.restore === true && !change.deleted ? 1 : 0)
       if (existing?.archived === true) this.dropBody(change.entity, change.id)
-      this.logChange(change.entity, change.id, via)
+      const seq = this.logChange(change.entity, change.id, via)
       if (change.entity === 'chat_item' && !change.deleted) this.noteChatAt(payload.createdAt)
       // Marked as another device's write, so a watcher can tell a reply that arrived from one this device made.
-      touched.push(change.deleted ? { entity: change.entity, id: change.id, deleted: true, remote: true } : { entity: change.entity, row: { id: change.id, ...payload } as EntityMap[EntityName], remote: true })
+      touched.push(change.deleted ? { entity: change.entity, id: change.id, deleted: true, remote: true, seq } : { entity: change.entity, row: { id: change.id, ...payload } as EntityMap[EntityName], remote: true, seq })
     }
     for (const id of new Set(keep)) {
       const kept = this.readRow('chat_item', id)
@@ -1233,6 +1265,12 @@ export class Store implements SyncStore {
   logSeq(): number {
     const row = this.db.prepare('SELECT MAX(seq) AS seq FROM change_log').get()
     return row === undefined ? 0 : numberField(row['seq'])
+  }
+
+  /** How many change-log entries come after `seq` (a phone's catch-up decides whether paging is worth it). */
+  logEntriesAfter(seq: number): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM change_log WHERE seq > ?').get(Math.max(0, Math.floor(seq)))
+    return row === undefined ? 0 : numberField(row['n'])
   }
 
   /**
@@ -1282,9 +1320,10 @@ export class Store implements SyncStore {
     this.setKv(`local:${key}`, value)
   }
 
-  private logChange(entity: EntityName, cid: string, via: string): void {
+  /** Logs a row's change and answers its new seq (the row's one entry moves to the end of the log). */
+  private logChange(entity: EntityName, cid: string, via: string): number {
     this.dropList(entity)
-    this.db.prepare('INSERT OR REPLACE INTO change_log(entity, cid, via) VALUES(?, ?, ?)').run(entity, cid, via)
+    return Number(this.db.prepare('INSERT OR REPLACE INTO change_log(entity, cid, via) VALUES(?, ?, ?)').run(entity, cid, via).lastInsertRowid)
   }
 
   // ---- events ----
@@ -1495,6 +1534,33 @@ function parseMetaText(meta: unknown): Record<string, unknown> {
 }
 
 /** One change per row (the last one), in the order they happened. */
+/** A change inside a reset's batch carries no seq of its own: only the whole event says where a device may resume. */
+function withoutSeq(change: StoreChange): StoreChange {
+  if (change.seq === undefined) return change
+  const { seq: _seq, ...rest } = change
+  return rest
+}
+
+/**
+ * Sets each event's `seq` to the change-log seq a device may resume from once it has applied the events up to it:
+ * the highest seq such that every change of the announcement at or below it has been in this event or an earlier
+ * one. Events are sent in this order, so a device that keeps the newest seq it applied never skips a change, however
+ * the events were grouped. An event that leaves a lower change still to come carries the point below that change
+ * (or none at all). Pure, for tests.
+ */
+export function resumePoints(events: Array<{ change: StoreChange; seqs: number[] }>, committed = true): void {
+  const all = [...new Set(events.flatMap((event) => event.seqs))].sort((a, b) => a - b)
+  const sent = new Set<number>()
+  let next = 0
+  for (const event of events) {
+    for (const seq of event.seqs) sent.add(seq)
+    while (next < all.length && sent.has(all[next] as number)) next += 1
+    const point = next > 0 ? (all[next - 1] as number) : 0
+    if (committed && point > 0) event.change.seq = point
+    else delete event.change.seq
+  }
+}
+
 function lastPerRow(changes: StoreChange[]): StoreChange[] {
   const last = new Map<string, StoreChange>()
   changes.forEach((change, at) => {

@@ -15,9 +15,11 @@ import { rowVisibility, turnAudienceMeta } from '../../shared/sender'
 import { sendScope } from './send-once'
 import { createHash, randomUUID } from 'node:crypto'
 import { liveCallSection } from './live-calls'
+import { existsSync } from 'node:fs'
 import {
   AgentLoop,
   MAIN_CHAT,
+  attachmentKind,
   NoteBell,
   PROVIDERS,
   ProviderException,
@@ -190,7 +192,8 @@ export type ProviderFactory = (settings: Settings, apiKey: string) => LlmProvide
  */
 export interface MainRoute {
   holder(): Promise<string | null>
-  post(to: string, rowId: string, text: string): Promise<void>
+  /** `attachments`: his files, as paths on this computer; the holder uses the ones it has and is told where the rest are. */
+  post(to: string, rowId: string, text: string, attachments?: Attachment[]): Promise<void>
 }
 
 /** How long a send waits to learn who holds the main chat before it just answers here. */
@@ -566,27 +569,77 @@ export class Runner {
    * the main chat now. Its row is already in the chat (written there, it replicates): the turn answers that row and
    * never writes it again. Never sent on: the brain that holds the chat answers, so two brains cannot pass it back and forth.
    */
-  async runPosted(chat: string, rowId: string, text: string): Promise<void> {
-    if (this.disposing) return
+  async runPosted(chat: string, rowId: string, text: string, attachments: Attachment[] = [], from = ''): Promise<boolean> {
+    // Quitting: not taken. The sender's message stays 'sent' and its deadline hands it back to a brain that runs
+    // (never dropped without a word, as it was before 8 Dec 2026).
+    if (this.disposing) return false
     const clean = text.trim()
-    if (clean === '') return
+    if (clean === '') return true
     // The row normally arrives with the message; give replication a moment so the turn knows when it was sent.
     let row = await this.store.get('chat_item', rowId).catch(() => null)
     for (let wait = 0; row === null && wait < 6; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 500))
       row = await this.store.get('chat_item', rowId).catch(() => null)
     }
+    if (this.disposing) return false
     const line = this.line(chat)
+    const files = this.postedFiles(attachments, from)
     if (line.running) {
       // Busy: its row says it waits for the running work before the message itself is read, so a restart hands it over.
+      // Taken as soon as it is in the running turn's waiting list.
       await this.patchMeta(rowId, QUEUED)
-      const prepared = await prepareMessage(clean, [])
-      await this.handToRun(line, rowId, prepared.text, prepared.images)
-      return
+      await this.handToRun(line, rowId, clean + files.note, files.images)
+      return true
     }
-    const prepared = await prepareMessage(clean, [])
+    const prepared = { text: clean + files.note, images: files.images }
     line.goal = clean
-    await this.begin(line, prepared.text, prepared.images, null, undefined, { id: rowId, createdAt: row?.createdAt ?? this.now() })
+    // Taken once the turn's lease is stored (not when the whole turn ends, and not before: a message marked done
+    // before its turn existed was lost when this brain quit in between).
+    let accepted = false
+    let onAccepted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => {
+      onAccepted = () => {
+        accepted = true
+        resolve()
+      }
+    })
+    const run = this.begin(line, prepared.text, prepared.images, null, undefined, { id: rowId, createdAt: row?.createdAt ?? this.now(), accepted: onAccepted })
+    await Promise.race([started, run.then(() => undefined, () => undefined)])
+    void run.catch(() => undefined)
+    return accepted
+  }
+
+  /**
+   * His files on a message another brain stored: the paths are that computer's. Pictures this computer has too are
+   * shown to the model; for the rest the agent is told where they are, so it fetches one with device_tool if it needs it
+   * (the text the sender prepared already names each file and carries what it could read of it).
+   */
+  private postedFiles(attachments: Attachment[], from: string): { images: string[]; note: string } {
+    const here = attachments.filter((file) => typeof file.path === 'string' && file.path !== '' && existsSync(file.path))
+    if (here.length > 0) this.allowFiles(here.map((file) => file.path))
+    const images = here.filter((file) => attachmentKind(file.name, file.mime) === 'image').map((file) => file.path)
+    const away = attachments.filter((file) => !here.includes(file))
+    if (away.length === 0) return { images, note: '' }
+    const where = from === '' ? 'another of his devices' : `his device ${from}`
+    return { images, note: `\n(${away.map((file) => file.name).join(', ')}: on ${where}, not on this computer. Fetch a file from there with device_tool if you need what is in it.)` }
+  }
+
+  /** Is this message of his waiting in the chat's running turn, not yet handed to it? */
+  holdsWaiting(chat: string, itemId: string): boolean {
+    return this.lines.get(chat)?.steer.some((entry) => entry.itemId === itemId) ?? false
+  }
+
+  /**
+   * A message of his that waited too long behind a turn that never reached its next step is taken out of the waiting
+   * list, because another brain answers it now (devices/offload-wire.ts). False: not waiting here (already handed over).
+   */
+  withdraw(chat: string, itemId: string): boolean {
+    const line = this.lines.get(chat)
+    if (line === undefined) return false
+    const index = line.steer.findIndex((entry) => entry.itemId === itemId)
+    if (index < 0) return false
+    line.steer.splice(index, 1)
+    return true
   }
 
   /**
@@ -632,11 +685,13 @@ export class Runner {
     }
     const prepared = await prepare()
     // Another brain holds the main chat: his row is stored here at once (he sees it go out), that brain answers it.
-    if (attachments.length === 0 && via === undefined && live === null) {
+    // His files go too (8 Dec 2026: a message with a file was answered here and moved the main chat to this brain).
+    // Words from a helper, a routine or a call are not his: they run where they arrive and never move the main chat.
+    if (via === undefined && live === null) {
       const to = await this.elsewhere(chat)
       if (to !== null && this.mainRoute !== null) {
         const row = await this.addUserItem(chat, clean, JSON.stringify({ ...meta, answeredOn: to }))
-        await this.mainRoute.post(to, row.id, prepared.text)
+        await this.mainRoute.post(to, row.id, prepared.text, attachments)
         return
       }
     }
@@ -700,16 +755,15 @@ export class Runner {
       await this.handToRun(line, rowId, prepared.text, prepared.images)
       return
     }
-    if (attachments.length === 0) {
-      const to = await this.elsewhere(line.chat)
-      if (to !== null && this.mainRoute !== null) {
-        // The brain that holds the main chat answers it: never handed over here, after a restart either.
-        await this.patchMeta(rowId, { delivered: '', answeredOn: to })
-        await this.mainRoute.post(to, rowId, forAgent)
-        return
-      }
-    }
     const prepared = await prepareMessage(forAgent, attachments)
+    // Files and all, like a typed message: the brain holding the main chat answers it (8 Dec 2026: one with a file was
+    // answered here and moved the main chat to this brain). Never handed over here, after a restart either.
+    const to = await this.elsewhere(line.chat)
+    if (to !== null && this.mainRoute !== null) {
+      await this.patchMeta(rowId, { delivered: '', answeredOn: to })
+      await this.mainRoute.post(to, rowId, prepared.text, attachments)
+      return
+    }
     if (!line.running) line.goal = said
     await this.handToRun(line, rowId, prepared.text, prepared.images)
   }
@@ -1413,7 +1467,8 @@ export class Runner {
     images: string[],
     user: { text: string; meta: string } | null,
     leaseId?: string,
-    posted?: { id: string; createdAt: number },
+    /** A message another brain stored; `accepted` is called once this turn's lease is stored (runPosted). */
+    posted?: { id: string; createdAt: number; accepted?: () => void },
   ): Promise<void> {
     // Quitting: no new turn starts (his messages wait in their rows, undelivered, for the next start).
     if (this.disposing) return
@@ -1453,6 +1508,7 @@ export class Runner {
       await this.devices?.leases?.settled?.()
       if (userRow !== null && userRow.id.startsWith('project-end-')) await this.patchMeta(userRow.id, { delivered: true })
       once?.accepted()
+      posted?.accepted?.()
       this.emitFor(line.chat, { type: 'run_started' })
       // His own message (not another agent's, not a card answer) carries where he is right now.
       const presence = userRow !== null && isOwnMessage(userRow) ? await this.presenceNote(line.chat, userRow.meta) : ''

@@ -106,6 +106,43 @@ export function shapeChange(change: DataChange, prefs: DevicePrefs): DataChange 
   return { ...change, row: trimHelperRow(row) } as DataChange
 }
 
+/**
+ * Most rows of one batch a v2 phone is sent one by one; past it, it is told to read afresh. A batch is any write of
+ * more than 40 rows of one entity at once (db.ts): a replication page from the PC routinely is, and turning every one
+ * into a reset left a hole in the phone's chat each time (8 Dec 2026). Of the rows of a full batch (5,000) about one
+ * in six is a row the phone keeps, so this lets every batch but an import through.
+ */
+export const PHONE_BATCH_MAX = 1_000
+
+/**
+ * The data events a v2 phone is sent for one change, in order: none, the change shaped (shapeChange), or a batch's
+ * kept rows one by one. A phone resumes (data.since) from the newest `seq` it applied, so only the last event of an
+ * unrolled batch carries the batch's seq: a link that drops halfway leaves the phone below the batch and it asks
+ * for all of it again. A reset never carries one: the phone reads the list afresh and takes the seq that read gives.
+ */
+export function phoneEvents(change: DataChange, prefs: DevicePrefs): DataChange[] {
+  if (change.batch === undefined || prefs.v < 2) {
+    const shaped = shapeChange(change, prefs)
+    if (shaped === null) return []
+    if (shaped.reset === true && shaped.seq !== undefined) {
+      const { seq: _seq, ...rest } = shaped
+      return [rest]
+    }
+    return [shaped]
+  }
+  const kept: DataChange[] = []
+  for (const each of change.batch) {
+    const { seq: _seq, ...plain } = each
+    const shaped = shapeChange(plain, prefs)
+    if (shaped === null) continue
+    if (shaped.reset === true || kept.length >= PHONE_BATCH_MAX) return [{ entity: change.entity, reset: true }]
+    kept.push(shaped)
+  }
+  const last = kept[kept.length - 1]
+  if (last !== undefined && change.seq !== undefined) kept[kept.length - 1] = { ...last, seq: change.seq }
+  return kept
+}
+
 /** An event the phone has no use for at all: the old "something changed in a chat" nudge makes it reload. */
 export function dropsChatNudge(payload: unknown, prefs: DevicePrefs): boolean {
   if (prefs.v < 2) return false

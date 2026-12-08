@@ -1157,6 +1157,11 @@ export interface DataChange {
    * a reader that does not know it sees the change exactly as before (8 Dec 2026: a reply the server wrote rings here).
    */
   remote?: boolean
+  /**
+   * The change-log seq a linked device may resume from once it has applied this change (data.since): every change
+   * at or below it has been announced by now. Absent on an event that gives no such point (a reset to read afresh).
+   */
+  seq?: number
 }
 
 /** The rows a list query narrows to (Store.listWhere); every field is optional. */

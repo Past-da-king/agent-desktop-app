@@ -313,8 +313,12 @@ export class Offload {
     return result
   }
 
-  /** A message to one brain. */
-  async send(to: string, op: JobOp, helper: string, extra: { text?: string; item?: string; info?: string } = {}): Promise<string> {
+  /**
+   * A message to one brain. `deadline` (a time, this brain's clock): when the receiver must have taken it by. It is
+   * kept in the row, not in a timer, so the sender still takes the message back after a restart, and the receiver can
+   * tell a message the sender has already taken back from one it may still run (MsgRow).
+   */
+  async send(to: string, op: JobOp, helper: string, extra: { text?: string; item?: string; info?: string; deadline?: number } = {}): Promise<string> {
     const self = this.deps.selfId()
     const row = await this.deps.store.upsert('job', {
       kind: 'msg',
@@ -327,8 +331,21 @@ export class Offload {
       info: extra.info ?? '',
       status: 'sent',
       at: this.now(),
-    })
+      ...(extra.deadline === undefined ? {} : { deadline: extra.deadline }),
+    } as Partial<JobRow>)
     return (row as { id: string }).id
+  }
+
+  /** That brain beat its node row recently: it is running (whatever our own link to it says). */
+  async nodeFresh(id: string): Promise<boolean> {
+    if (id === '') return false
+    const node = (await this.rows('node')).find((row) => row.device === id)
+    return node !== undefined && this.now() - node.at < NODE_FRESH_MS
+  }
+
+  /** The messages this brain sent that are still for another brain to act on, or were refused as too late. */
+  async sentBySelf(op: JobOp, helper: string): Promise<MsgRow[]> {
+    return (await this.rows('msg')).filter((row) => row.op === op && row.helper === helper && this.isSelf(row.from) && !this.isSelf(row.device)) as MsgRow[]
   }
 
   /**
@@ -552,6 +569,17 @@ export class Offload {
       if (row.status === 'done' && row.at < cutoff && this.isSelf(row.device)) await this.deps.store.remove('job', row.id)
     }
   }
+}
+
+/**
+ * A `msg` row as newer brains write it: `deadline` is when the receiver must have taken it by (sender's clock, which
+ * every brain corrects to the same time). Older brains never write it; a row without it is read as it always was.
+ */
+export type MsgRow = JobRow & { deadline?: number }
+
+export function deadlineOf(row: JobRow): number | null {
+  const deadline = (row as MsgRow).deadline
+  return typeof deadline === 'number' && Number.isFinite(deadline) ? deadline : null
 }
 
 /** The fencing token of a claim row (0 for a claim written before tokens existed). */
