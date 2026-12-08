@@ -732,6 +732,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     store,
     runner: theRunner,
     emit: (event) => broadcast(EVENTS.voiceCall, event),
+    noteStream: (event) => broadcast(EVENTS.voiceNote, event),
     platform: process.platform,
     notesDir: join(dir, 'voice-notes'),
     recordings,

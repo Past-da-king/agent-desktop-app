@@ -195,6 +195,8 @@ export const EVENTS = {
   hotkey: 'agent:evt:window.hotkey',
   apps: 'agent:evt:apps.changed',
   voiceCall: 'agent:evt:voice.call',
+  /** A live voice note's audio as it is spoken ({ file, seq, data, rate, done?, failed? }): the phone plays it at once. */
+  voiceNote: 'agent:evt:voice.note',
   profiles: 'agent:evt:profiles.changed',
   helperCards: 'agent:evt:helpers.cards',
   dictationCommand: 'agent:evt:dictation.command',

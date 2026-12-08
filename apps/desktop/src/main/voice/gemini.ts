@@ -6,6 +6,7 @@
  * check lists the models the key can see and remembers the best of each list for this session.
  */
 import { restUntil, type QuotaKind } from './keyring'
+import { LIVE_NOTE_MODELS } from './live-note'
 
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com'
 export const LIVE_URL = `${GEMINI_BASE.replace('https://', 'wss://')}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`
@@ -44,6 +45,8 @@ export interface ModelChoice {
   transcribe: string
   /** Every speech model the key lists, newest first: each has its own quota, so a note can move along them. */
   speech?: string[]
+  /** Live models this key lists that read a voice note word for word (live-note.ts), best first. Empty: no live notes. */
+  notes?: string[]
 }
 
 export const DEFAULT_CHOICE: ModelChoice = {
@@ -259,6 +262,7 @@ export function chooseModels(listed: string[]): ModelChoice {
     tts: tts[0] ?? fallback(TTS_MODELS),
     transcribe: transcribe ?? fallback(TRANSCRIBE_MODELS),
     speech: tts.length > 0 ? tts : TTS_MODELS,
+    notes: LIVE_NOTE_MODELS.filter((m) => has.has(m)),
   }
 }
 

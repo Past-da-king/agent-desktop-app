@@ -2942,7 +2942,12 @@ function clip(text: string, limit: number): string {
  */
 export const QUIET_REPLY = 'QUIET'
 export function isQuietReply(text: string): boolean {
-  return /^[\[(]?\s*quiet\s*[\])]?[.!]?$/i.test(text.trim())
+  const t = text.trim()
+  if (/^[\[(]?\s*quiet\s*[\])]?[.!]?$/i.test(t)) return true
+  // The same thing in words (9 Dec 2026: "Nothing new for you." twice in his chat, each one a notification): a short
+  // "nothing for you" with no question and nothing after it that he needs.
+  return t.length <= 90 && !t.includes('?') &&
+    /^(nothing (new |else |more |here |needed )?(for you|from you|to report|to tell you|needs you)|no news for you|nothing new)( (here|right now|for now|yet|today|tonight))?[.!]?$/i.test(t)
 }
 
 /** How long the same words count as the note already in the chat (a reply and its notify_user, one message). */

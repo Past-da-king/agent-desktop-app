@@ -2077,6 +2077,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     },
     platform: process.platform,
     environment: () => environment.current(),
+    noteStream: (event) => broadcast(EVENTS.voiceNote, event),
     notesDir: join(app.getPath('userData'), 'voice-notes'),
     ...(recordingsStore === null ? {} : { recordings: recordingsStore }),
   })
