@@ -239,8 +239,8 @@ export class DeviceToolHub {
    * server; once that link is gone the server must not count the PC online for minutes on an older lastSeen.
    */
   private readonly lostAt = new Map<string, number>()
-  /** The newest lastSeen each device row had at a refresh: a long wait asks with that, not the row it started with. */
-  private readonly lastSeen = new Map<string, number>()
+  /** Each device row as the last refresh read it: a long wait asks about that, not the row it started with. */
+  private readonly latest = new Map<string, DeviceRow>()
 
   constructor(private readonly deps: DeviceToolHubDeps) {
     this.now = deps.now ?? appNow
@@ -295,7 +295,7 @@ export class DeviceToolHub {
     const first = !this.seenOnce
     this.seenOnce = true
     for (const row of rows) {
-      if (typeof row.lastSeen === 'number') this.lastSeen.set(row.id, Math.max(row.lastSeen, this.lastSeen.get(row.id) ?? 0))
+      this.latest.set(row.id, row)
       const connected = row.id !== this.deps.selfId() && this.linked(row.id)
       const returned = connected && !this.wasConnected.has(row.id) && !first
       // Its link here just closed: from now it counts as away until it is heard from again (isOnline).
@@ -362,7 +362,7 @@ export class DeviceToolHub {
     if (row.id === this.deps.selfId()) return true
     if (this.host?.isConnected(row.id) === true) return true
     if (this.deps.reachable?.(row.id) === true) return true
-    const seen = Math.max(typeof row.lastSeen === 'number' ? row.lastSeen : 0, this.lastSeen.get(row.id) ?? 0)
+    const seen = typeof row.lastSeen === 'number' ? row.lastSeen : 0
     const lost = this.lostAt.get(row.id)
     const heard = seen > 0 && this.now() - seen < HEARD_MS && (lost === undefined || seen > lost)
     // A phone is reached only over an RPC connection: here (above), or at another brain this node has a working link
@@ -375,7 +375,7 @@ export class DeviceToolHub {
 
   /** "offline since 14:02" (from its row's lastSeen), or plain "offline" when it was never seen. */
   private offlineSince(row: DeviceRow): string {
-    const seen = this.lostAt.get(row.id) ?? Math.max(typeof row.lastSeen === 'number' ? row.lastSeen : 0, this.lastSeen.get(row.id) ?? 0)
+    const seen = this.lostAt.get(row.id) ?? (typeof row.lastSeen === 'number' ? row.lastSeen : 0)
     return seen > 0 ? `offline since ${hhmm(seen)}${dayOf(seen, this.now())}` : 'offline'
   }
 
@@ -532,12 +532,12 @@ export class DeviceToolHub {
     // Away already: say so now instead of waiting on it (8 Dec 2026: an agent on the server waited minutes on a PC
     // that had dropped). The command stays queued and runs once if it comes back in time.
     if (!this.isOnline(row)) return { ok: false, state: 'waiting', device: row.name, text: this.offlineText(row, tool, command.id, at) }
-    const answer = this.wait(command.id, this.deps.waitMs ?? deadlineMs, ctx?.signal, this.deps.offlineStatusMs ?? OFFLINE_STATUS_MS, () => !this.isOnline(row))
+    const answer = this.wait(command.id, this.deps.waitMs ?? deadlineMs, ctx?.signal, this.deps.offlineStatusMs ?? OFFLINE_STATUS_MS, () => !this.isOnline(this.latest.get(row.id) ?? row))
     if (this.linked(row.id)) await this.deliver(command)
     const done = await answer
     if (done === null) {
-      if (this.isOnline(row)) return { ok: false, state: 'waiting', device: row.name, text: `${row.name} is still working on ${tool}. Its result will come to you as a message when it arrives.` }
       const fresh = (await this.deps.store.get('device', row.id)) ?? row
+      if (this.isOnline(fresh)) return { ok: false, state: 'waiting', device: row.name, text: `${row.name} is still working on ${tool}. Its result will come to you as a message when it arrives.` }
       return { ok: false, state: 'waiting', device: row.name, text: this.offlineText(fresh, tool, command.id, at) }
     }
     return this.outcome(done, row.name)
