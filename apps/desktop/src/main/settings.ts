@@ -32,6 +32,7 @@ const STRING_ENUMS: Partial<Record<keyof Settings, readonly string[]>> = {
   mascot: ['scout', 'ghost', 'clover', 'bloom', 'puff', 'gem', 'pebble', 'heart', 'bun'],
   shell: ['always', 'ask', 'never'],
   voiceName: VOICES.map((voice) => voice.id),
+  transcriptionProvider: ['groq', 'gemini'],
   recordingAudioKeep: ['today', 'week', 'always'],
   decisionsBackend: ['gemini', 'jev', 'openai', 'llm'],
 }

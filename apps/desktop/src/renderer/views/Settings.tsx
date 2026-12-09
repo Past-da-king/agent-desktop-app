@@ -814,6 +814,28 @@ function VoiceSection({ settings, put, resetRow }: SectionProps): JSX.Element {
           onChange={(value) => put({ dictationModel: value })}
         />
       </SettingRow>
+      <SettingRow spec={row('transcriptionProvider')} changed={changedNow(row('transcriptionProvider'), settings)} onReset={() => resetRow(row('transcriptionProvider'))} stack>
+        <Segmented
+          ariaLabel="Transcription provider"
+          value={settings?.transcriptionProvider ?? 'groq'}
+          onChange={(next) => put({ transcriptionProvider: next })}
+          options={[
+            { value: 'groq', label: 'Groq, then Gemini' },
+            { value: 'gemini', label: 'Gemini only' },
+          ]}
+        />
+      </SettingRow>
+      {(settings?.transcriptionProvider ?? 'groq') === 'groq' ? (
+        <SettingRow spec={row('groqModel')} changed={changedNow(row('groqModel'), settings)} onReset={() => resetRow(row('groqModel'))}>
+          <TextControl
+            label="Groq transcription model"
+            value={settings?.groqModel ?? ''}
+            placeholder="whisper-large-v3-turbo"
+            width={240}
+            onCommit={(value) => put({ groqModel: value })}
+          />
+        </SettingRow>
+      ) : null}
       <SettingRow spec={row('voiceName')} changed={changedNow(row('voiceName'), settings)} onReset={() => resetRow(row('voiceName'))}>
         <SelectControl
           label="Voice"

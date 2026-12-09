@@ -49,6 +49,7 @@ import {
   type ModelChoice,
 } from './gemini'
 import { VoiceKeyring } from './keyring'
+import { routeTranscription } from './groq'
 import { LiveSession, type SocketFactory, type SocketLike } from './live'
 import { coverage, liveNote, MIN_COVERAGE } from './live-note'
 import type { RecordingHandle, Recordings } from '../recordings/store'
@@ -89,6 +90,10 @@ export interface VoiceDeps {
    * (voice/keyring.ts). Read on every call, so a key added to the Vault works for the next note.
    */
   backupKeys?: () => string[]
+  /** The person's own Groq key for transcription, read on every call (voice/groq.ts); null or absent means Gemini. */
+  groqKey?: () => string | null
+  /** One line per transcription naming the path it took. Never audio, never a key. */
+  log?: (message: string, fields: Record<string, unknown>) => void
   /** Device that owns a saved note, and read-only fallback for replicated notes. */
   noteDevice?: () => string
   remoteNoteAudio?: (file: string) => Promise<Buffer | null>
@@ -238,22 +243,37 @@ export class VoiceService {
       timeoutMs?: number
     } = {},
   ): Promise<VoiceResult<{ text: string }>> {
-    if (!this.anyKey()) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
+    const groqReady = this.deps.settings.get().transcriptionProvider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null
+    if (!this.anyKey() && !groqReady) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
     if (pcm.length === 0) return { ok: true, text: '' }
     if (pcm.length > MAX_DICTATION_BYTES) return { ok: false, error: 'That recording is too long. Keep it under ten minutes.' }
     const timeout = AbortSignal.timeout(options.timeoutMs ?? transcribeLimitMs(pcm.length))
     const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
     try {
-      return {
-        ok: true,
-        text: await transcribeAudio(this.gemini(), pcm, this.choice, {
+      const settings = this.deps.settings.get()
+      // Every transcription goes through the router: Groq Whisper first (own key), the Gemini dictation model when Groq
+      // is unavailable or its answer is garbled (voice/groq.ts).
+      const { text } = await routeTranscription(
+        {
+          provider: settings.transcriptionProvider === 'gemini' ? 'gemini' : 'groq',
+          key: () => this.deps.groqKey?.() ?? null,
+          ...(this.deps.fetchImpl === undefined ? {} : { fetchImpl: this.deps.fetchImpl }),
+          model: settings.groqModel,
           names: options.names ?? [],
-          ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
-          ...(options.mode === undefined ? {} : { mode: options.mode }),
-          model: this.deps.settings.get().dictationModel,
           signal,
-        }),
-      }
+          ...(this.deps.log === undefined ? {} : { log: this.deps.log }),
+          gemini: () =>
+            transcribeAudio(this.gemini(), pcm, this.choice, {
+              names: options.names ?? [],
+              ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
+              ...(options.mode === undefined ? {} : { mode: options.mode }),
+              model: settings.dictationModel,
+              signal,
+            }),
+        },
+        pcm,
+      )
+      return { ok: true, text }
     } catch (error) {
       return { ok: false, error: explain(error) }
     }
@@ -261,6 +281,11 @@ export class VoiceService {
 
   hasKey(): boolean {
     return this.key() !== null
+  }
+
+  /** Something can write a recording down: the Gemini voice key, or the person's own Groq key (voice/groq.ts). */
+  canTranscribe(): boolean {
+    return this.key() !== null || (this.deps.settings.get().transcriptionProvider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null)
   }
 
   /** A voice note: the agent's own script said in `style`, saved as a WAV under notesDir. */

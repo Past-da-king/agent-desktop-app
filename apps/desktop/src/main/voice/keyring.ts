@@ -146,3 +146,21 @@ export function vaultBackupKeys(vault: VaultKeySource): string[] {
   }
   return keys
 }
+
+/**
+ * The person's own Groq key, for transcription (9 Dec 2026): the first Vault item whose name or address says Groq and
+ * that resolves to a value. Read on every call, never kept; nothing is baked into the app. A headless node with no
+ * Vault item may carry GROQ_API_KEY in its environment instead.
+ */
+export function vaultGroqKey(vault: VaultKeySource, env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const item of vault.list()) {
+    if (!/groq/i.test(item.name) && !/groq/i.test(item.ref)) continue
+    if (/\b(voice-note backup|gemini)\b/i.test(item.name)) continue
+    const hit = vault.resolve(item.ref)
+    if (!('value' in hit)) continue
+    const value = typeof hit.value === 'string' ? hit.value.trim() : ''
+    if (value !== '') return value
+  }
+  const fromEnv = (env['GROQ_API_KEY'] ?? '').trim()
+  return fromEnv === '' ? null : fromEnv
+}

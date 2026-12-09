@@ -39,6 +39,8 @@ export const SHARED_SETTINGS = [
   'notifications',
   'voiceName',
   'dictationModel',
+  'transcriptionProvider',
+  'groqModel',
   'speakReplies',
   'dailyMemoryAt',
   'mode',
