@@ -178,6 +178,13 @@ export interface Settings {
   voiceName: string
   /** Which Gemini model writes a dictated take down (one pass over the whole audio; see DICTATION_MODELS). */
   dictationModel: string
+  /**
+   * Who writes a recording down first: 'groq' (Whisper on Groq with the person's own key, fast; a garbled or non-English
+   * result goes to Gemini) or 'gemini'. Without a Groq key it is Gemini either way.
+   */
+  transcriptionProvider: 'groq' | 'gemini'
+  /** The Groq model for transcription. Empty means the default (whisper-large-v3-turbo). */
+  groqModel: string
   /** Speak each finished agent reply aloud with Gemini TTS. */
   speakReplies: boolean
   /**
@@ -361,6 +368,8 @@ export const DEFAULT_SETTINGS: Settings = {
   hasVoiceKey: false,
   voiceName: 'Kore',
   dictationModel: 'gemini-3.1-flash-lite',
+  transcriptionProvider: 'groq',
+  groqModel: 'whisper-large-v3-turbo',
   speakReplies: false,
   recordingAudioKeep: 'today',
   decisionsEnabled: false,
