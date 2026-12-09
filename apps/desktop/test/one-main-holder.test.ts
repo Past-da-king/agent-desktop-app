@@ -13,7 +13,7 @@ import { DEFAULT_SETTINGS, MAIN_CHAT, PeerClock, SyncClient, type JobRow, type S
 import { waitFor } from '../../../packages/core/test/helpers'
 import { Store } from '../src/main/db'
 import { Replicator, registerSyncRoutes, type PeerTarget, type SyncRouteClock } from '../src/main/devices/replicate'
-import { handleMainPost, makeMainRoute, pickMainHolder, MAIN_STICKY_MS } from '../src/main/devices/offload-wire'
+import { handleMainPost, mainRank, makeMainRoute, pickMainHolder, MAIN_STICKY_MS } from '../src/main/devices/offload-wire'
 import type { CliHost, CliTurnRequest } from '../src/main/runtime/cli-host'
 import { Offload } from '../src/main/runtime/offload'
 import { Runner } from '../src/main/runtime/runner'
@@ -161,13 +161,24 @@ describe('one brain holds the main chat', () => {
   it('a server is always the main node while it can answer, even right after the PC answered him', () => {
     // 9 Dec 2026: he typed on the PC, the PC kept the main chat for every message after, and its voice notes no longer
     // streamed to his phone. His rule: with a server, the server is the main node.
-    const isServer = (id: string): boolean => id === 'server'
-    const fromPc = { lastLease: { brainId: 'pc', at: 1_000 }, now: 2_000, order: ['pc', 'server'], isServer }
+    const rank = (id: string): number => mainRank(id === 'server' ? 'server' : id === 'phone' ? 'phone' : 'desktop')
+    const fromPc = { lastLease: { brainId: 'pc', at: 1_000 }, now: 2_000, order: ['pc', 'server'], rank }
     expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'pc', ready: () => true })).toBe('server')
     expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'server', ready: () => true })).toBe('server')
     // The server is down or passed over (a message went untaken there): the PC answers.
     expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'pc', ready: () => false })).toBe('pc')
     expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'pc', ready: () => true, avoid: (id) => id === 'server' })).toBe('pc')
+  })
+
+  it('no server: the PC is the main node over the phone; a phone alone answers itself', () => {
+    const rank = (id: string): number => mainRank(id.startsWith('phone') ? 'phone' : id.startsWith('server') ? 'server' : 'desktop')
+    const fromPhone = { lastLease: { brainId: 'phone', at: 1_000 }, now: 2_000, order: ['phone', 'pc'], rank }
+    expect(pickMainHolder({ ...fromPhone, isSelf: (id) => id === 'phone', ready: () => true })).toBe('pc')
+    expect(pickMainHolder({ ...fromPhone, isSelf: (id) => id === 'phone', ready: () => false })).toBe('phone')
+    // Two PCs: the one that answered him last keeps it while the talk is recent.
+    const twoPcs = { lastLease: { brainId: 'pc2', at: 1_000 }, now: 2_000, order: ['pc1', 'pc2', 'phone'], rank, isSelf: (id: string) => id === 'pc1', ready: () => true }
+    expect(pickMainHolder(twoPcs)).toBe('pc2')
+    expect(pickMainHolder({ ...twoPcs, order: ['server', ...twoPcs.order] })).toBe('server')
   })
 
   it('PC and phone typing into one chat while the brains hand over: one conversation, one answerer, nothing lost', async () => {

@@ -19,9 +19,9 @@ import { devicesState, ownBrainIds } from './sync'
 import { appNow } from '../clock/app-clock'
 
 /**
- * A server, when he has one, is always the main node (9 Dec 2026, his rule: "if I have a server, then that's the main
- * node because the server will never go out"): it answers the main chat whenever it is reachable, and his PC and phone
- * only talk to it. Without a reachable server, the rule below decides between the others.
+ * One main node, by kind (9 Dec 2026, his rule): a server first, because it never goes out; with no server, the PC; a
+ * phone only when it is all there is. The first kind with a brain that can answer holds the main chat, and the others
+ * talk to it. Between brains of the same kind (two PCs), the rule below decides.
  *
  * The main chat stays with the brain that answered it last while that brain is reachable and the talk is recent, so
  * a conversation is never split between two brains; after a quiet spell it goes to the first ready brain in the
@@ -51,6 +51,11 @@ export const MAIN_SWEEP_MS = 10_000
 /** A message this old that was never taken is left alone: answered now, out of nowhere, it helps nobody. */
 const MAIN_TAKE_BACK_MAX_AGE_MS = 12 * 3_600_000
 
+/** A brain's place in the main-node order by its kind: server, then PC, then phone (lower answers first). */
+export function mainRank(kind: string): number {
+  return kind === 'server' ? 0 : kind === 'phone' ? 2 : 1
+}
+
 /** Who answers the main chat: the brain id, or '' for nobody known (answer here). Pure, for tests. */
 export function pickMainHolder(input: {
   lastLease: { brainId: string; at: number } | null
@@ -60,16 +65,18 @@ export function pickMainHolder(input: {
   ready: (id: string) => boolean
   /** Brains passed over for now (a message went untaken there, or a turn there sat on one): others first. */
   avoid?: (id: string) => boolean
-  /** Servers: always the main node while one can answer. */
-  isServer?: (id: string) => boolean
+  /** The brain's kind as a rank (mainRank): the lowest rank that can answer holds the main chat. */
+  rank?: (id: string) => number
 }): string {
   const avoid = input.avoid ?? (() => false)
   const can = (id: string): boolean => input.isSelf(id) || input.ready(id)
-  const isServer = input.isServer ?? (() => false)
-  for (const id of input.order) if (isServer(id) && !avoid(id) && can(id)) return id
+  const rank = input.rank ?? (() => 0)
+  const open = input.order.filter((id) => !avoid(id) && can(id))
+  const best = Math.min(...open.map(rank))
+  const first = open.filter((id) => rank(id) === best)
   const last = input.lastLease
-  if (last !== null && last.brainId !== '' && input.now - last.at < MAIN_STICKY_MS && !avoid(last.brainId) && can(last.brainId)) return last.brainId
-  for (const id of input.order) if (!avoid(id) && can(id)) return id
+  if (last !== null && last.brainId !== '' && input.now - last.at < MAIN_STICKY_MS && first.includes(last.brainId)) return last.brainId
+  for (const id of first) return id
   // Every brain that could answer is passed over: the answer order as it is (a stuck brain is still better than none).
   for (const id of input.order) if (can(id)) return id
   return ''
@@ -294,8 +301,8 @@ export function makeMainRoute(deps: MainRouteDeps): {
       if (isSelf(id)) continue
       ready.set(id, await offload.mainReady(id).catch(() => false))
     }
-    const servers = new Set(brains.filter((row) => row.kind === 'server').map((row) => row.id))
-    const picked = pickMainHolder({ lastLease: last, now: now(), order, isSelf, ready: (id) => ready.get(id) === true, avoid: (id) => !usable(id), isServer: (id) => servers.has(id) })
+    const kinds = new Map(brains.map((row) => [row.id, mainRank(row.kind)]))
+    const picked = pickMainHolder({ lastLease: last, now: now(), order, isSelf, ready: (id) => ready.get(id) === true, avoid: (id) => !usable(id), rank: (id) => kinds.get(id) ?? 1 })
     return picked === '' || isSelf(picked) ? null : picked
   }
 
