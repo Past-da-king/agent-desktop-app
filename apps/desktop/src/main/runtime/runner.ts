@@ -939,6 +939,9 @@ export class Runner {
         line.taken = line.taken.filter((entry) => !ids.includes(entry.id))
         // A message read mid-turn starts a new turn's count: the cap is per message, not per engine run.
         if (read.length > 0) budget?.reset()
+        // ...and it is the request what follows answers: his sends from here on belong to it.
+        const newest = read[read.length - 1]
+        if (newest !== undefined) void requestFromMessage(this.store, newest.id).then((request) => { if (request !== null) line.requestId = request.id }).catch(() => undefined)
         line.audienceReady = this.adoptAudience(line, read)
         void this.markDelivered(read)
       },
@@ -1571,7 +1574,11 @@ export class Runner {
         line.replyTo = origin.id
       }
 
-      if (userRow !== null) line.requestId = (await requestFromMessage(this.store, userRow.id))?.id ?? ''
+      // His message, typed here or sent from another device (posted): the request every send in this turn belongs to.
+      // 9 Dec 2026: a message from his phone answered on another brain carried none, so every Slack and Outlook send
+      // he asked for was held as "no request from the person".
+      const asked = userRow?.id ?? posted?.id
+      if (asked !== undefined) line.requestId = (await requestFromMessage(this.store, asked))?.id ?? ''
       const fixedLease = leaseId ?? once?.leaseId
       lease = this.devices?.leases?.begin({ kind: 'turn', chatId: line.chat, messageId: userRow?.id ?? posted?.id ?? '', prompt: user?.text ?? text, ...(fixedLease === undefined ? {} : { id: fixedLease }) }) ?? null
       line.leaseId = lease

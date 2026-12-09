@@ -424,6 +424,22 @@ describe('a message sent while the chat is busy (8 Dec 2026: no routing, no bran
     expect(answers[6]).toBe('')
   })
 
+  it('a message he sent from another device is his request: what he asked to send is not held', async () => {
+    // 9 Dec 2026: his phone messages answered on another brain carried no request, so every send was held.
+    const seen: string[] = []
+    const cli = {
+      turn: async (request: CliTurnRequest) => {
+        seen.push(String(request.context.requestId ?? ''))
+        return { text: 'Sent.' }
+      },
+    } as unknown as CliHost
+    const { runner, store: db } = make({ settings: { mode: 'subscription', cli: 'claude' }, cli })
+    const row = await db.upsert('chat_item', { kind: 'user', text: 'Send Sinqobile the summary on Slack', meta: JSON.stringify({ own: true, origin: { deviceId: 'phone', name: 'A35', kind: 'phone' } }) })
+    expect(await runner.runPosted(MAIN_CHAT, row.id, row.text)).toBe(true)
+    await waitFor(() => seen.length === 1, 4000)
+    expect(seen[0]).toBe(row.id)
+  })
+
   it('a voice note is how it answers: never counted, never refused, even past the limit', async () => {
     const answers: string[] = []
     const cli = {
