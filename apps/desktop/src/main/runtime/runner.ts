@@ -878,6 +878,17 @@ export class Runner {
     const where = visibility ?? viaVisibility(via)
     const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(where === 'background' ? { visibility: 'background' } : {}), ...(projectForward ? { delivered: false } : {}) })
     const said = `${viaLabel(via)} ${clean}`
+    // Another brain holds the main chat: a helper's result, a desk's or a routine's notice goes there too, so one main
+    // agent answers him and its voice notes stream from there (9 Dec 2026: helpers this PC had started woke the PC's own
+    // main agent, and its voice notes reached his phone only once whole). It never moves the main chat: not his words.
+    if (!line.running && !projectForward) {
+      const to = await this.elsewhere(chat)
+      if (to !== null && this.mainRoute !== null && !line.running) {
+        const row = await this.addUserItem(chat, clean, JSON.stringify({ ...JSON.parse(meta), answeredOn: to }))
+        await this.mainRoute.post(to, row.id, said, [])
+        return
+      }
+    }
     if (!line.running) {
       void this.begin(line, said, [], { text: clean, meta })
       return
