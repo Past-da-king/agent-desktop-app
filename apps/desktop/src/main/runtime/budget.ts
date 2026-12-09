@@ -26,6 +26,15 @@ export class StepBudget {
 
   constructor(readonly max: number = MAIN_ACTION_STEPS) {}
 
+  /**
+   * A new message from him (or a helper's report) reached the running turn: that is a new turn by his rule, so the
+   * count starts again (9 Dec 2026: messages sent while it worked rode into one long turn whose count never reset,
+   * and every action after the fifth was refused for the rest of the morning).
+   */
+  reset(): void {
+    this.used = 0
+  }
+
   /** Count one call. '' when it may run; the refusal when the cap is already used up (never for a hand-off tool). */
   take(name: string): string {
     const over = this.used >= this.max

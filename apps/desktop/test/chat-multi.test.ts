@@ -397,6 +397,33 @@ describe('a message sent while the chat is busy (8 Dec 2026: no routing, no bran
     expect(all.some((row) => row.kind === 'agent' && row.text === 'Two pages it is.')).toBe(true)
   })
 
+  it('on a plan, a message read mid-turn gives the main agent a fresh count of tool calls', async () => {
+    // 9 Dec 2026: messages he sent while it worked joined the running turn, its count never reset, and every
+    // action past the fifth was refused until the app restarted.
+    const answers: string[] = []
+    const cli = {
+      turn: async (request: CliTurnRequest) => {
+        for (let i = 0; i < 6; i += 1) answers.push(request.refuse?.('Bash') ?? 'no cap')
+        await waitFor(() => request.messages?.waiting() === true, 4000)
+        const notes = request.messages?.take() ?? []
+        request.messages?.read(notes.map((note) => note.id))
+        answers.push(request.refuse?.('Bash') ?? 'no cap')
+        return { text: 'Done.' }
+      },
+    } as unknown as CliHost
+    const { runner } = make({ settings: { mode: 'subscription', cli: 'claude' }, cli })
+
+    const running = runner.send('Check the server')
+    await waitFor(() => answers.length === 6, 4000)
+    await runner.send('And open the browser')
+    await running
+
+    expect(answers.slice(0, 5)).toEqual(['', '', '', '', ''])
+    expect(answers[5]).toMatch(/^Refused/)
+    // The new message is a new turn: its first action runs.
+    expect(answers[6]).toBe('')
+  })
+
   it('on a plan, a message the engine never took in starts the next turn with it, in order', async () => {
     const prompts: string[] = []
     const cli = {

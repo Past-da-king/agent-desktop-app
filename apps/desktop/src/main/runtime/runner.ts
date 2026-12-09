@@ -924,7 +924,7 @@ export class Runner {
    * (careful agents rightly ignore text there as prompt injection). Delivered once the engine says it took it in; one it
    * never got to goes back in line, in order, for the next turn.
    */
-  private turnMessages(line: ChatLine): TurnMessages {
+  private turnMessages(line: ChatLine, budget: StepBudget | null = null): TurnMessages {
     return {
       take: () => {
         const entries = line.steer.splice(0)
@@ -937,6 +937,8 @@ export class Runner {
       read: (ids) => {
         const read = line.taken.filter((entry) => ids.includes(entry.id))
         line.taken = line.taken.filter((entry) => !ids.includes(entry.id))
+        // A message read mid-turn starts a new turn's count: the cap is per message, not per engine run.
+        if (read.length > 0) budget?.reset()
         line.audienceReady = this.adoptAudience(line, read)
         void this.markDelivered(read)
       },
@@ -2036,7 +2038,7 @@ export class Runner {
         prompt,
         images,
         // A message sent while it works reaches it as a message of its own, through the engine's own input.
-        messages: this.turnMessages(line),
+        messages: this.turnMessages(line, budget),
         ...(budget === null ? {} : { refuse: (name: string) => budget.take(name) }),
         ...(brain.model === '' ? {} : { model: brain.model }),
         ...(folder === '' ? {} : { folder }),
