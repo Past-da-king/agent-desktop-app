@@ -424,6 +424,24 @@ describe('a message sent while the chat is busy (8 Dec 2026: no routing, no bran
     expect(answers[6]).toBe('')
   })
 
+  it('a voice note is how it answers: never counted, never refused, even past the limit', async () => {
+    const answers: string[] = []
+    const cli = {
+      turn: async (request: CliTurnRequest) => {
+        answers.push(request.refuse?.('mcp__agent__voice_note') ?? 'no cap')
+        for (let i = 0; i < 5; i += 1) answers.push(request.refuse?.('Bash') ?? 'no cap')
+        answers.push(request.refuse?.('mcp__agent__voice_note') ?? 'no cap')
+        answers.push(request.refuse?.('Bash') ?? 'no cap')
+        return { text: 'Done.' }
+      },
+    } as unknown as CliHost
+    const { runner } = make({ settings: { mode: 'subscription', cli: 'claude' }, cli })
+    await runner.send('Answer me in a voice note')
+    // The first voice note did not use one of the five; the one after the limit still goes out.
+    expect(answers.slice(0, 7)).toEqual(['', '', '', '', '', '', ''])
+    expect(answers[7]).toMatch(/^Refused/)
+  })
+
   it('on a plan, a message the engine never took in starts the next turn with it, in order', async () => {
     const prompts: string[] = []
     const cli = {

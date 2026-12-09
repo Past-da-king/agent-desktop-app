@@ -266,7 +266,7 @@ export const MID_TASK_SOLO_LINE = "- The user may message you mid-task. Fold it 
 
 /** The main agent's hard cap, as the prompt states it (runtime/budget.ts enforces it). */
 export function capLine(max: number): string {
-  return `- HARD LIMIT: at most ${max} tool calls per turn, counting every call (memory and tasks too). After that every call is refused except delegate and the helper_* tools, so anything that needs more than a few calls goes to helpers from the start, with what you already know in the brief.`
+  return `- HARD LIMIT: at most ${max} tool calls per turn, counting every call (memory and tasks too). After that every call is refused except delegate and the helper_* tools, so anything that needs more than a few calls goes to helpers from the start, with what you already know in the brief. voice_note does not count and is never refused: when they ask for a voice note, send it yourself, never through a helper.`
 }
 
 /** The fork helper (delegate withContext), discouraged on purpose. */
