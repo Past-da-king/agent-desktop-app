@@ -1041,6 +1041,25 @@ export class HelperManager implements HelperHost {
     return `${label} now runs on ${rosterName(settings, wanted)} from its next run. Its brief, filter, profile, steps and delivery watermark are untouched.`
   }
 
+  /**
+   * Sends a helper cut off by a restart back to work (runtime/turns.ts). A message sent to it that it had not read yet
+   * (queued on its card) goes with it, whole: it was held only in the old process's memory, so it was lost and the
+   * card said "queued" for good (9 Dec 2026: the app updated a minute after the main agent asked a helper for live
+   * progress, and the helper never heard it).
+   */
+  async resume(id: string, note: string): Promise<string> {
+    const row = await this.store.get('chat_item', id).catch(() => null)
+    const unread = row === null ? [] : steerRecords(parseMeta(row.meta)).filter((each) => each.state === 'queued')
+    if (unread.length === 0) return this.push(id, note)
+    const kept = (await this.keptNotes(id)).filter((each) => each.kind === 'message').reverse()
+    const texts = unread.map((each) => kept.find((one) => clip(one.text, 100) === each.text)?.text ?? each.text)
+    const list = texts.map((text, index) => `${index + 1}. ${text}`).join('\n\n')
+    // This process never held them: its log starts from the card, so they are marked read once the run has them.
+    if (!this.steerLogs.has(id)) this.steerLogs.set(id, steerRecords(parseMeta(row!.meta)))
+    const message = `${note}\n\nMessages the agent that started you sent before you were cut off, which you had not read yet. Read them now and follow them:\n\n${list}`
+    return this.push(id, message, { steerIds: unread.map((each) => each.id) })
+  }
+
   async push(id: string, message: string, options: { steerIds?: string[]; from?: SteerFrom; auto?: boolean } = {}): Promise<string> {
     if (this.runs.has(id)) return `Helper #${id} is still working. Wait for its result.`
     const row = await this.store.get('chat_item', id)
@@ -2819,7 +2838,8 @@ export class HelperManager implements HelperHost {
       notify: async (title, body) => {
         const words = [title.trim(), body.trim()].filter((part, index, all) => part !== '' && all.indexOf(part) === index).join(': ')
         if (words === '') return
-        await this.handOver(`[Helper #${run.id} "${run.label}" asked for the user to be notified] ${words}`, run.chat, run.parentHelper ?? '')
+        // Its words for that agent: an answer to what it asked, a blocker, a finding. Still working (not its result).
+        await this.handOver(`[Helper #${run.id} "${run.label}" says, while it keeps working] ${words}`, run.chat, run.parentHelper ?? '')
       },
       signal,
     }

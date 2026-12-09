@@ -1269,7 +1269,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     ownIds: () => ownBrainIds(leaseStore),
     resumeTurn: (chat, id, note) => runner?.resumeTurn(chat, id, note),
     resumeJob: async (id, note) => {
-      await helpers.push(id, note)
+      await helpers.resume(id, note)
     },
     lost: (lease) => {
       // Another brain carries it on and tells its creator when it ends: this brain lets go without a notice.
