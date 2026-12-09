@@ -19,6 +19,10 @@ import { devicesState, ownBrainIds } from './sync'
 import { appNow } from '../clock/app-clock'
 
 /**
+ * A server, when he has one, is always the main node (9 Dec 2026, his rule: "if I have a server, then that's the main
+ * node because the server will never go out"): it answers the main chat whenever it is reachable, and his PC and phone
+ * only talk to it. Without a reachable server, the rule below decides between the others.
+ *
  * The main chat stays with the brain that answered it last while that brain is reachable and the talk is recent, so
  * a conversation is never split between two brains; after a quiet spell it goes to the first ready brain in the
  * answer order. Every brain answers the same question the same way from the same synced rows.
@@ -56,9 +60,13 @@ export function pickMainHolder(input: {
   ready: (id: string) => boolean
   /** Brains passed over for now (a message went untaken there, or a turn there sat on one): others first. */
   avoid?: (id: string) => boolean
+  /** Servers: always the main node while one can answer. */
+  isServer?: (id: string) => boolean
 }): string {
   const avoid = input.avoid ?? (() => false)
   const can = (id: string): boolean => input.isSelf(id) || input.ready(id)
+  const isServer = input.isServer ?? (() => false)
+  for (const id of input.order) if (isServer(id) && !avoid(id) && can(id)) return id
   const last = input.lastLease
   if (last !== null && last.brainId !== '' && input.now - last.at < MAIN_STICKY_MS && !avoid(last.brainId) && can(last.brainId)) return last.brainId
   for (const id of input.order) if (!avoid(id) && can(id)) return id
@@ -286,7 +294,8 @@ export function makeMainRoute(deps: MainRouteDeps): {
       if (isSelf(id)) continue
       ready.set(id, await offload.mainReady(id).catch(() => false))
     }
-    const picked = pickMainHolder({ lastLease: last, now: now(), order, isSelf, ready: (id) => ready.get(id) === true, avoid: (id) => !usable(id) })
+    const servers = new Set(brains.filter((row) => row.kind === 'server').map((row) => row.id))
+    const picked = pickMainHolder({ lastLease: last, now: now(), order, isSelf, ready: (id) => ready.get(id) === true, avoid: (id) => !usable(id), isServer: (id) => servers.has(id) })
     return picked === '' || isSelf(picked) ? null : picked
   }
 

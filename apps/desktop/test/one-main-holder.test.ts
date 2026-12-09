@@ -158,6 +158,18 @@ describe('one brain holds the main chat', () => {
     expect(pickMainHolder({ lastLease: null, now: 0, order: ['server', 'pc'], isSelf, ready: () => true })).toBe('server')
   })
 
+  it('a server is always the main node while it can answer, even right after the PC answered him', () => {
+    // 9 Dec 2026: he typed on the PC, the PC kept the main chat for every message after, and its voice notes no longer
+    // streamed to his phone. His rule: with a server, the server is the main node.
+    const isServer = (id: string): boolean => id === 'server'
+    const fromPc = { lastLease: { brainId: 'pc', at: 1_000 }, now: 2_000, order: ['pc', 'server'], isServer }
+    expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'pc', ready: () => true })).toBe('server')
+    expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'server', ready: () => true })).toBe('server')
+    // The server is down or passed over (a message went untaken there): the PC answers.
+    expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'pc', ready: () => false })).toBe('pc')
+    expect(pickMainHolder({ ...fromPc, isSelf: (id) => id === 'pc', ready: () => true, avoid: (id) => id === 'server' })).toBe('pc')
+  })
+
   it('PC and phone typing into one chat while the brains hand over: one conversation, one answerer, nothing lost', async () => {
     const pc = await node('pc', -SKEW, 0, (n) => ({ text: `PC reply ${n}: noted.` }))
     const server = await node('server', 0, 1, (n) => ({ text: `Server reply ${n}: the booking reference is BK-7731.`, tool: 'book_room' }))
