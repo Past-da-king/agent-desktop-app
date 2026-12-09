@@ -2,6 +2,7 @@ import { installChildPipeGuards, onPipeWarning, onPipeFault, isChildPipeError } 
 import { watchCards } from './runtime/card-alerts'
 import { watchReplies } from './runtime/reply-alerts'
 import { watchHolds } from './runtime/holds'
+import { watchLiveNotes } from './voice/note-relay'
 import { peerNoteAudio, peerNoteLive } from './voice/peer-audio'
 import { vaultBackupKeys, vaultGroqKey } from './voice/keyring'
 import { ActsForMe } from './runtime/acts-for-me'
@@ -2083,6 +2084,17 @@ async function startServices(win: BrowserWindow): Promise<void> {
     noteStream: (event) => broadcast(EVENTS.voiceNote, event),
     notesDir: join(app.getPath('userData'), 'voice-notes'),
     ...(recordingsStore === null ? {} : { recordings: recordingsStore }),
+  })
+  // A live note another brain is speaking reaches the phones linked HERE as it is spoken (voice/note-relay.ts).
+  watchLiveNotes({
+    store: store!,
+    self: () => getDevicesHost()?.self().id ?? '',
+    pull: (file, from) => peerNoteLive(store!, file, from),
+    emit: (event) => broadcast(EVENTS.voiceNote, event),
+    listening: async () => {
+      const host = getDevicesHost()
+      return host !== null && (await store!.list('device')).some((each) => each.facts.kind === 'phone' && host.isConnected(each.id))
+    },
   })
   // A linked phone's call hands its work to the main agent, a project chat or a helper here (main/voice/handoff.ts).
   const callStore = store

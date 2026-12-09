@@ -1,5 +1,6 @@
 import { compareDeviceOrder } from '@agent/core'
 import { watchHolds } from '../main/runtime/holds'
+import { watchLiveNotes } from '../main/voice/note-relay'
 import { peerNoteAudio, peerNoteLive } from '../main/voice/peer-audio'
 import { vaultBackupKeys, vaultGroqKey } from '../main/voice/keyring'
 import { ActsForMe } from '../main/runtime/acts-for-me'
@@ -739,6 +740,17 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     platform: process.platform,
     notesDir: join(dir, 'voice-notes'),
     recordings,
+  })
+  // A live note another brain is speaking reaches the phones linked HERE as it is spoken (voice/note-relay.ts).
+  watchLiveNotes({
+    store: store!,
+    self: () => getDevicesHost()?.self().id ?? '',
+    pull: (file, from) => peerNoteLive(store!, file, from),
+    emit: (event) => broadcast(EVENTS.voiceNote, event),
+    listening: async () => {
+      const host = getDevicesHost()
+      return host !== null && (await store!.list('device')).some((each) => each.facts.kind === 'phone' && host.isConnected(each.id))
+    },
   })
   // A recording a linked device was making when this node stopped is finished from disk, and old audio goes.
   if (options.quiet !== true) {
