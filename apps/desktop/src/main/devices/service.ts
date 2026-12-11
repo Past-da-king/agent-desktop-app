@@ -406,6 +406,23 @@ export class DevicesService {
     this.changed()
   }
 
+  /**
+   * This node woke or its network changed (devices/link-heal.ts): read the addresses it has now, write them to its own
+   * row and say hello with them again, so the other devices stop trying the ones it had before. Nothing waits for a
+   * restart, and the person does nothing.
+   */
+  async reAdvertise(): Promise<void> {
+    if (!this.enabled) return
+    await this.writeSelf()
+    this.uplink.refresh()
+    this.changed()
+  }
+
+  /** The built-in overlay helper, when this computer runs one: restart it if it is wedged. True when it did. */
+  restartOverlayHelper(): boolean {
+    return this.net.restartIfUnhealthy()
+  }
+
   /** Hears Devices being switched on or off (devices/attach.ts starts and stops replication with it). */
   onSwitch(listener: (on: boolean) => void): () => void {
     this.switchListeners.add(listener)

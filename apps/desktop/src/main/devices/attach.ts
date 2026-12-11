@@ -7,7 +7,9 @@
  * stops replication and makes the app treat Devices as off (devicesState.sync = null), switching it on again starts
  * replication again.
  */
+import { LinkHealer, setDevicesHealer } from './link-heal'
 import type { DevicesService } from './service'
+import { devicesProxy } from './socks'
 import { devicesState, registerDevicesSync, type DevicesSync, type DevicesSyncDeps } from './sync'
 
 export type AttachDeps = Omit<DevicesSyncDeps, 'pass'> & {
@@ -17,6 +19,18 @@ export type AttachDeps = Omit<DevicesSyncDeps, 'pass'> & {
 
 export function attachDevicesSync(service: DevicesService, deps: AttachDeps): () => void {
   let sync: DevicesSync | null = null
+  /**
+   * A link that gets itself back (devices/link-heal.ts): a wake or a changed network tries every device at once and
+   * says hello again with this node's addresses; a link that cannot be reached and a local overlay that looks wedged
+   * gets the overlay restarted once, at most every few minutes.
+   */
+  const healer = new LinkHealer({
+    ...(deps.log === undefined ? {} : { log: deps.log }),
+    proxy: () => devicesProxy(),
+    restartHelper: () => service.restartOverlayHelper(),
+    reAdvertise: () => void service.reAdvertise().catch(() => undefined),
+    resumeLinks: (reason) => devicesState.sync?.replicator.resumeAll(reason),
+  })
   // The brains this node joined from their pairing links (service.join) are peers too, until their rows arrive.
   const extraPeers = (): ReturnType<NonNullable<AttachDeps['extraPeers']>> => {
     const given = deps.extraPeers?.() ?? []
@@ -38,11 +52,22 @@ export function attachDevicesSync(service: DevicesService, deps: AttachDeps): ()
       const { pairedPass: _pairedPass, ...rest } = deps
       // The tools this node lends run the same way whether a command comes over its link or as a synced row.
       const lent = { catalogue: () => service.lentTools(), run: (command: unknown) => service.runTool(command), servingTo: () => service.servingTo() }
-      sync = registerDevicesSync(service.host(), { ...rest, extraPeers, pass, lent, onLinkState: () => service.linksChanged() })
+      sync = registerDevicesSync(service.host(), {
+        ...rest,
+        extraPeers,
+        pass,
+        lent,
+        onLinkState: () => service.linksChanged(),
+        onUnreachable: (peer, info) => healer.noteUnreachable({ peer: peer.name, reason: info.reason, sinceLastOk: info.sinceLastOk }),
+      })
+      healer.start()
+      setDevicesHealer(healer)
     } else { sync.replicator.start(); sync.startTransfers() }
     devicesState.sync = sync
   }
   const off = (): void => {
+    healer.stop()
+    if (devicesState.sync !== null) setDevicesHealer(null)
     sync?.replicator.stop()
     sync?.stopTransfers()
     devicesState.sync = null
@@ -53,6 +78,8 @@ export function attachDevicesSync(service: DevicesService, deps: AttachDeps): ()
   if (service.isEnabled()) on()
   return () => {
     unsubscribe()
+    healer.stop()
+    setDevicesHealer(null)
     sync?.stop()
     sync = null
     devicesState.sync = null

@@ -186,7 +186,7 @@ export interface ReplicatorDeps {
    * node uses it to look at its own network once, a sleep or a dropped proxy being likelier than a peer gone for
    * good (devices/link-heal.ts, 11 Dec 2026). Called once per change, never per attempt.
    */
-  onUnreachable?: (peer: PeerTarget, info: { reason: string }) => void
+  onUnreachable?: (peer: PeerTarget, info: { reason: string; sinceLastOk: number | null }) => void
   /** Every answer that carried the peer's clock (core PeerClock.sample), with our raw clock around it. */
   onPeerTime?: (peer: PeerTarget, time: PeerTime) => void
   /** Our raw clock for those samples (default Date.now; tests pass a skewed one). */
@@ -468,7 +468,8 @@ class PeerLink {
       const reason = this.lastError ?? 'no answer'
       this.deps.log?.(`devices: could not reach ${this.peer.name}: ${reason} (trying every address it holds, with a growing pause)`)
       const peer = this.peer
-      this.deps.onUnreachable?.(peer, { reason })
+      // How long since this link last worked: minutes without a word and then a failure is a machine that slept.
+      this.deps.onUnreachable?.(peer, { reason, sinceLastOk: this.lastOkAt === null ? null : Date.now() - this.lastOkAt })
     } else if (next === 'up' && before === 'trying') {
       const down = this.downSince
       this.downSince = null
