@@ -252,8 +252,11 @@ describe('this node\'s tools for other devices', () => {
     const path = (got as { value: { path: string } }).value.path
     expect(path).toBe(join(dir, 'received', 'report.txt'))
     expect(readFileSync(path, 'utf8')).toBe('hello')
-    const again = await host.run({ kind: 'tool', id: 'r2', tool: 'file_receive', args: { name: 'report.txt', data: '' }, chatId: '', deadlineMs: 0 })
+    // A second file of the same name never overwrites the first (and a call with no bytes is refused, not written).
+    const again = await host.run({ kind: 'tool', id: 'r2', tool: 'file_receive', args: { name: 'report.txt', data: Buffer.from('hello again').toString('base64') }, chatId: '', deadlineMs: 0 })
     expect((again as { value: { path: string } }).value.path).toBe(join(dir, 'received', 'report (2).txt'))
+    expect(readFileSync(join(dir, 'received', 'report (2).txt'), 'utf8')).toBe('hello again')
+    expect((await host.run({ kind: 'tool', id: 'r3', tool: 'file_receive', args: { name: 'empty.txt', data: '' }, chatId: '', deadlineMs: 0 })).ok).toBe(false)
     const sent = await host.run({ kind: 'tool', id: 's', tool: 'file_send', args: { path }, chatId: '', deadlineMs: 0 })
     expect(sent).toEqual({ ok: true, value: { type: 'file', name: 'report.txt', mime: 'text/plain; charset=utf-8', size: 5, data: Buffer.from('hello').toString('base64') } })
     expect((await host.run({ kind: 'tool', id: 's2', tool: 'file_send', args: { path: join(dir, 'missing') }, chatId: '', deadlineMs: 0 })).ok).toBe(false)
