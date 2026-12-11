@@ -1976,6 +1976,9 @@ function mockVault(): AgentApi['vault'] {
     make('v_000001', 'Example AI key', 'api_key', '', 'https://console.example.com', { key: 'demo-key-123456' }, ['ai']),
     make('v_000002', 'Example site login', 'login', 'me@example.com', 'https://login.example.com', { password: 'demo-pass-123' }),
     { ...make('v_000003', 'Example passkey', 'passkey', 'me@example.com', 'https://login.example.com', { privateKey: 'demo-private' }), passkey: { rpId: 'example.com', credentialId: 'AAAA', userHandle: 'AA==', signCount: 2 } },
+    // The two the chat inside this preview names, so a Vault ref there has a name and a value to show.
+    { ...make('v_000004', 'Claude key', 'token', '', 'https://console.example.com', { token: 'sk-ant-api03-demo-4f81c2a7be' }), ref: 'claude-account' },
+    { ...make('v_000005', 'SkyHop login', 'login', 'sam@example.com', 'https://skyhop.example/login', { password: 'demo-seatmap-1948', totp: '482913' }), ref: 'skyhop-login' },
   ]
   const meta = (item: Item): VaultItemMeta => {
     const { values, ...rest } = item
@@ -2030,7 +2033,9 @@ function mockVault(): AgentApi['vault'] {
     reveal: async (id, field) => {
       const item = find(id)
       audit.push({ at: Date.now(), itemId: id, name: item.name, action: 'reveal', who: 'person' })
-      return item.values[field ?? item.fields[0] ?? ''] ?? ''
+      // An empty field means the item's own main field, as the computer's own vault reads it.
+      const want = field === undefined || field === '' ? item.fields[0] ?? '' : field
+      return item.values[want] ?? ''
     },
     copy: async (id) => {
       const item = find(id)
