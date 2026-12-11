@@ -1,0 +1,9 @@
+# What this repo's own fixtures are, for the pre-push secret guard (ghguard.py merges this with the machine config).
+#
+# apps/desktop/src/renderer/bridge/mock.ts is the ?demo=1 bridge: sample accounts and sample keys for screenshots.
+# Its only key-shaped value is a made-up demo token beginning sk-ant-api03-demo-, not a credential. Narrow on purpose:
+# one path, one prefix, so a real key pasted into that file is still caught.
+[[allowlists]]
+description = "demo-mode sample key in the renderer bridge mock"
+paths = ['''apps/desktop/src/renderer/bridge/mock\.ts''']
+regexes = ['''sk-ant-api03-demo-''']
