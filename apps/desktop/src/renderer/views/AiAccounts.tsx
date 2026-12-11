@@ -583,7 +583,7 @@ function KeyField({
           setKey(value)
           setSaid(null)
         }}
-        placeholder={account.hasKey ? 'Paste a new key to replace the saved one' : 'Paste your key'}
+        placeholder={account.hasKey ? 'Paste a new key' : 'Paste your key'}
         autoComplete="off"
         disabled={busy || saving}
         error={said !== null && !said.ok ? said.message : ''}

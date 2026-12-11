@@ -428,7 +428,7 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
             </>
           }
         >
-          <Pill tone={view.tone}>{view.pill}</Pill>
+          {running ? <Pill tone="pri">Signing in</Pill> : <Pill tone={view.tone}>{view.pill}</Pill>}
           {view.action === 'sign-in' ? (
             <Button variant="tonal" size="sm" disabled={signingIn !== null || running} onClick={() => startSignIn(account, 'window')}>
               {view.actionLabel}

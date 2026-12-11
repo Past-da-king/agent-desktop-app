@@ -107,7 +107,8 @@
 .ai-signin{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:var(--r-md);background:var(--s-low);min-width:0}
 .ai-signin b{font:500 14px/1.3 var(--font);color:var(--on-bg)}
 .ai-signin-url{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.ai-signin-url code{flex:1 1 220px;min-width:0;font:400 12.5px/1.4 var(--mono,monospace);color:var(--on-sv);overflow-wrap:anywhere;max-height:3.9em;overflow:hidden}
+/* The whole address, never a cut-off one: the person has to be able to read it as well as copy it (11 Dec 2026). */
+.ai-signin-url code{flex:1 1 220px;min-width:0;font:400 12.5px/1.4 var(--mono,monospace);color:var(--on-sv);overflow-wrap:anywhere}
 .ai-signin-code{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .ai-signin-code>span{font:600 24px/1.2 var(--mono,monospace);letter-spacing:.12em;color:var(--on-bg)}
 .ai-signin-paste{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
