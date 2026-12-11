@@ -521,11 +521,17 @@ export class TransferEngine implements TransferQueue {
   }
 
   private cannotTakeChunks(link: TransferLink, target: string): boolean {
-    const tools = this.peerTools(link, target)
-    // An empty list is a device that has just reconnected and not said its hello yet: it is not an old device, and
-    // treating it as one is how a file to his 0.2.184 PC failed with "does not offer file_receive" (11 Dec 2026).
-    if (tools === null || tools.length === 0) return false
-    return !tools.includes('receive_file')
+    // Judge an old peer by its VERSION, never by a tool list that arrives in pieces after a reconnect (11 Dec 2026: a
+    // fresh node restart made a 0.15.120 phone look like a pre-0.2.184 device and a 20 MB file was refused outright).
+    // Unknown version: try the chunk path, whose refusal falls back to the one-piece way.
+    let version = ''
+    try {
+      version = link.versionOf?.(target) ?? ''
+    } catch {
+      version = ''
+    }
+    if (!/^0\.2\.\d+/.test(version)) return false
+    return Number(version.split('.')[2]) < 184
   }
 
   /**
@@ -596,12 +602,6 @@ export class TransferEngine implements TransferQueue {
     await this.save(record)
     // An older peer (before 0.2.184) has no receive_file: it can only take a whole file in one piece, up to 16 MB.
     // Asking such a device for a chunk used to leave the file queued for ever, or end as a 0-byte file there.
-    if (this.peerTools(link, record.to)?.length === 0) {
-      record.status = 'queued'
-      record.reason = `Waiting for ${this.label(record)} to say what it can take (it has just reconnected).`
-      await this.save(record)
-      return
-    }
     if (this.cannotTakeChunks(link, record.to)) {
       await this.sendLegacy(record, link)
       return

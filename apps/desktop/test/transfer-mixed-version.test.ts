@@ -119,9 +119,24 @@ it('a device that claims chunks but refuses them falls back to the one-piece pat
   expect(peer.received[0]?.size).toBe('hello from the node'.length)
 })
 
+it('a phone that has not listed its file tool yet is not mistaken for an old device', async () => {
+  // After a node restart a phone's hello arrives in pieces: its tool list was empty of receive_file for a moment and a
+  // 20 MB file was refused as "older version, 16 MB only" (11 Dec 2026). Only a 0.2.x desktop below 184 is old.
+  const dir = await scratch('mixed-phone-')
+  const peer = new OldPeer(join(dir, 'phone'), ['file_send'], '0.15.120')
+  const source = join(dir, 'note.txt')
+  await writeFile(source, 'twenty megabytes worth of nothing much')
+  const engine = await engineFor(dir, linkTo(peer))
+  const record = await engine.push(source, 'phone', 'note.txt')
+  await engine.tick()
+  const done = await engine.status(record.id)
+  expect(done.status).toBe('delivered')
+  expect(peer.received[0]?.size).toBe('twenty megabytes worth of nothing much'.length)
+})
+
 it('a receiver that answers 0 bytes for a real file is a failure, never a delivery', async () => {
   const dir = await scratch('mixed-zero-')
-  const peer = new OldPeer(join(dir, 'pc'), ['file_send', 'receive_file'])
+  const peer = new OldPeer(join(dir, 'pc'), ['file_send', 'receive_file'], '0.2.185')
   peer.lie = () => ({ status: 'received', bytes: 0, path: join(dir, 'pc', 'received', 'empty.txt') })
   const source = join(dir, 'note.txt')
   await writeFile(source, 'a file with content')
@@ -136,7 +151,7 @@ it('a receiver that answers 0 bytes for a real file is a failure, never a delive
 
 it('a receiver whose copy has another sha256 is a failure, never a delivery', async () => {
   const dir = await scratch('mixed-sha-')
-  const peer = new OldPeer(join(dir, 'pc'), ['file_send', 'receive_file'])
+  const peer = new OldPeer(join(dir, 'pc'), ['file_send', 'receive_file'], '0.2.185')
   peer.lie = () => ({ status: 'received', bytes: 'a file with content'.length, path: '/tmp/x', sha256: 'a'.repeat(64) })
   const source = join(dir, 'note.txt')
   await writeFile(source, 'a file with content')
