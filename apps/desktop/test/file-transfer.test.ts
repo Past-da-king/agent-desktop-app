@@ -119,7 +119,8 @@ it('resumes a push after the process restarts, from the offset the receiver hold
   const source = join(dir, 'big.bin')
   const bytes = bytesOf(2 * 1024 * 1024)
   await writeFile(source, bytes)
-  peer.blockAt = 3
+  // Two wide chunks: the second one is dropped, so the restart resumes at the offset the phone holds.
+  peer.blockAt = 1
   const first = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), retryBaseMs: 1, sleep: async () => undefined, concurrency: 1 })
   const record = await first.push(source, 'phone', 'big.bin')
   await first.tick()
@@ -240,6 +241,43 @@ it('a record says what it is doing in one line a person can read', async () => {
   void stat
 })
 
+it('chunks travel in a wave, so the answer time of one chunk no longer sets the speed of the file', async () => {
+  const dir = await scratch('agent-window-')
+  const peer = new Peer(join(dir, 'peer'))
+  const source = join(dir, 'wave.bin')
+  const bytes = bytesOf(8 * 1024 * 1024)
+  await writeFile(source, bytes)
+  const state = { inFlight: 0, most: 0 }
+  const link: TransferLink = {
+    can: () => true,
+    async call(target, tool, args) {
+      state.inFlight += 1
+      state.most = Math.max(state.most, state.inFlight)
+      try {
+        // The phone takes about three seconds to answer a chunk on a relayed link; a tenth of that is enough to show
+        // the difference between one at a time and eight at once.
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        return await peer.call(tool, args)
+      } finally {
+        state.inFlight -= 1
+      }
+    },
+    name: () => 'the phone',
+  }
+  const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => link, retryBaseMs: 1, sleep: async () => undefined, concurrency: 1 })
+  const record = await engine.push(source, 'phone', 'wave.bin')
+  expect(record.total).toBe(8)
+  const started = Date.now()
+  await engine.tick()
+  const done = await engine.status(record.id)
+  expect(done.status).toBe('delivered')
+  expect(done.bytes).toBe(bytes.length)
+  // Eight chunks in one wave: about one answer time, not eight of them.
+  expect(state.most).toBeGreaterThan(4)
+  expect(Date.now() - started).toBeLessThan(600)
+  expect(createHash('sha256').update(await readFile(done.savedTo)).digest('hex')).toBe(await sha256OfFile(source))
+})
+
 it('a 200 MB file goes through in chunks without the record ever leaving active', async () => {
   const dir = await scratch('agent-200mb-')
   const peer = new Peer(join(dir, 'peer'))
@@ -248,7 +286,8 @@ it('a 200 MB file goes through in chunks without the record ever leaving active'
   await writeFile(source, Buffer.alloc(size, 7))
   const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), sleep: async () => undefined, concurrency: 1 })
   const record = await engine.push(source, 'phone', 'huge.bin')
-  expect(record.total).toBe(size / (256 * 1024))
+  // 1 MiB chunks by default now (the phone takes them, and it makes 200 MB 200 round trips instead of 800).
+  expect(record.total).toBe(size / (1024 * 1024))
   await engine.tick()
   const done = await engine.status(record.id)
   expect(done.status).toBe('delivered')

@@ -32,6 +32,12 @@ import {
 
 /** The largest file an older peer can take in one piece: its file_receive tool's own 16 MB limit (11 Dec 2026). */
 export const LEGACY_MAX_BYTES = 16 * 1024 * 1024
+/** How many chunks of one file are on the wire at once. */
+export const TRANSFER_WINDOW = 8
+/** The biggest chunk a 0.2.185 or newer receiver takes; an older one answers "too large" and the push narrows. */
+export const WIDE_CHUNK_SIZE = 1024 * 1024
+/** The narrow chunk every version takes. */
+export const NARROW_CHUNK_SIZE = 256 * 1024
 /** A transfer nothing happened on for this long is expired with a reason (the "queued forever" complaint). */
 export const TRANSFER_TTL_MS = 30 * 60_000
 const RETRY_BASE_MS = 1_000
@@ -73,6 +79,8 @@ export interface TransferRecord {
   expiresAt: number
   /** Where the finished file is, once delivered. */
   savedTo: string
+  /** A push that stepped down to the narrow chunk size after an older receiver refused a wide one. */
+  narrowed?: boolean
 }
 
 /** What the engine needs from a link: can that device be reached now, and one request/reply to it. */
@@ -95,6 +103,7 @@ export interface TransferEngineDeps {
   now?: () => number
   log?: (line: string, detail?: Record<string, unknown>) => void
   onProgress?: (record: TransferRecord) => void
+  /** A chunk's size for a new push (default 1 MiB; a receiver older than 0.2.185 narrows it to 256 KiB once). */
   chunkSize?: number
   ttlMs?: number
   retryBaseMs?: number
@@ -103,6 +112,12 @@ export interface TransferEngineDeps {
   sleep?: (ms: number) => Promise<void>
   /** How many records one tick drives at once. */
   concurrency?: number
+  /**
+   * How many chunks of ONE file travel at once (11 Dec 2026). A phone answers a chunk in about three seconds on a
+   * relayed link, so one-at-a-time meant 200 chunks took 13 minutes for 52 MB; eight in flight make the same file
+   * arrive in tens of seconds. The receiver stores each index once, so this costs no correctness.
+   */
+  window?: number
 }
 
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => {
@@ -318,8 +333,10 @@ export class TransferEngine implements TransferQueue {
       name: shown,
       size: info.size,
       sha256: await sha256OfFile(path),
-      chunkSize: this.chunkSize,
-      total: chunkCount(info.size, this.chunkSize),
+      // Wide chunks where the receiver takes them (a phone already does); a receiver older than 0.2.185 refuses one
+      // with "too large" and the push narrows to 256 KiB once, so no version table is needed here.
+      chunkSize: this.deps.chunkSize ?? WIDE_CHUNK_SIZE,
+      total: chunkCount(info.size, this.deps.chunkSize ?? WIDE_CHUNK_SIZE),
       source: path,
       remotePath: '',
       targetPath: '',
@@ -579,110 +596,138 @@ export class TransferEngine implements TransferQueue {
     }
     const handle = await open(record.source, 'r')
     try {
-      // nextIndex === total means every chunk was acknowledged but the final answer was lost: the last chunk is sent
-      // again (the receiver stores an index once and answers 'received' without a second copy), so a delivery is
-      // never stuck one answer short.
-      while (record.nextIndex < record.total || record.status === 'active') {
-        if (record.nextIndex >= record.total) break
-        if (!link.can(record.to)) {
-          record.status = 'queued'
-          record.reason = `Waiting for ${this.label(record)} to come back online; it carries on from ${Math.floor(record.bytes / 1024)} KB.`
-          await this.save(record)
-          return
+      // Several chunks in flight at once: a phone answers one in about three seconds on a relayed link, so one at a
+      // time was 13 minutes for 52 MB. The receiver keeps each index once, so a wave costs no correctness.
+      const window = Math.max(1, this.deps.window ?? TRANSFER_WINDOW)
+      for (;;) {
+        let failure = ''
+        /** A failure a person must see: no retry will fix it (a wrong size, a hash, impossible progress). */
+        let fatal = ''
+        let received = false
+        let sent = record.nextIndex
+        const index = (): number => record.nextIndex
+        const readChunk = async (at: number): Promise<TransferChunk | null> => {
+          const length = Math.min(record.chunkSize, Math.max(0, record.size - at * record.chunkSize))
+          const buffer = Buffer.alloc(length)
+          const read = await handle.read(buffer, 0, length, at * record.chunkSize)
+          if (read.bytesRead !== length) return null
+          return {
+            transferId: record.id,
+            index: at,
+            dataBase64: buffer.toString('base64'),
+            ...(at === 0 ? { name: record.name, size: record.size, sha256: record.sha256, total: record.total } : {}),
+          }
         }
-        const index = record.nextIndex
-        const length = Math.min(record.chunkSize, Math.max(0, record.size - index * record.chunkSize))
-        const buffer = Buffer.alloc(length)
-        const read = await handle.read(buffer, 0, length, index * record.chunkSize)
-        if (read.bytesRead !== length) {
-          record.status = 'failed'
-          record.reason = 'The file changed while it was being sent.'
-          await this.save(record)
-          return
+        let top = index()
+        const one = async (at: number): Promise<void> => {
+          const chunk = await readChunk(at)
+          if (chunk === null) {
+            fatal = 'The file changed while it was being sent.'
+            return
+          }
+          let reply: TransferReply
+          try {
+            reply = normalize(await link.call(record.to, 'receive_file', { ...chunk }))
+          } catch (error) {
+            failure = error instanceof Error ? error.message : String(error)
+            return
+          }
+          if (reply.status === 'hash_mismatch') {
+            fatal = 'The receiver reported a hash mismatch: the bytes did not survive the link.'
+            return
+          }
+          if (reply.status === 'received') {
+            const wrong = receiptProblem(record, reply)
+            if (wrong !== null) {
+              fatal = wrong
+              return
+            }
+            received = true
+            record.savedTo = reply.path
+            record.bytes = record.size
+            return
+          }
+          if (!Number.isInteger(reply.nextIndex) || reply.nextIndex > record.total) {
+            fatal = 'The receiver reported impossible progress (' + String(reply.nextIndex) + ').'
+            return
+          }
+          // The receiver's nextIndex is its contiguous progress, so the highest answer is the truth even when the
+          // waves come back out of order.
+          if (reply.nextIndex > top) top = reply.nextIndex
         }
-        const chunk: TransferChunk = {
-          transferId: record.id,
-          index,
-          dataBase64: buffer.toString('base64'),
-          ...(index === 0 ? { name: record.name, size: record.size, sha256: record.sha256, total: record.total } : {}),
-        }
-        let reply: TransferReply
-        try {
-          reply = normalize(await link.call(record.to, 'receive_file', { ...chunk }))
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          if (/hash mismatch/i.test(message)) {
+        while (record.nextIndex < record.total && failure === '' && fatal === '' && !received) {
+          const wave: Array<Promise<void>> = []
+          for (let at = sent; at < record.total && at - record.nextIndex < window; at += 1) {
+            sent = at + 1
+            wave.push(one(at))
+          }
+          if (wave.length === 0) break
+          const before = record.nextIndex
+          await Promise.all(wave)
+          if (received) {
+            record.nextIndex = record.total
+            record.bytes = record.size
+            record.status = 'delivered'
+            record.reason = ''
+            await this.moved(record)
+            this.deps.log?.('file transfer delivered', { id: record.id, name: record.name, to: record.to, savedTo: record.savedTo })
+            return
+          }
+          if (fatal !== '' || failure !== '') break
+          if (top <= before) {
+            // A whole wave at the receiver and no progress: it did not take those chunks (it already holds that point,
+            // or refused them). Say so rather than counting progress that did not happen.
+            record.attempts += 1
+            if (record.attempts < 3) {
+              sent = record.nextIndex
+              await this.backoff(record.attempts)
+              continue
+            }
             record.status = 'failed'
-            record.reason = 'The receiver reported a hash mismatch: the bytes did not survive the link.'
+            record.reason = `The other device did not take chunks ${before} to ${sent - 1} again.`
             await this.save(record)
             return
           }
-          // It said it takes chunks but refuses them (an older build, or its files group switched off on this node's
-          // last hello): fall back to the one-piece path rather than retrying a call that cannot ever work.
-          if (isChunkRefusal(message) && record.nextIndex === 0 && record.attempts === 0) {
-            await this.sendLegacy(record, link)
-            return
-          }
-          record.attempts += 1
-          record.status = 'queued'
-          record.reason = `Link interrupted at ${Math.floor(record.bytes / 1024)} KB (${message}); it carries on by itself.`
-          await this.save(record)
-          // A chunk that fails is retried; a link that stays down leaves the record queued for the next tick, never
-          // failed and never expired while it is only waiting.
-          if (record.attempts >= RETRY_GIVE_UP || !link.can(record.to)) return
-          await this.backoff(record.attempts)
+          record.nextIndex = top
+          record.bytes = Math.min(record.size, top * record.chunkSize)
+          record.attempts = 0
           record.status = 'active'
+          await this.moved(record)
+        }
+        if (received) return
+        if (fatal !== '') {
+          record.status = 'failed'
+          record.reason = fatal
+          await this.save(record)
+          return
+        }
+        if (failure === '') break
+        // It said it takes chunks but refuses them (an older build, or its files group switched off): fall back to
+        // the one-piece path rather than retrying a call that cannot ever work.
+        if (isChunkRefusal(failure) && record.nextIndex === 0) {
+          await this.sendLegacy(record, link)
+          return
+        }
+        // A receiver older than 0.2.185 caps a chunk at 256 KiB: narrow the whole transfer once, then carry on.
+        if (record.narrowed !== true && record.nextIndex === 0 && /too large|invalid chunk|chunk size/i.test(failure)) {
+          record.narrowed = true
+          record.chunkSize = NARROW_CHUNK_SIZE
+          record.total = chunkCount(record.size, NARROW_CHUNK_SIZE)
+          record.nextIndex = 0
+          record.bytes = 0
+          record.attempts = 0
+          await this.save(record)
           continue
         }
-        record.attempts = 0
-        if (reply.status === 'hash_mismatch') {
-          record.status = 'failed'
-          record.reason = 'The receiver reported a hash mismatch: the bytes did not survive the link.'
-          await this.save(record)
-          return
-        }
-        if (reply.status === 'received') {
-          const wrong = receiptProblem(record, reply)
-          if (wrong !== null) {
-            record.status = 'failed'
-            record.reason = wrong
-            await this.save(record)
-            return
-          }
-          record.nextIndex = record.total
-          record.bytes = record.size
-          record.status = 'delivered'
-          record.reason = ''
-          record.savedTo = reply.path
-          await this.moved(record)
-          this.deps.log?.('file transfer delivered', { id: record.id, name: record.name, to: record.to, savedTo: reply.path })
-          return
-        }
-        if (!Number.isInteger(reply.nextIndex) || reply.nextIndex > record.total) {
-          record.status = 'failed'
-          record.reason = 'The receiver reported impossible progress (' + String(reply.nextIndex) + ').'
-          await this.save(record)
-          return
-        }
-        if (reply.nextIndex <= index) {
-          // The receiver did not take that chunk (it already holds that point, or refused it). Say so rather than
-          // counting progress that did not happen: two tries, then a reason a person can act on.
-          record.attempts += 1
-          if (record.attempts < 3) {
-            record.status = 'active'
-            await this.save(record)
-            await this.backoff(record.attempts)
-            continue
-          }
-          record.status = 'failed'
-          record.reason = `The other device did not take chunk ${index} (it holds up to chunk ${reply.nextIndex}).`
-          await this.save(record)
-          return
-        }
-        record.nextIndex = reply.nextIndex
-        record.bytes = reply.bytes
+        record.attempts += 1
+        record.status = 'queued'
+        record.reason = `Link interrupted at ${Math.floor(record.bytes / 1024)} KB (${failure}); it carries on by itself.`
+        await this.save(record)
+        // A chunk that fails is retried; a link that stays down leaves the record queued for the next tick, never
+        // failed and never expired while it is only waiting.
+        if (record.attempts >= RETRY_GIVE_UP || !link.can(record.to)) return
+        await this.backoff(record.attempts)
         record.status = 'active'
-        await this.moved(record)
       }
       // Every chunk acknowledged but no 'received' yet (an answer lost on the way back): send the last chunk once
       // more, which the receiver answers from what it already has.
