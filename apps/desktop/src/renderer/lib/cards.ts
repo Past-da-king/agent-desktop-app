@@ -10,9 +10,11 @@ import { metaOf } from './meta'
  */
 export function cardFailText(error: unknown): string {
   const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  const found = /already (?:decided|answered): [^\n]{1,160}/i.exec(text)
+  // A card settled before this press, or one that stopped standing (the run ended, it was replaced): the reason the
+  // app gives is shown as it is, never a bare "did not go through" (11 Dec 2026).
+  const found = /already (?:decided|answered|closed): [^\n]{1,200}|no longer waiting: [^\n]{1,200}/i.exec(text)
   if (found === null) return 'That did not go through. Try again.'
-  const said = found[0]
+  const said = found[0].replace(/\s+(Nothing was done\.)$/i, '').trim().replace(/\.+$/, '')
   return `${said.charAt(0).toUpperCase()}${said.slice(1)}.`
 }
 

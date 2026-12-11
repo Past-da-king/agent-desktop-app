@@ -61,7 +61,7 @@ import {
 
 import { keyFor } from '../accounts'
 import { listWhere, type DataStore } from './data'
-import { CardDecidedError, claimCard, claimTap } from './card-claim'
+import { CardClosedError, CardDecidedError, CardGoneError, claimCard, claimTap } from './card-claim'
 import { liveRuns } from './live-runs'
 import { StepBudget, cappedTools } from './budget'
 import { chatBrainOf, isBrain, mainBrain, pickBrain, providerForAccount, rosterFor, type Brain, type BrainDeps, type BrainLocks } from './brains'
@@ -208,6 +208,12 @@ export const MAIN_ROUTE_WAIT_MS = 1_500
 
 /** How long handing a card's decision to the brain running its chat may take before it goes on here instead. */
 export const CARD_FORWARD_WAIT_MS = 5_000
+
+/**
+ * The same decision or answer, pressed again this soon on the same device, is that press arriving twice (a double
+ * tap, a retry over a dropped link): quiet. Later, or from another device, it is said out loud (11 Dec 2026).
+ */
+export const CARD_REPEAT_QUIET_MS = 8_000
 
 export interface RunnerDevices {
   /** Turn leases: crash resume and failover (runtime/turns.ts). */
@@ -1059,7 +1065,9 @@ export class Runner {
   /** Answer a question card, now or after a restart. */
   async answer(itemId: string, answer: string, by = THIS_DEVICE, forwarded = false): Promise<void> {
     const row = await this.store.get('chat_item', itemId)
-    if (row === null || row.kind !== 'question') return
+    // A press on a card that is gone must say so, never look dead (11 Dec 2026): the window and the phone show the
+    // message on the card, where he pressed.
+    if (row === null || row.kind !== 'question') throw new CardGoneError()
     const meta = parseMeta(row.meta)
     if (typeof meta['helper'] === 'string' && this.helpers?.answer !== undefined) {
       if (await this.helpers.answer(itemId, answer, by)) return
@@ -1068,7 +1076,7 @@ export class Runner {
     // The first answer is claimed in one step on the row (runtime/card-claim.ts): only the request that wins
     // resumes the waiter or starts the continuation. A later one is told what the card already says.
     const claim = await claimCard(this.store, itemId, 'answer', answer, by, this.now())
-    if (claim === null) return
+    if (claim === null) throw new CardClosedError(closedWhyOf(row))
     const waiter = this.askWaiters.get(itemId)
     if (!claim.won) {
       // The card was answered where the waiter is not (another brain, replicated): the waiter proceeds with what the
@@ -1077,6 +1085,7 @@ export class Runner {
         if (waiter !== undefined) waiter(claim.entry.value)
         throw new CardDecidedError('answer', claim.entry)
       }
+      if (!forwarded && (claim.entry.by !== by || this.now() - claim.entry.at > CARD_REPEAT_QUIET_MS)) throw new CardDecidedError('answer', claim.entry)
       if (waiter !== undefined) waiter(claim.entry.value)
       else if (forwarded) {
         this.waiting.delete(itemId)
@@ -1112,8 +1121,8 @@ export class Runner {
         await this.decide(row.id, 'approve')
         count += 1
       } catch (error) {
-        // Someone decided it between the list and now: theirs stands.
-        if (!(error instanceof CardDecidedError)) throw error
+        // Someone decided it, or it closed, between the list and now: that stands, and the rest still go ahead.
+        if (!(error instanceof CardDecidedError) && !(error instanceof CardClosedError) && !(error instanceof CardGoneError)) throw error
       }
     }
     return count
@@ -1127,7 +1136,8 @@ export class Runner {
    */
   async decide(itemId: string, decision: Decision, by = THIS_DEVICE, forwarded = false): Promise<void> {
     const row = await this.store.get('chat_item', itemId)
-    if (row === null || row.kind !== 'approval') return
+    // A press on a card that is gone must say so, never look dead (11 Dec 2026).
+    if (row === null || row.kind !== 'approval') throw new CardGoneError()
     const meta = parseMeta(row.meta)
     if (typeof meta['helper'] === 'string' && this.helpers?.decide !== undefined) {
       if (await this.helpers.decide(itemId, decision, by)) return
@@ -1136,13 +1146,16 @@ export class Runner {
     const chat = chatOf(row)
 
     const claim = await claimCard(this.store, itemId, 'decision', decision, by, this.now())
-    if (claim === null) return
+    if (claim === null) throw new CardClosedError(closedWhyOf(row))
     const waiter = this.decisionWaiters.get(itemId)
     if (!claim.won) {
       // Decided where the waiter is not (another brain, replicated): the waiter proceeds with what the card shows,
       // never with this request. Only the winner ever starts a continuation, or this brain when the winner sent it here.
       if (waiter !== undefined) waiter(claim.entry.value === 'approve')
       if (claim.entry.value !== decision) throw new CardDecidedError('decision', claim.entry)
+      // The same decision, pressed again: a double tap or a retry of his own press stays quiet, but one already
+      // decided on this card by another device (or long ago) says so instead of nothing happening (11 Dec 2026).
+      if (!forwarded && (claim.entry.by !== by || this.now() - claim.entry.at > CARD_REPEAT_QUIET_MS)) throw new CardDecidedError('decision', claim.entry)
       if (waiter === undefined && forwarded) {
         this.waiting.delete(itemId)
         this.emitFor(chat, { type: 'chat_changed' })
@@ -2888,6 +2901,14 @@ function hostOf(url: string): string {
   } catch {
     return 'a page'
   }
+}
+
+/** Why a card closed itself, for the person pressing it after the fact (shared/stale-card.ts writes it). */
+function closedWhyOf(row: { meta?: unknown }): string {
+  const meta = parseMeta(typeof row.meta === 'string' ? row.meta : '{}')
+  const why = typeof meta['closedWhy'] === 'string' ? meta['closedWhy'].trim() : ''
+  const reason = typeof meta['closedReason'] === 'string' ? meta['closedReason'].trim() : ''
+  return why !== '' ? why : reason
 }
 
 function parseMeta(raw: string): Record<string, unknown> {
