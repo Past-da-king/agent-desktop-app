@@ -316,4 +316,35 @@ describe('runPosted', () => {
     expect(sent).toEqual([{ to: 'pc', attachments: [file] }])
     expect(made.state(MAIN_CHAT).running).toBe(false)
   })
+
+  it("a helper's result goes to the brain holding the main chat too, so one main agent answers him (9 Dec 2026)", async () => {
+    const store = new Store(':memory:')
+    stores.push(store)
+    let turns = 0
+    const made = runner(store, async () => {
+      turns++
+      return { text: 'x' }
+    })
+    const sent: Array<{ to: string; row: string; text: string }> = []
+    let holder: string | null = 'server'
+    const route: MainRoute = { holder: async () => holder, post: async (to, row, text) => void sent.push({ to, row, text }) }
+    made.setMainRoute(route)
+    await made.deliver('Flat found on Umhlanga Ridge', MAIN_CHAT, { from: 'helper', id: 'h1', name: 'Flat watch', chat: '' })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.to).toBe('server')
+    expect(sent[0]!.text).toContain('Flat found on Umhlanga Ridge')
+    const row = await store.get('chat_item', sent[0]!.row)
+    const meta = JSON.parse(row!.meta) as Record<string, unknown>
+    expect(meta['answeredOn']).toBe('server')
+    expect(meta['visibility']).toBe('background')
+    expect((meta['via'] as Record<string, unknown>)['from']).toBe('helper')
+    expect(made.state(MAIN_CHAT).running).toBe(false)
+    expect(turns).toBe(0)
+    // This brain holds it: answered here, as before.
+    holder = null
+    await made.deliver('Second result', MAIN_CHAT, { from: 'helper', id: 'h2', name: 'Other', chat: '' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(sent).toHaveLength(1)
+    expect(turns).toBe(1)
+  })
 })

@@ -85,6 +85,29 @@ describe('instant send: the runner', () => {
     }
   }, 15_000)
 
+  // 9 Dec 2026, "send my audio like WhatsApp does": a voice message shows his recording and the agent reads its words.
+  it('a voice message carries its recording, and the agent still gets the written words', async () => {
+    const { fake, db, runner, takes, close } = await rig(async () => ({ ok: true, text: 'Book the hall for Friday.' }))
+    try {
+      await runner.sendDictated('', [], MAIN_CHAT, undefined, 'take-v1', { voice: true })
+      expect(JSON.parse((await userRow(db)).meta).voice).toEqual({ file: 'take-take-v1.wav' })
+      await takes.accept({ id: 'take-v1', chat: MAIN_CHAT, live: '', pcm })
+      await waitFor(() => !runner.state(MAIN_CHAT).running && fake.requests.length > 0, 8_000)
+      expect(JSON.stringify(fake.requests)).toContain('Book the hall for Friday.')
+      const row = await userRow(db)
+      expect(row.text).toBe('Book the hall for Friday.')
+      expect(JSON.parse(row.meta).voice).toEqual({ file: 'take-take-v1.wav' })
+    } finally {
+      await close()
+    }
+  }, 15_000)
+
+  it('a take id that cannot be a file name gets no recording, only words', async () => {
+    const { voiceFileOf } = await import('../src/main/runtime/runner')
+    expect(voiceFileOf('abc-1_2')).toBe('take-abc-1_2.wav')
+    expect(voiceFileOf('phone:7')).toBeNull()
+  })
+
   it('a failed pass: the agent gets the caption and the note, the row says failed (Retry)', async () => {
     const { fake, db, runner, takes, close } = await rig(async () => ({ ok: false, error: 'busy' }))
     try {

@@ -110,7 +110,7 @@ export interface ChatRunner {
    * Instant send (runtime/runner.ts): the message is in the chat NOW with `text` (the live caption) marked pending; the
    * agent's turn waits for the take `id` to be written down (dictation/pending.ts), at most its cap.
    */
-  sendDictated?(text: string, attachments: Attachment[], chat: string | undefined, origin: MessageOrigin | undefined, id: string): Promise<void>
+  sendDictated?(text: string, attachments: Attachment[], chat: string | undefined, origin: MessageOrigin | undefined, id: string, options?: { voice?: boolean }): Promise<void>
   stop(chat?: string): void
   state(chat?: string): RunState
   /** Several chats at once: every chat with something going on. */
@@ -251,7 +251,9 @@ export function registerIpc(deps: IpcDeps): () => void {
   const sendMaybeDictated = async (text: string, attachments: Attachment[], target: string | undefined, origin: MessageOrigin | undefined, rawOptions: unknown): Promise<boolean> => {
     const options = typeof rawOptions === 'object' && rawOptions !== null ? (rawOptions as Record<string, unknown>)['dictation'] : undefined
     if (typeof options !== 'object' || options === null || deps.chat.sendDictated === undefined || deps.instant === undefined) return false
-    const dictation = options as { handOff?: unknown; id?: unknown; caption?: unknown }
+    const dictation = options as { handOff?: unknown; id?: unknown; caption?: unknown; voice?: unknown }
+    // A voice message (9 Dec 2026, "send my audio like WhatsApp does"): the chat shows his recording, the agent reads its text.
+    const voice = dictation.voice === true ? { voice: true } : undefined
     if (dictation.handOff === true) {
       // The desktop's own box or shortcut: stop the mic now and take its audio; no waiting for the words.
       const taken = deps.instant.handOff(target ?? 'main')
@@ -259,12 +261,12 @@ export function registerIpc(deps: IpcDeps): () => void {
       await deps.instant.accept({ id: taken.id, chat: target ?? null, live: taken.live, pcm: taken.pcm })
       deps.instant.keepFinal(taken.id, taken.final)
       const words = [text.trim(), taken.live].filter((part) => part !== '').join(' ')
-      await deps.chat.sendDictated(words, [...attachments], target, origin, taken.id)
+      await deps.chat.sendDictated(words, [...attachments], target, origin, taken.id, voice)
       return true
     }
     // A linked phone: the message goes in with its caption and the audio follows (voice.takeAudio) under the same id.
     if (typeof dictation.id === 'string' && /^[\w:-]{1,64}$/.test(dictation.id)) {
-      await deps.chat.sendDictated(text, [...attachments], target, origin, dictation.id)
+      await deps.chat.sendDictated(text, [...attachments], target, origin, dictation.id, voice)
       return true
     }
     return false

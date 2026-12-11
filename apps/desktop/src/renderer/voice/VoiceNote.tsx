@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { agent } from '../bridge'
 import { parseMeta } from '../lib/meta'
 import { Icon } from '../ui/Icon'
+import { playLive, type LivePlayback } from './live-play'
 import { seekPosition, spokenPosition, wavDurationMs } from './seek'
 import { VoiceIcon } from './VoiceIcon'
 
@@ -45,10 +46,14 @@ export function VoiceNote({ item, agentName }: { item: ChatItem; agentName: stri
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1)
   const [words, setWords] = useState(false)
   const wave = useMemo(() => bars(item.id, 44), [item.id])
+  // Still being spoken by a Live model (9 Dec 2026): it plays as it comes instead of after the whole note is made.
+  const streaming = meta['streaming'] === true
+  const liveRun = useRef<LivePlayback | null>(null)
 
   useEffect(
     () => () => {
       disposed.current = true
+      liveRun.current?.stop()
       const el = audio.current
       if (el !== null) {
         el.pause()
@@ -101,10 +106,33 @@ export function VoiceNote({ item, agentName }: { item: ChatItem; agentName: stri
 
   useEffect(() => {
     disposed.current = false
-    if (given <= 0) void load()
+    // A note still being spoken is not fetched whole now: that fetch would wait for its end.
+    if (given <= 0 && !streaming) void load()
   }, [])
 
   const toggle = async (): Promise<void> => {
+    // A live note: Pause holds it where it is, Play carries on (9 Dec 2026, "the ability to pause it").
+    if (liveRun.current !== null) {
+      if (state === 'playing') {
+        liveRun.current.pause()
+        setState('paused')
+      } else {
+        liveRun.current.resume()
+        setState('playing')
+      }
+      return
+    }
+    const noteLive = agent.voice.noteLive
+    if (streaming && audio.current === null && noteLive !== undefined) {
+      if (playing !== null) playing.pause()
+      const run = playLive(file, (name, from) => noteLive(name, from))
+      liveRun.current = run
+      setState('playing')
+      const played = await run.finished
+      if (liveRun.current === run) liveRun.current = null
+      if (!disposed.current) setState('idle')
+      if (played) return
+    }
     const el = await load()
     if (el === null || disposed.current) return
     if (!el.paused) {
