@@ -23,6 +23,13 @@ export interface Change {
   restore?: boolean
 }
 
+/** One change a peer could not apply, with the reason: it is asked for again, never passed over in silence. */
+export interface RefusedChange {
+  entity: string
+  id: string
+  reason: string
+}
+
 const ENTITY_NAMES: readonly EntityName[] = [
   'chat_item',
   'turn',
