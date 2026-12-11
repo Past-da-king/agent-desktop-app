@@ -12,7 +12,7 @@
  */
 import { networkInterfaces } from 'node:os'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SyncClient } from '@agent/core'
 
@@ -25,6 +25,9 @@ import { forgetPaths, parseSocksProxy, setDevicesProxy } from '../src/main/devic
 import { startTestHost, type TestHost } from './devices-host'
 import { startRefusingProxy, type RefusingProxy } from './fake-socks'
 import { waitFor } from '../../../packages/core/test/helpers'
+
+// Each test stands up a real TLS node and waits out a pause or two.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
 
 const closers: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -64,7 +67,8 @@ async function standIn(): Promise<StandIn | null> {
   const store = new Store(':memory:')
   closers.push(() => store.close())
   const pass = 'pass-pc'
-  host.passes.set(pass, { deviceId: 'dev_scratch', node: true })
+  // The scratch node authenticates with its own pass (its hash is in the mesh's table on the real PC).
+  host.passes.set('pass-scratch', { deviceId: 'dev_scratch', node: true })
   registerSyncRoutes(host, store, () => 'bundle-pc')
   return { host, store, pass, peer: { id: 'dev_pc', name: 'DESKTOP-MSHPVRG', urls: [host.url], fp } }
 }
@@ -108,8 +112,8 @@ describe('a link that gets itself back', () => {
     await store.upsert('memory', { title: 'Written before it slept' })
     replicator.start()
 
+    await waitFor(() => replicator.status()[0]?.state === 'up', 8_000)
     await waitFor(async () => (await titles(pc.store)).includes('Written before it slept'), 8_000)
-    expect(replicator.status()[0]?.state).toBe('up')
     // It never asked the proxy: the LAN address is dialled directly first.
     expect(proxy.refused).toEqual([])
     expect(lines.some((line) => line.includes('could not reach'))).toBe(false)
