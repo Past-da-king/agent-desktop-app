@@ -16,7 +16,7 @@ import {
 import { openUiDemo } from './openui-demo'
 import { runsDemo } from './runs-demo'
 
-export type DemoMode = 'fresh' | 'demo' | 'empty' | 'big'
+export type DemoMode = 'fresh' | 'demo' | 'empty' | 'big' | 'signin' | 'signin2'
 
 export interface SeedResult {
   settings: Settings
@@ -53,6 +53,9 @@ export function readMode(search: string): DemoMode {
   const demo = new URLSearchParams(search).get('demo')
   if (demo === 'empty') return 'empty'
   if (demo === 'big') return 'big'
+  // The signed-out account rows and the sign-ins that follow them (11 Dec 2026): one of each kind, and a running one.
+  if (demo === 'signin') return 'signin'
+  if (demo === 'signin2') return 'signin2'
   if (demo === '1') return 'demo'
   return 'fresh'
 }
@@ -596,6 +599,14 @@ export function demoRows(): SeedResult['rows'] {
         by: 'Airline comparison',
       }),
     },
+    // A key it used without showing it: the ref reads as the item's name, and one press shows the value once.
+    {
+      id: 'c9v',
+      createdAt: now - 42_000,
+      kind: 'agent',
+      text: "The fare feed wants its key, so I used [vault:claude-account]. For the seat map I signed in and put in the [vault:skyhop-login.totp] code.",
+      meta: '{}',
+    },
     // Commands, code and files the agent ran, each opening to what it wrote and what came back.
     ...runsDemo(now),
     // Answers drawn as cards (OpenUI), the way the agent writes them.
@@ -803,6 +814,33 @@ function miniAppsDemo(now: number, big: boolean): MiniAppRow[] {
   return [...list, long, ...many]
 }
 
+/**
+ * The accounts of the signed-out sign-in proof: one Claude plan whose last sign-in failed, one ChatGPT plan, one API-key
+ * account with no key and one whose key the provider refused. `running` picks WHICH sign-in is in flight, so both
+ * hand-offs can be seen: the Claude page and its pasted code, or the Codex device address and its one-time code.
+ */
+export function signInDemoSettings(running: 'claude' | 'codex'): Settings {
+  return {
+    ...demoSettings(),
+    accounts: [
+      { id: 'acc_claude', label: 'Claude plan', kind: 'claude', model: 'opus', hasKey: false },
+      { id: 'acc_codex', label: 'ChatGPT plan', kind: 'codex', model: '', hasKey: false },
+      { id: 'acc_go', label: 'OpenCode Go', kind: 'api', provider: 'opencode_go', model: 'deepseek-v4.1-flash', hasKey: false },
+      { id: 'acc_anthropic', label: 'Anthropic', kind: 'api', provider: 'anthropic', model: 'claude-sonnet-5-5', hasKey: true },
+    ],
+    ai: {
+      main: { account: 'acc_claude', model: 'fable' },
+      helpers: { account: 'acc_claude', model: 'opus' },
+      roster: [],
+    },
+  }
+}
+
+/** Which account the sign-in proof has a sign-in running for. */
+export function signInDemoRunning(mode: DemoMode): 'claude' | 'codex' {
+  return mode === 'signin2' ? 'codex' : 'claude'
+}
+
 export function seedFor(mode: DemoMode): SeedResult {
   if (mode === 'fresh') {
     return {
@@ -820,6 +858,10 @@ export function seedFor(mode: DemoMode): SeedResult {
       settings: bare ? fresh : demo,
       rows: { chat_item: [], turn: [], memory: [], goal: [], task: [], trigger: [], project: [], device: [], device_command: [], turn_lease: [], job: [], prompt_rule: [], wakeup: [], miniapp: [] },
     }
+  }
+  if (mode === 'signin' || mode === 'signin2') {
+    const rows = demoRows()
+    return { settings: signInDemoSettings(signInDemoRunning(mode)), rows: { ...rows, miniapp: [] } }
   }
   const rows = demoRows()
   const seeded = mode === 'big' ? bigRows(rows) : rows

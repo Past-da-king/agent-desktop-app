@@ -1,7 +1,9 @@
 import { Fragment, type ReactNode } from 'react'
 
+import { splitVaultTokens } from '../lib/vaultChip'
 import { CopyButton } from './CopyButton'
 import { MediaBlock } from './MediaBlock'
+import { VaultChip } from './VaultChip'
 
 /** A fenced code block, with its language and a copy button. */
 function CodeBlock({ code, lang }: { code: string; lang: string }): JSX.Element {
@@ -18,8 +20,28 @@ function CodeBlock({ code, lang }: { code: string; lang: string }): JSX.Element 
   )
 }
 
-/** Very small markdown: headings, bold, inline code, paragraphs, numbered and bulleted lists, rules, and links. */
+/**
+ * Very small markdown: headings, bold, inline code, paragraphs, numbered and bulleted lists, rules, and links.
+ *
+ * A Vault ref in a line (`[vault:ref]`, `[vault:ref.field]`, or the double-braced form an agent writes) is drawn as a
+ * chip (ui/VaultChip.tsx): the item's name, pressed to show the value once. It is split out before the markdown so a
+ * ref the agent writes always reads as the item and never as a bare token.
+ */
 function inline(text: string, keyPrefix: string, onWikiLink?: (name: string) => void, onLink?: (url: string) => void): ReactNode[] {
+  const spans = splitVaultTokens(text)
+  if (spans.length > 1 || spans[0]?.kind === 'vault') {
+    return spans.map((span, index) =>
+      span.kind === 'vault' ? (
+        <VaultChip key={`${keyPrefix}-v${index}`} itemRef={span.token.ref} field={span.token.field} text={span.token.text} />
+      ) : (
+        <Fragment key={`${keyPrefix}-v${index}`}>{inlineMarkdown(span.text, `${keyPrefix}-v${index}`, onWikiLink, onLink)}</Fragment>
+      ),
+    )
+  }
+  return inlineMarkdown(text, keyPrefix, onWikiLink, onLink)
+}
+
+function inlineMarkdown(text: string, keyPrefix: string, onWikiLink?: (name: string) => void, onLink?: (url: string) => void): ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g)
   return parts.map((part, index) => {
     const key = `${keyPrefix}-${index}`

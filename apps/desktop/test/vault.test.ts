@@ -26,7 +26,7 @@ import { vaultTools } from '../src/main/tools/vault'
 import { guardTool, guardTools } from '../src/main/vault/guard'
 import { codeText, shellCommand, type VaultRun } from '../src/main/vault/placeholders'
 import { setVaultRedactor } from '../src/main/vault/redact'
-import { VaultStore } from '../src/main/vault/store'
+import { isSecretField, VaultStore } from '../src/main/vault/store'
 import { settingsView, testContext, toolNamed } from './support'
 
 const SECRET = 'sk-test-VAULT-' + randomBytes(8).toString('hex')
@@ -282,5 +282,63 @@ describe('devices', () => {
       expect('error' in hit ? '' : hit.value).toBe(SECRET)
       expect(JSON.stringify(await keeper.build(false))).not.toContain(SECRET)
     }
+  })
+})
+
+describe('what the Vault scrubs out of text', () => {
+  it('leaves an email and a site as they are, and replaces the password beside them', () => {
+    const email = 'ayanda.phaketsi@example.co.za'
+    const password = 'Hunter2-mail-' + randomBytes(3).toString('hex')
+    vault.save({ name: 'Mail login', kind: 'login', username: email, url: 'https://mail.example.co.za/login', fields: { username: email, password } })
+    const line = `Send it to ${email} and sign in at mail.example.co.za with ${password}.`
+    expect(vault.redact(line)).toBe(`Send it to ${email} and sign in at mail.example.co.za with [vault:mail-login].`)
+    expect(vault.redact(`Mail login: ${email}`)).toBe(`Mail login: ${email}`)
+  })
+
+  it('leaves a note as he wrote it, and scrubs only a field whose name says it is a secret', () => {
+    const pin = '9' + randomBytes(5).toString('hex')
+    const note = 'The guest network is on the second floor, ask at reception.'
+    vault.save({ name: 'Office Wi-Fi', kind: 'note', notes: note, fields: { text: note, 'secret-pin': pin } })
+    expect(vault.redact(note)).toBe(note)
+    expect(vault.redact('Office Wi-Fi')).toBe('Office Wi-Fi')
+    expect(vault.redact(`the pin is ${pin}`)).toBe('the pin is [vault:office-wi-fi.secret-pin]')
+  })
+
+  it('scrubs a payment card number, cvv and expiry, and nothing else on the card', () => {
+    vault.save({
+      name: 'Test card',
+      kind: 'note',
+      tags: ['payment-card'],
+      fields: { number: '4111111111111111', cvv: '123456', expiry: '11/2029', holder: 'A Phaketsi' },
+    })
+    const card = { number: '4111111111111111', cvv: '123456', expiry: '11/2029' }
+    expect(vault.redact(`card ${card.number} cvv ${card.cvv} exp ${card.expiry} for A Phaketsi`)).toBe(
+      'card [vault:test-card.number] cvv [vault:test-card.cvv] exp [vault:test-card.expiry] for A Phaketsi',
+    )
+  })
+
+  it('leaves a short ordinary word alone, even in a secret field', () => {
+    vault.save({ name: 'Short PIN', kind: 'api_key', fields: { key: '4821' } })
+    expect(vault.redact('the code 4821 is on the door')).toBe('the code 4821 is on the door')
+  })
+
+  it('only a genuinely secret field counts as one', () => {
+    expect(isSecretField('login', 'password')).toBe(true)
+    expect(isSecretField('login', 'totp')).toBe(true)
+    expect(isSecretField('login', 'username')).toBe(false)
+    expect(isSecretField('login', 'email')).toBe(false)
+    expect(isSecretField('login', 'Password')).toBe(true)
+    expect(isSecretField('api_key', 'key')).toBe(true)
+    expect(isSecretField('api_key', 'username')).toBe(false)
+    expect(isSecretField('token', 'token')).toBe(true)
+    expect(isSecretField('passkey', 'privateKey')).toBe(true)
+    expect(isSecretField('note', 'text')).toBe(false)
+    expect(isSecretField('note', 'secret')).toBe(true)
+    expect(isSecretField('note', 'secret-pin')).toBe(true)
+    expect(isSecretField('note', 'number')).toBe(false)
+    expect(isSecretField('note', 'number', true)).toBe(true)
+    expect(isSecretField('note', 'cvv', true)).toBe(true)
+    expect(isSecretField('note', 'holder', true)).toBe(false)
+    expect(isSecretField('login', '')).toBe(false)
   })
 })

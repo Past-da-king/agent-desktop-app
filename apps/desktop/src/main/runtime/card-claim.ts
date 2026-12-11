@@ -41,6 +41,26 @@ export class CardDecidedError extends Error {
   }
 }
 
+/**
+ * The card stopped standing before this press: it closed itself (the run ended, it was replaced, the chat moved on)
+ * or it is not a card any more. Thrown, never swallowed: pressing Approve on a card that is gone must say so, not
+ * look dead (11 Dec 2026).
+ */
+export class CardClosedError extends Error {
+  constructor(readonly why: string) {
+    super(why === '' ? 'already closed: it is no longer waiting for an answer. Nothing was done.' : `already closed: ${why} Nothing was done.`)
+    this.name = 'CardClosedError'
+  }
+}
+
+/** There is no such card: the row is gone, or it is not an approval or a question. */
+export class CardGoneError extends Error {
+  constructor() {
+    super('no longer waiting: there is no such card any more. Nothing was done.')
+    this.name = 'CardGoneError'
+  }
+}
+
 const FIELDS: readonly CardField[] = ['decision', 'answer']
 
 function entryOf(meta: Record<string, unknown>, field: CardField): CardEntry | null {

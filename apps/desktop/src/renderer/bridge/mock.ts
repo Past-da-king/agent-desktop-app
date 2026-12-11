@@ -51,13 +51,15 @@ import type {
 import { mockVoice } from '../voice/mock-voice'
 import { DEMO_CHATS } from './chats-demo'
 import { mockHotkeys } from './mock-hotkeys'
-import { readMode, seedFor, type DemoMode } from './seed'
+import { readMode, seedFor, signInDemoRunning, type DemoMode } from './seed'
 import { cardInfo, HELPER_STALE_MS, helperCards } from '../../shared/helper-cards'
 import { lightRow } from '../../shared/light-row'
 import { localRoutes } from '../../shared/route-target'
 import { repin } from '../../shared/miniapps'
 
 const mockRoutes = localRoutes()
+
+type AiAccountStatus = import('@agent/core').AiAccountStatus
 
 type RowStore = { [E in EntityName]: Array<EntityMap[E]> }
 
@@ -596,6 +598,44 @@ function appName(slug: string): string {
   )
 }
 
+/**
+ * The account rows of the sign-in proof (?demo=signin, ?demo=signin2): one Claude plan whose last sign-in failed, one
+ * ChatGPT plan, an API-key account with no key and one whose key the provider refused, with one sign-in in flight so
+ * both hand-offs can be seen (Claude's page and pasted code, Codex's device address and one-time code).
+ */
+function signedOutStatuses(running: 'claude' | 'codex'): AiAccountStatus[] {
+  const now = Date.now()
+  const base: Pick<AiAccountStatus, 'email' | 'plan' | 'usage' | 'usageAt' | 'limited' | 'sharedLogin'> = { email: '', plan: '', usage: [], usageAt: 0, limited: false, sharedLogin: false }
+  return [
+    {
+      id: 'acc_claude',
+      kind: 'claude',
+      label: 'Claude plan',
+      ...base,
+      signedIn: false,
+      signInResult: { ok: false, message: 'Your session expired. Run the sign-in again.', at: now - 4 * 60_000 },
+      ...(running === 'claude' ? { signIn: { url: 'https://claude.ai/oauth/authorize?code=true&client_id=abc&state=s1', code: '', needsPaste: true, startedAt: now - 12_000 } } : {}),
+    },
+    {
+      id: 'acc_codex',
+      kind: 'codex',
+      label: 'ChatGPT plan',
+      ...base,
+      signedIn: false,
+      ...(running === 'codex' ? { signIn: { url: 'https://chatgpt.com/device', code: 'ABCD-1234', needsPaste: false, startedAt: now - 20_000 } } : {}),
+    },
+    { id: 'acc_go', kind: 'api', label: 'OpenCode Go', ...base, signedIn: false },
+    {
+      id: 'acc_anthropic',
+      kind: 'api',
+      label: 'Anthropic',
+      ...base,
+      signedIn: false,
+      checked: { ok: false, message: 'That key was not accepted.', at: now - 42 * 60_000 },
+    },
+  ]
+}
+
 export const mockAgent: AgentApi = {
   platform: 'web',
   version: '0.0.0',
@@ -684,6 +724,11 @@ export const mockAgent: AgentApi = {
       },
       async cancelSignIn() {},
       async status() {
+        // The signed-out sign-in proof (?demo=signin, ?demo=signin2): every kind of unusable account, and one sign-in
+        // running, exactly as the main process reports them.
+        if (mode === 'signin' || mode === 'signin2') {
+          return signedOutStatuses(signInDemoRunning(mode))
+        }
         const emails = ['ayanda@example.com', 'info@example.org', 'team@example.net']
         return settings.accounts
           .filter((a) => a.kind !== 'api')
@@ -1976,6 +2021,9 @@ function mockVault(): AgentApi['vault'] {
     make('v_000001', 'Example AI key', 'api_key', '', 'https://console.example.com', { key: 'demo-key-123456' }, ['ai']),
     make('v_000002', 'Example site login', 'login', 'me@example.com', 'https://login.example.com', { password: 'demo-pass-123' }),
     { ...make('v_000003', 'Example passkey', 'passkey', 'me@example.com', 'https://login.example.com', { privateKey: 'demo-private' }), passkey: { rpId: 'example.com', credentialId: 'AAAA', userHandle: 'AA==', signCount: 2 } },
+    // The two the chat inside this preview names, so a Vault ref there has a name and a value to show.
+    { ...make('v_000004', 'Claude key', 'token', '', 'https://console.example.com', { token: 'sk-ant-api03-demo-4f81c2a7be' }), ref: 'claude-account' },
+    { ...make('v_000005', 'SkyHop login', 'login', 'sam@example.com', 'https://skyhop.example/login', { password: 'demo-seatmap-1948', totp: '482913' }), ref: 'skyhop-login' },
   ]
   const meta = (item: Item): VaultItemMeta => {
     const { values, ...rest } = item
@@ -2030,7 +2078,9 @@ function mockVault(): AgentApi['vault'] {
     reveal: async (id, field) => {
       const item = find(id)
       audit.push({ at: Date.now(), itemId: id, name: item.name, action: 'reveal', who: 'person' })
-      return item.values[field ?? item.fields[0] ?? ''] ?? ''
+      // An empty field means the item's own main field, as the computer's own vault reads it.
+      const want = field === undefined || field === '' ? item.fields[0] ?? '' : field
+      return item.values[want] ?? ''
     },
     copy: async (id) => {
       const item = find(id)

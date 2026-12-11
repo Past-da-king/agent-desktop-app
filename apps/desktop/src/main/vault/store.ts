@@ -36,6 +36,42 @@ const MAX_AUDIT = 300
 /** Values shorter than this are not scrubbed out of text: too likely to be ordinary words or numbers. */
 export const MIN_REDACT = 6
 
+/**
+ * The fields that hold a secret, per kind. Everything else an item holds is ordinary information and is NEVER scrubbed
+ * out of text: a login's user name or email, a site, a note's plain text, the item's name, an item's tags.
+ */
+const SECRET_FIELDS: Readonly<Record<VaultKind, readonly string[]>> = {
+  login: ['password', 'totp'],
+  api_key: ['key', 'secret'],
+  token: ['token', 'secret'],
+  note: [],
+  passkey: ['privatekey'],
+}
+
+/** A note is plain text unless a field says it holds a secret: secret, secret-pin, secret-2. */
+const NOTE_SECRET_FIELD = /^secret/
+
+/** A payment card's own fields: what only a card holds, and what one may not read off a screen. */
+const CARD_SECRET_FIELDS: readonly string[] = ['number', 'cardnumber', 'card_number', 'pan', 'cvv', 'cvc', 'cvv2', 'csc', 'expiry', 'expires', 'exp', 'pin']
+
+/**
+ * Whether one field of one item is a secret, and so the only kind of thing the Vault scrubs out of text.
+ *
+ * The general rule, not a list of the items he happens to have: a login's password, an api_key's key, a token's token,
+ * a passkey's private key, a note's field whose name says secret, and a payment card's number, cvv or expiry. A user
+ * name, an email address, a site, a note's own text and an item's name are not secrets and pass through untouched, so
+ * his chat reads as he wrote it.
+ *
+ * `card` marks the item a payment card (vault/card-gate.ts isPaymentCard holds the tags and the shape test).
+ */
+export function isSecretField(kind: VaultKind, field: string, card = false): boolean {
+  const name = field.trim().toLowerCase()
+  if (name === '') return false
+  if (card && CARD_SECRET_FIELDS.includes(name)) return true
+  if (kind === 'note') return NOTE_SECRET_FIELD.test(name)
+  return SECRET_FIELDS[kind].includes(name)
+}
+
 export interface SecretsLike {
   get(name: string): string | null
   set(name: string, value: string): void
@@ -342,14 +378,19 @@ export class VaultStore {
   }
 
   /**
-   * Every value to scrub out of text, with the label it becomes, longest first (so a value that contains another is
-   * taken out whole). Also its JSON-escaped, URL-encoded and base64 forms.
+   * Every SECRET value to scrub out of text, with the label it becomes, longest first (so a value that contains another
+   * is taken out whole). Also its JSON-escaped, URL-encoded and base64 forms.
+   *
+   * Only a secret field (isSecretField) is scrubbed. An email address typed into a login's user name field, a site, a
+   * note's plain text and an item's name are his own information and are left exactly as he wrote them.
    */
   redactions(): ReadonlyArray<{ needle: string; label: string }> {
     if (this.redactList !== null) return this.redactList
     const out = new Map<string, string>()
     for (const item of this.file().items) {
+      const card = isPaymentCard(item)
       for (const [field, value] of Object.entries(item.values)) {
+        if (!isSecretField(item.kind, field, card)) continue
         if (value.length < MIN_REDACT) continue
         const label = `[vault:${item.ref}${field === VAULT_DEFAULT_FIELD[item.kind] ? '' : `.${field}`}]`
         for (const form of formsOf(value)) if (form.length >= MIN_REDACT && !out.has(form)) out.set(form, label)

@@ -2,8 +2,10 @@ import { PROVIDERS, accountsOf, failoverRule, type AiAccount, type AiAccountKind
 import { useEffect, useState } from 'react'
 
 import { agent } from '../bridge'
+import { accountView } from '../lib/account-state'
 import { CONSOLE_URLS, kindLine } from '../lib/ai'
 import { useSettings } from '../state/useSettings'
+import { useSignIn } from '../state/signIn'
 import { AiPickRows } from '../ui/AiPickRows'
 import { Button } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
@@ -155,6 +157,31 @@ export function AccountDialog({ account, onClose }: { account?: AiAccount; onClo
   const [ok, setOk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [made, setMade] = useState<AiAccount | null>(account ?? null)
+  /** The account whose sign-in is running, and what the engine is waiting for (address, code, or a code to paste). */
+  const [signingIn, setSigningIn] = useState<string | null>(null)
+  const [signInRow, setSignInRow] = useState<AiAccountStatus | undefined>(undefined)
+
+  useEffect(() => {
+    if (signingIn === null) {
+      setSignInRow(undefined)
+      return
+    }
+    let alive = true
+    const load = (): void => {
+      void agent.settings.accounts
+        .status()
+        .then((rows) => {
+          if (alive) setSignInRow(rows.find((each) => each.id === signingIn))
+        })
+        .catch(() => undefined)
+    }
+    load()
+    const timer = setInterval(load, 1500)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [signingIn])
 
   useEffect(() => {
     let live = true
@@ -239,18 +266,32 @@ export function AccountDialog({ account, onClose }: { account?: AiAccount; onClo
     }
   }
 
+  /**
+   * Starts the plan's own sign-in and leaves the dialog usable while it runs (11 Dec 2026). It used to hold the whole
+   * dialog busy for up to ten minutes with no code field, so a Claude sign-in started here could never be finished: the
+   * page shows a code that has to be pasted back, and there was nowhere to paste it.
+   */
   const signIn = async (): Promise<void> => {
-    setBusy(true)
-    setMessage(`Finish signing in to ${planName} in your browser, then come back here.`)
+    setMessage(`Finish signing in to ${planName} in its own window.`)
+    setOk(false)
+    let row: AiAccount
     try {
-      const row = await ensure()
+      row = await ensure()
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : 'Could not save this account.')
+      return
+    }
+    setSigningIn(row.id)
+    useSignIn.getState().start(row.id)
+    try {
       const result = await agent.settings.accounts.signIn(row.id)
       setOk(result.ok)
       setMessage(result.message)
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : 'The sign-in did not finish.')
     } finally {
-      setBusy(false)
+      useSignIn.getState().done(row.id)
+      setSigningIn(null)
     }
   }
 
@@ -385,12 +426,20 @@ export function AccountDialog({ account, onClose }: { account?: AiAccount; onClo
           <p className="small" style={{ margin: 0 }}>
             Runs on the {planName} plan you already pay for, signed in once on this computer. No key and no extra bill.
           </p>
+          {signInRow?.signIn === undefined ? null : (
+            <SignInBox
+              kind={signInRow.kind}
+              signIn={signInRow.signIn}
+              onPaste={(code) => void agent.settings.accounts.signInCode(signInRow.id, code)}
+              onCancel={() => void agent.settings.accounts.cancelSignIn(signInRow.id)}
+            />
+          )}
           <div className="ob-keyrow">
             <Button variant="tonal" size="sm" disabled={busy} onClick={() => void checkPlan()}>
               {busy ? 'Checking...' : 'Check'}
             </Button>
-            <Button variant="text" size="sm" disabled={busy} onClick={() => void signIn()}>
-              Sign in to {planName}
+            <Button variant="text" size="sm" disabled={busy || signingIn !== null} onClick={() => void signIn()}>
+              {signingIn === null ? `Sign in to ${planName}` : 'Signing in...'}
             </Button>
           </div>
           {message !== '' ? (
@@ -422,35 +471,47 @@ function resetsIn(at: number | null): string {
   return hours < 48 ? `resets in ${hours} h` : `resets in ${Math.round(hours / 24)} days`
 }
 
-/** Who a plan account is signed in as, its plan, and how much of each limit is used (labels from the plan itself). */
-export function PlanStatus({
+/**
+ * What an account's row says under its name, for every kind of account: who it is signed in as, what its plan's limits
+ * are, or - when it is not usable - exactly what is wrong and the one control that fixes it. A running sign-in takes the
+ * whole row (address, one-time code or the code to paste, and Cancel) so the card is never dead while it waits.
+ */
+export function AccountState({
+  account,
   status,
+  busy = false,
   onPaste,
   onCancel,
+  onSaveKey,
+  onUseCode,
 }: {
+  account: AiAccount
   status: AiAccountStatus | undefined
+  busy?: boolean
   onPaste?: (code: string) => void
   onCancel?: () => void
+  /** Saves a key for THIS account and checks it at once; resolves with what the check said. */
+  onSaveKey?: (key: string) => Promise<{ ok: boolean; message: string }>
+  /** The same sign-in without opening a window: the address is shown and the person uses their own browser. */
+  onUseCode?: () => void
 }): JSX.Element | null {
-  if (status === undefined) return null
+  const view = accountView(account, status)
+  const running = status?.signIn
+  if (running !== undefined) {
+    return (
+      <div className="ai-plan-status">
+        <SignInBox kind={account.kind} signIn={running} onPaste={onPaste} onCancel={onCancel} />
+      </div>
+    )
+  }
+  if (account.kind !== 'api' && status === undefined) return null
   return (
     <div className="ai-plan-status">
-      {status.signIn === undefined ? null : <SignInBox kind={status.kind} signIn={status.signIn} onPaste={onPaste} onCancel={onCancel} />}
       <div className="ai-who">
-        {status.signedIn ? (
-          <>
-            <span className="ai-email">{status.email === '' ? 'Signed in' : status.email}</span>
-            {status.plan === '' ? null : <Pill tone="ok">{status.plan}</Pill>}
-            {status.limited ? <Pill tone="mute">At its limit</Pill> : null}
-          </>
-        ) : (
-          <span className="ai-email muted">Not signed in. Use Change, then Sign in.</span>
-        )}
-        {status.sharedLogin ? <span className="small muted">this computer&apos;s own login</span> : null}
+        <span className="ai-state">{view.line}</span>
+        {status?.sharedLogin === true ? <span className="small muted">this computer&apos;s own login</span> : null}
       </div>
-      {status.usage.length === 0 ? (
-        status.signedIn ? <span className="small muted">Usage shows after the first message on this account.</span> : null
-      ) : (
+      {status !== undefined && status.usage.length > 0 ? (
         <div className="ai-bars">
           {status.usage.map((window) => (
             <div className="ai-bar" key={window.label}>
@@ -466,7 +527,72 @@ export function PlanStatus({
             </div>
           ))}
         </div>
-      )}
+      ) : null}
+      {view.wantsKey ? <KeyField account={account} busy={busy} onSaveKey={onSaveKey} /> : null}
+      {account.kind !== 'api' && view.action === 'sign-in' && onUseCode !== undefined ? (
+        <div>
+          <Button variant="text" size="sm" disabled={busy} onClick={onUseCode}>
+            Sign in with a code instead
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * The key field for an API-key account, in its own row (11 Dec 2026). An account with no key had no path but the Change
+ * dialog; a key the provider refused looked like a saved one. Paste, save and check happen here.
+ */
+function KeyField({
+  account,
+  busy,
+  onSaveKey,
+}: {
+  account: AiAccount
+  busy: boolean
+  onSaveKey?: (key: string) => Promise<{ ok: boolean; message: string }>
+}): JSX.Element {
+  const [key, setKey] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [said, setSaid] = useState<{ ok: boolean; message: string } | null>(null)
+  const save = async (): Promise<void> => {
+    const text = key.trim()
+    if (text === '' || onSaveKey === undefined) return
+    setSaving(true)
+    setSaid(null)
+    try {
+      const result = await onSaveKey(text)
+      setSaid(result)
+      if (result.ok) setKey('')
+    } catch (cause) {
+      setSaid({ ok: false, message: cause instanceof Error ? cause.message : 'Could not save that key.' })
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="ai-key">
+      <Field
+        label="API key"
+        type="password"
+        revealable
+        revealLabel="key"
+        value={key}
+        onChange={(value) => {
+          setKey(value)
+          setSaid(null)
+        }}
+        placeholder={account.hasKey ? 'Paste a new key' : 'Paste your key'}
+        autoComplete="off"
+        disabled={busy || saving}
+        error={said !== null && !said.ok ? said.message : ''}
+        ok={said !== null && said.ok ? said.message : ''}
+        onEnter={() => void save()}
+      />
+      <Button variant="tonal" size="sm" disabled={busy || saving || key.trim() === ''} onClick={() => void save()}>
+        {saving ? 'Saving...' : 'Save and check'}
+      </Button>
     </div>
   )
 }
@@ -555,9 +681,10 @@ export function FailoverCard({ settings, accounts, onChange }: { settings: Param
 
 /**
  * A sign-in that is running for this account: the address to open and the code to enter. Codex shows a one-time code;
- * Claude's page shows a code that is pasted back here. The address also opens in the app's own private window.
+ * Claude's page shows a code that is pasted back here. Shown from the moment the sign-in starts, so the row says what it
+ * is waiting for instead of looking dead while the engine prints its address.
  */
-function SignInBox({
+export function SignInBox({
   kind,
   signIn,
   onPaste,
@@ -569,18 +696,26 @@ function SignInBox({
   onCancel?: () => void
 }): JSX.Element {
   const [pasted, setPasted] = useState('')
+  const waiting = signIn.url === ''
+  const name = kind === 'codex' ? 'ChatGPT' : 'Claude'
   return (
-    <div className="ai-signin" role="group" aria-label="Sign in">
-      <b>{kind === 'codex' ? 'Sign in to ChatGPT' : 'Sign in to Claude'}</b>
+    <div className="ai-signin" role="group" aria-label={`Signing in to ${name}`}>
+      <b>Signing in to {name}</b>
       <span className="small muted">
-        {kind === 'codex'
-          ? 'Open the address in any browser signed in to the right account, and enter this code.'
-          : 'Open the address, sign in to the right account, then paste the code the page shows.'}
+        {waiting
+          ? 'Waiting for the sign-in page. This takes a few seconds.'
+          : kind === 'api'
+            ? 'Open the address and sign in.'
+            : kind === 'codex'
+              ? 'The page is open in its own window. Enter this code there, or open the address yourself.'
+              : 'The page is open in its own window. Sign in there, then paste the code it shows below.'}
       </span>
-      <div className="ai-signin-url">
-        <code>{signIn.url}</code>
-        <CopyButton text={signIn.url} label="Copy address" />
-      </div>
+      {waiting ? null : (
+        <div className="ai-signin-url">
+          <code>{signIn.url}</code>
+          <CopyButton text={signIn.url} label="Copy address" />
+        </div>
+      )}
       {kind === 'codex' && signIn.code !== '' ? (
         <div className="ai-signin-code">
           <span aria-label="One-time code">{signIn.code}</span>

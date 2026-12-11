@@ -210,6 +210,12 @@ export interface OffloadDeps {
   capacity: () => NodeCapacity
   /** Settings helpersRunOn: best, here, or a device id. */
   mode: () => string
+  /**
+   * The AI account the main chat is set to (resolved pick id). A brain that cannot run it (its plan is not signed in
+   * there, its key is not there) must not hold the main chat: the talk goes to a device that can, so ONE sign-in
+   * serves every linked device instead of each machine signing in on its own (11 Dec 2026). '' = no pick: any account.
+   */
+  mainAccount?: () => string
   /** One message for this brain. False: not ready for it yet (its rows have not arrived), try again later. */
   handle: (msg: JobRow) => Promise<boolean>
   now?: () => number
@@ -357,7 +363,12 @@ export class Offload {
     const node = (await this.rows('node')).find((row) => row.device === id)
     if (node === undefined || this.now() - node.at >= NODE_FRESH_MS) return false
     const capacity = parseCapacity(node.info)
-    return capacity !== null && capacity.mainPost === true && capacity.accounts.length > 0
+    if (capacity === null || capacity.mainPost !== true) return false
+    // The brain must be able to run the account the main chat is set to now (11 Dec 2026): a server with no plan
+    // login must not hold the main chat while the computer that has the login is right there.
+    const wanted = this.deps.mainAccount?.() ?? ''
+    if (wanted === '') return capacity.accounts.length > 0
+    return capacity.accounts.includes(wanted)
   }
 
   /** Handles the messages waiting for this brain, oldest first. */

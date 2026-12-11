@@ -73,6 +73,14 @@ const GROUPS = {
   quicklive: [['quick-live', '?demo=1', '#/quick-window', [[D, 'light'], [D, 'dark']], null, quickLiveFlow]],
   // The commands the agent ran: folded rows, then the step opened with one run disclosed (long output folded).
   runs: [['runs-open', '?demo=1', '#/chat', DESK, null, runsFlow]],
+  // The signed-out sign-in proof (11 Dec 2026): a signed-out Claude plan, a running sign-in for each hand-off (Claude's
+  // pasted code, Codex's device code) and the API-key rows (no key, and a key the provider refused).
+  signin: [
+    ['signin-claude', '?demo=signin', '#/settings', FULL, null, accountsFlow],
+    ['signin-codex', '?demo=signin2', '#/settings', FULL, null, accountsFlow],
+  ],
+  // A Vault ref in chat (ui/VaultChip.tsx): the chip, then the value it shows on one press.
+  vault: [['vault-chip', '?demo=1', '#/chat', [[D, 'light'], [D, 'dark'], [P, 'light'], [P, 'dark']], null, vaultFlow]],
   data: [
     ['home-empty', '?demo=empty', '#/home', DESK], ['tasks-empty', '?demo=empty', '#/tasks', DESK], ['memory-empty', '?demo=empty', '#/memory', DESK], ['routines-empty', '?demo=empty', '#/routines', DESK],
     ['home-big', '?demo=big', '#/home', DESK], ['tasks-big', '?demo=big', '#/tasks', DESK], ['memory-big', '?demo=big', '#/memory', DESK], ['routines-big', '?demo=big', '#/routines', DESK],
@@ -135,7 +143,67 @@ async function runsFlow(page, tag, vp, theme) {
   await page.waitForTimeout(200)
 }
 
+// A Vault ref in a chat message: the chip as it reads, then pressed once, showing the value beside it.
+async function vaultFlow(page, tag, vp, theme) {
+  const chip = page.locator('.vc-chip').first()
+  await chip.waitFor({ timeout: 5000 })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.vc-chip')
+    return el !== null && el.getAttribute('disabled') === null && (el.textContent ?? '').trim() !== ''
+  }, { timeout: 5000 })
+  // The message the chip is in, centred: the thread opens at the bottom, where this one is not.
+  await page.evaluate(() => {
+    const chip = document.querySelector('.vc')
+    const msg = chip?.closest('.a-msg') ?? chip?.closest('p') ?? chip
+    msg?.scrollIntoView({ block: 'center' })
+  })
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: path.join(outDir, `vault-chip-hidden-${vp.w}-${theme}.png`) })
+  await chip.click()
+  await page.locator('.vc-val').first().waitFor({ timeout: 5000 })
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: path.join(outDir, `vault-chip-shown-${vp.w}-${theme}.png`) })
+  // The second one names a field, so its chip reads "name - field": pressed too, so both are on one shot.
+  const second = page.locator('.vc-chip').nth(1)
+  await second.click()
+  await page.locator('.vc-val').nth(1).waitFor({ timeout: 5000 })
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: path.join(outDir, `vault-chip-shown-both-${vp.w}-${theme}.png`) })
+}
+
 const IGNORE_REQ = /fonts\.(googleapis|gstatic)\.com/
+
+// Brings the AI accounts up under the header, so the shot is the rows themselves and not the top of Settings. Then the
+// API-key rows on their own: one with no key (its field is the fix) and one whose key the provider refused.
+async function accountsFlow(page, tag, vp, theme) {
+  const rowWith = (label) =>
+    page.evaluate((text) => {
+      const rows = [...document.querySelectorAll('#set-account .srow')]
+      const row = rows.find((each) => each.querySelector('.rt > b')?.textContent?.trim() === text)
+      row?.scrollIntoView({ block: 'start' })
+    }, label)
+  await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('#set-account .srow')]
+    const first = rows.find((row) => row.querySelector('.pill'))
+    first?.scrollIntoView({ block: 'start' })
+  })
+  await page.waitForTimeout(400)
+  for (const [label, file] of [
+    ['OpenCode Go', 'signin-api-nokey'],
+    ['Anthropic', 'signin-api-refused'],
+  ]) {
+    await rowWith(label)
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: path.join(outDir, `${file}-${vp.w}-${theme}.png`) })
+  }
+  // Back to the top of the accounts for the main shot.
+  await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('#set-account .srow')]
+    const first = rows.find((row) => row.querySelector('.pill'))
+    first?.scrollIntoView({ block: 'start' })
+  })
+  await page.waitForTimeout(300)
+}
 
 async function audit(page) {
   return page.evaluate(() => {

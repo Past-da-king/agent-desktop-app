@@ -36,7 +36,9 @@ import { AiPickRows } from '../ui/AiPickRows'
 import { Mascot, MASCOT_ORDER, MASCOTS } from '../ui/Mascot'
 import { Segmented } from '../ui/Segmented'
 import { Switch } from '../ui/Switch'
-import { AccountDialog, FailoverCard, PlanStatus } from './AiAccounts'
+import { accountView } from '../lib/account-state'
+import { useAnySignIn, useSignIn } from '../state/signIn'
+import { AccountDialog, AccountState, FailoverCard } from './AiAccounts'
 import { DevicesSettings } from './Devices'
 import { outcome, waiting } from './GitSettings'
 import { speakText, stopSpeaking, useSpeaker } from '../voice/speaker'
@@ -247,8 +249,14 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
   // Who each plan account is signed in as and how much of its limit is used: on open, after a change, each minute.
   const [planStatus, setPlanStatus] = useState<AiAccountStatus[]>([])
   const [signingIn, setSigningIn] = useState<string | null>(null)
-  const signInActive = signingIn !== null || planStatus.some((each) => each.signIn !== undefined)
+  const [checking, setChecking] = useState<string | null>(null)
+  const [statusTick, setStatusTick] = useState(0)
+  // A sign-in started anywhere in the app (this row, the Change dialog, onboarding) makes every row read fast.
+  const anySigningIn = useAnySignIn()
+  const signInActive = signingIn !== null || anySigningIn || planStatus.some((each) => each.signIn !== undefined)
   const accountKey = accounts.map((account) => `${account.id}:${account.kind}`).join(',')
+  /** Reads the state of every account again now (after a sign-in ends, a key is saved, or a check is made). */
+  const reloadStatus = (): void => setStatusTick((tick) => tick + 1)
   useEffect(() => {
     let alive = true
     const load = (): void => void agent.settings.accounts.status().then((rows) => alive && setPlanStatus(rows)).catch(() => undefined)
@@ -259,19 +267,47 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
       alive = false
       clearInterval(timer)
     }
-  }, [accountKey, adding, editing, signInActive])
+  }, [accountKey, adding, editing, signInActive, statusTick])
 
-  /** Runs the plan's own sign-in for one account: in the app's private window, or just the address and a code. */
+  /**
+   * Runs the plan's own sign-in for one account: in the app's private window, or just the address and a code. One at a
+   * time from here (a second press is ignored, not stacked), and the row is told what happened when it ends.
+   */
   const startSignIn = (account: AiAccount, mode: 'window' | 'code'): void => {
+    if (signingIn !== null || planStatus.find((each) => each.id === account.id)?.signIn !== undefined) return
+    useSignIn.getState().start(account.id)
     setSigningIn(account.id)
     void agent.settings.accounts
       .signIn(account.id, mode)
       .then((result) => toast(result.message))
       .catch(() => toast('The sign-in did not finish. Try again.'))
       .finally(() => {
+        useSignIn.getState().done(account.id)
         setSigningIn(null)
+        reloadStatus()
         put({})
       })
+  }
+
+  /** Saves a key for one API-key account and checks it straight away; the row shows what the check said. */
+  const saveKey = async (account: AiAccount, key: string): Promise<{ ok: boolean; message: string }> => {
+    await agent.settings.accounts.setKey(account.id, key)
+    const result = await agent.settings.accounts.check(account.id)
+    reloadStatus()
+    return result
+  }
+
+  /** One tiny real request on the account: the answer is kept on the row, not only shown in a toast. */
+  const checkAccount = (account: AiAccount): void => {
+    setChecking(account.id)
+    void agent.settings.accounts
+      .check(account.id)
+      .then((result) => {
+        toast(result.message)
+        reloadStatus()
+      })
+      .catch(() => toast('Could not check that account. Try again.'))
+      .finally(() => setChecking(null))
   }
   const planKinds = (['claude', 'codex'] as const).filter((kind) => accounts.filter((account) => account.kind === kind).length > 1)
   const syncLine = status.syncing
@@ -355,18 +391,29 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
       {accounts.length === 0 ? (
         <div className="rowempty">No AI account yet. Add your plan or a key, and your agent can think.</div>
       ) : null}
-      {accounts.map((account) => (
+      {accounts.map((account) => {
+        const state = planStatus.find((each) => each.id === account.id)
+        // One line and one action per account, whatever its kind (renderer/lib/account-state.ts).
+        const view = accountView(account, state)
+        const running = state?.signIn !== undefined
+        return (
         <SettingRow
           key={account.id}
           spec={{ ...row('accounts'), label: account.label, description: kindLine(account) }}
           sub
           below={
             <>
-              {account.kind === 'api' ? null : <PlanStatus
-                  status={planStatus.find((each) => each.id === account.id)}
-                  onPaste={(code) => void agent.settings.accounts.signInCode(account.id, code).then((ok) => !ok && toast('No sign-in is waiting for a code.'))}
-                  onCancel={() => void agent.settings.accounts.cancelSignIn(account.id)}
-                />}
+              <AccountState
+                account={account}
+                status={state}
+                busy={checking === account.id || signingIn === account.id}
+                onPaste={(code) => void agent.settings.accounts.signInCode(account.id, code).then((ok) => (ok ? reloadStatus() : toast('No sign-in is waiting for a code. Start it again from Sign in.')))}
+                onCancel={() => {
+                  void agent.settings.accounts.cancelSignIn(account.id).then(() => reloadStatus())
+                }}
+                onSaveKey={(key) => saveKey(account, key)}
+                onUseCode={() => startSignIn(account, 'code')}
+              />
               <span className="lbl">Pictures</span>
               <Segmented
                 ariaLabel={`Pictures on ${account.label}`}
@@ -381,19 +428,17 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
             </>
           }
         >
-          <Pill tone={account.kind === 'api' ? (account.hasKey ? 'ok' : 'mute') : planStatus.find((each) => each.id === account.id)?.signedIn === false ? 'mute' : 'ok'}>
-            {account.kind === 'api' ? (account.hasKey ? 'Key saved' : 'No key') : planStatus.find((each) => each.id === account.id)?.signedIn === false ? 'Signed out' : 'Plan'}
-          </Pill>
-          {account.kind === 'api' ? null : (
-            <>
-              <Button variant="tonal" size="sm" disabled={signingIn !== null} onClick={() => startSignIn(account, 'window')}>
-                Sign in
-              </Button>
-              <Button variant="text" size="sm" disabled={signingIn !== null} onClick={() => startSignIn(account, 'code')}>
-                Sign in with a code
-              </Button>
-            </>
-          )}
+          {running ? <Pill tone="pri">Signing in</Pill> : <Pill tone={view.tone}>{view.pill}</Pill>}
+          {view.action === 'sign-in' ? (
+            <Button variant="tonal" size="sm" disabled={signingIn !== null || running} onClick={() => startSignIn(account, 'window')}>
+              {view.actionLabel}
+            </Button>
+          ) : null}
+          {view.action === 'check' ? (
+            <Button variant="text" size="sm" disabled={checking === account.id} onClick={() => checkAccount(account)}>
+              {checking === account.id ? 'Checking...' : view.actionLabel}
+            </Button>
+          ) : null}
           <Button variant="text" size="sm" onClick={() => setEditing(account)}>
             Change
           </Button>
@@ -420,7 +465,8 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
             </Button>
           )}
         </SettingRow>
-      ))}
+        )
+      })}
       <div className="divider" />
       <SettingRow spec={row('ai')} />
       {settings === null ? null : (

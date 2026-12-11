@@ -119,7 +119,9 @@ describe('R1: the first decision on a card wins', () => {
     await waitFor(async () => (fake?.requests.length ?? 0) >= 1)
     first.runner.dispose()
     const second = makeRunner(first.store)
-    await second.runner.decide(id, 'approve', 'phone')
+    // 11 Dec 2026: the same decision pressed again later, or from another device, is said out loud now (it used to
+    // resolve quietly, which is what made a press look dead), and it still starts nothing more.
+    await expect(second.runner.decide(id, 'approve', 'phone')).rejects.toThrow(/already decided: approve by desktop/)
     await expect(second.runner.decide(id, 'decline', 'phone')).rejects.toThrow(/already decided/)
     await quiet()
     expect(fake.requests).toHaveLength(1)
