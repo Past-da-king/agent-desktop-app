@@ -181,12 +181,14 @@ export function VaultChip({ itemRef, field = null, text, label }: VaultChipProps
         <span className="vc-n">{name}</span>
       </button>
       {value !== null ? (
-        <>
+        // The value and its Copy are one box, so they wrap to the next line together and the value never breaks in
+        // the middle of a token, at 390 as at 1440 (11 Dec 2026).
+        <span className="vc-box">
           <code className="vc-val">{value}</code>
           <button type="button" className="vc-copy" onClick={() => void copy()} aria-label={`Copy ${name}`} title={copied ? 'Copied' : `Copy ${name}`}>
             <Icon name={copied ? 'check' : 'copy'} size={15} />
           </button>
-        </>
+        </span>
       ) : null}
       {note !== '' ? <span className="vc-note">{note}</span> : null}
       {value === null && item !== null && item !== undefined && item.fields.length === 0 ? <span className="vc-note">No value saved</span> : null}
