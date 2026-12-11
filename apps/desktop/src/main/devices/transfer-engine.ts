@@ -618,7 +618,9 @@ export class TransferEngine implements TransferQueue {
         // that hop carries each chunk as its own request, reorders them and drops the socket when several arrive
         // together, and a receiver that takes its indices strictly then loses the wave (11 Dec 2026, the APK to the
         // phone). Its own answers are what makes the file go at all, so they are never guessed.
-        const hop = link.direct?.(record.to) === false ? 1 : window
+        // Three at a time across a relay hop: a receiver that keeps every index whatever order it arrives in (0.15.120
+        // on the phone, 0.2.185 on a computer) takes them, and three do not hang the hop up the way eight did.
+        const hop = link.direct?.(record.to) === false ? Math.min(3, window) : window
         const width = oneAtATime ? 1 : hop
         let failure = ''
         /** A failure a person must see: no retry will fix it (a wrong size, a hash, impossible progress). */
