@@ -116,6 +116,9 @@ export function makeTransferLink(deps: TransferLinkDeps): TransferLink {
     versionOf(target: string): string | null {
       return deps.versionOf?.(target) ?? null
     },
+    direct(target: string): boolean {
+      return target === deps.selfId() || deps.host.isConnected(target)
+    },
   }
 }
 

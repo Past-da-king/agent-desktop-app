@@ -93,6 +93,9 @@ export interface TransferLink {
   tools?(target: string): string[] | null
   /** The app version that device reported (its hello), for a reason a person can act on. */
   versionOf?(target: string): string | null
+  /** True when the device is connected to THIS node (a wave of eight then costs one link); false when it is reached
+   *  through another node, where every chunk is its own HTTP request and eight at once hang the hop up. */
+  direct?(target: string): boolean
 }
 
 export interface TransferEngineDeps {
@@ -599,7 +602,13 @@ export class TransferEngine implements TransferQueue {
       // Several chunks in flight at once: a phone answers one in about three seconds on a relayed link, so one at a
       // time was 13 minutes for 52 MB. The receiver keeps each index once, so a wave costs no correctness.
       const window = Math.max(1, this.deps.window ?? TRANSFER_WINDOW)
+      /** A receiver that takes its indices strictly drops a wave that overtook itself: carry on one chunk at a time. */
+      let oneAtATime = false
       for (;;) {
+        // A device this node holds directly takes a wave; one reached through another node gets two at a time, because
+        // the hop carries each chunk as its own request and drops the socket when eight arrive together.
+        const hop = link.direct?.(record.to) === false ? Math.min(2, window) : window
+        const width = oneAtATime ? 1 : hop
         let failure = ''
         /** A failure a person must see: no retry will fix it (a wrong size, a hash, impossible progress). */
         let fatal = ''
@@ -655,9 +664,29 @@ export class TransferEngine implements TransferQueue {
           // waves come back out of order.
           if (reply.nextIndex > top) top = reply.nextIndex
         }
+        // Index 0 carries the whole file's name, size, sha256 and count: a receiver cannot take any other index before
+        // it, so it goes on its own and the waves follow (11 Dec 2026, the 50 MB relay test).
+        if (record.nextIndex === 0 && sent === 0 && record.total > 1 && failure === '' && fatal === '' && !received) {
+          sent = 1
+          await one(0)
+          if (fatal !== '' || failure !== '') {
+            // handled below, by the failure path
+          } else if (received) {
+            record.nextIndex = record.total
+            record.bytes = record.size
+            record.status = 'delivered'
+            record.reason = ''
+            await this.moved(record)
+            return
+          } else {
+            record.nextIndex = top
+            record.bytes = Math.min(record.size, top * record.chunkSize)
+            await this.moved(record)
+          }
+        }
         while (record.nextIndex < record.total && failure === '' && fatal === '' && !received) {
           const wave: Array<Promise<void>> = []
-          for (let at = sent; at < record.total && at - record.nextIndex < window; at += 1) {
+          for (let at = sent; at < record.total && at - record.nextIndex < width; at += 1) {
             sent = at + 1
             wave.push(one(at))
           }
@@ -675,16 +704,17 @@ export class TransferEngine implements TransferQueue {
           }
           if (fatal !== '' || failure !== '') break
           if (top <= before) {
-            // A whole wave at the receiver and no progress: it did not take those chunks (it already holds that point,
-            // or refused them). Say so rather than counting progress that did not happen.
+            // A whole wave at the receiver and no progress: it takes its indices strictly (a phone does), so the chunks
+            // that overtook each other were dropped. Carry on one at a time from where it says it is, which always
+            // works, instead of failing a transfer that is only out of order.
             record.attempts += 1
-            if (record.attempts < 3) {
+            if (record.attempts <= 3) {
               sent = record.nextIndex
-              await this.backoff(record.attempts)
+              oneAtATime = true
               continue
             }
             record.status = 'failed'
-            record.reason = `The other device did not take chunks ${before} to ${sent - 1} again.`
+            record.reason = `The other device did not take chunks ${before} to ${sent - 1}, even one at a time.`
             await this.save(record)
             return
           }
