@@ -599,6 +599,14 @@ export function demoRows(): SeedResult['rows'] {
         by: 'Airline comparison',
       }),
     },
+    // A key it used without showing it: the ref reads as the item's name, and one press shows the value once.
+    {
+      id: 'c9v',
+      createdAt: now - 42_000,
+      kind: 'agent',
+      text: "The fare feed wants its key, so I used [vault:claude-account]. For the seat map I signed in and put in the [vault:skyhop-login.totp] code.",
+      meta: '{}',
+    },
     // Commands, code and files the agent ran, each opening to what it wrote and what came back.
     ...runsDemo(now),
     // Answers drawn as cards (OpenUI), the way the agent writes them.
