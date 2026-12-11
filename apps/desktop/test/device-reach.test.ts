@@ -10,10 +10,12 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { DEFAULT_SETTINGS, type DeviceCommandRow, type DeviceRow, type Tool, type ToolContext } from '@agent/core'
+import { DEFAULT_SETTINGS, type DeviceCommandRow, type DeviceRow, type JsonObject, type Tool, type ToolContext } from '@agent/core'
 
 import { Store } from '../src/main/db'
 import { DEFAULT_SHARE, DeviceToolHost } from '../src/main/devices/device-tool-host'
+import { TransferEngine } from '../src/main/devices/transfer-engine'
+import { makeTransferLink } from '../src/main/devices/transfer-link'
 import { DeviceToolHub, DeviceToolRunner, toolPayload } from '../src/main/devices/device-tools'
 import { HandlerRegistry } from '../src/main/devices/registry'
 import { DevicesService } from '../src/main/devices/service'
@@ -58,7 +60,7 @@ function minutesAgo(minutes: number): { at: number; hhmm: string } {
 /** A transfer queue that only records: the node path must never use it. */
 function queue(): { calls: string[]; sender: never } {
   const calls: string[] = []
-  return { calls, sender: { enqueue: async (_path: string, target: string) => { calls.push(target); return { id: 'transfer-1' } }, tick: async () => undefined } as never }
+  return { calls, sender: { enqueue: async (path: string, target: string) => { calls.push(target); return { id: 'transfer-1', size: 4 } }, tick: async () => undefined } as never }
 }
 
 // ---- the PC's own tools, lent once ----
@@ -73,11 +75,11 @@ describe('a computer lends its tools to the brain', () => {
       shared: () => shared,
       inbox: tempDir(),
     })
-    expect(host.catalogue().map((t) => [t.name, t.group])).toEqual([['files_move', 'files'], ['file_send', 'files'], ['file_receive', 'files']])
+    expect(host.catalogue().map((t) => [t.name, t.group])).toEqual([['files_move', 'files'], ['file_send', 'files'], ['file_receive', 'files'], ['receive_file', 'files'], ['transfer_serve', 'files']])
     expect(host.catalogue()[0]?.description).toHaveLength(600)
     // Working in his programs goes with the shell switch: off until he lends it.
     shared = { ...shared, shell: true }
-    expect(host.catalogue().map((t) => t.name)).toEqual(['files_move', 'screen_read', 'shell_run', 'file_send', 'file_receive'])
+    expect(host.catalogue().map((t) => t.name)).toEqual(['files_move', 'screen_read', 'shell_run', 'file_send', 'file_receive', 'receive_file', 'transfer_serve'])
   })
 
   it('runs one command once when it arrives over the link and as a synced row', async () => {
@@ -274,22 +276,23 @@ describe('the brain reaching his PC and phone', () => {
     expect((await alone.hub.list()).find((d) => d.id === 'dev_phone')?.state).toMatch(/^offline since/)
   })
 
-  it('send_file to the PC goes over its link in one step and says where it landed there', async () => {
+  it('send_file to the PC goes through the same transfer queue as every other device', async () => {
     const { hub, host, store, transfers } = await hubWith()
     host.connected.add('dev_pc')
     host.facts.set('dev_pc', { ...facts('DESKTOP-MSHPVRG', { platform: 'windows' }), tools: PC_TOOLS })
     const got: Array<Record<string, unknown>> = []
     pcAnswers(host, (tool, args) => {
       got.push({ tool, ...args })
-      return { ok: true, value: { type: 'file', path: 'C:\\Users\\past9\\AppData\\Roaming\\Agent\\attachments\\received\\report.pdf', size: 5 } }
+      return { ok: true, value: { status: 'received', bytes: 5, path: 'C:\\received\\report.pdf' } }
     })
     const file = join(tempDir(), 'report.pdf')
     writeFileSync(file, 'hello')
     const out = await hub.sendFile(file, 'DESKTOP-MSHPVRG', '', 'main')
-    expect(out).toMatchObject({ ok: true, state: 'done' })
-    expect(out.text).toBe('Sent report.pdf to DESKTOP-MSHPVRG: it is at C:\\Users\\past9\\AppData\\Roaming\\Agent\\attachments\\received\\report.pdf there.')
-    expect(got).toEqual([{ tool: 'file_receive', name: 'report.pdf', data: Buffer.from('hello').toString('base64') }])
-    expect(transfers.calls).toEqual([])
+    // ONE path: the same queue a phone uses (no second one-shot protocol for computers), and the agent gets its id.
+    expect(out).toMatchObject({ ok: true, state: 'waiting' })
+    expect(out.text).toContain('Transfer transfer-1')
+    expect(transfers.calls).toEqual(['dev_pc'])
+    expect(got).toEqual([])
     // Never a replicated command row carrying the bytes.
     expect(await store.list('device_command')).toEqual([])
   })
@@ -300,8 +303,11 @@ describe('the brain reaching his PC and phone', () => {
     const file = join(tempDir(), 'report.pdf')
     writeFileSync(file, 'hello')
     const out = await hub.sendFile(file, 'DESKTOP-MSHPVRG', '', 'main')
-    expect(out.ok).toBe(false)
-    expect(out.text).toBe(`DESKTOP-MSHPVRG is offline since ${away.hhmm}${dayNote(away.at)}, so report.pdf was not sent. It stays at ${file}; send it again when DESKTOP-MSHPVRG is back.`)
+    // Queued, but never a bare "queued": it says the device is away, that the file is kept here, and when it gives up.
+    expect(out.ok).toBe(true)
+    expect(out.text).toContain(`DESKTOP-MSHPVRG is offline since ${away.hhmm}${dayNote(away.at)}`)
+    expect(out.text).toContain('gives up with a reason after 30 minutes')
+    expect(out.text).toContain('transfer transfer-1')
   })
 
   it('send_file to the phone still goes through the transfer queue, from the agent tool too', async () => {
@@ -317,7 +323,10 @@ describe('the brain reaching his PC and phone', () => {
     })
     const file = join(tempDir(), 'photo.jpg')
     writeFileSync(file, 'jpg')
-    expect(await toolNamed(tools, 'send_file').run({ path: file, device: 'A35' }, testContext())).toBe('Transfer transfer-1: queued for A35. Use transfer_status to check progress.')
+    const said = await toolNamed(tools, 'send_file').run({ path: file, device: 'A35' }, testContext())
+    // The phone is not connected in this fixture, so the answer says exactly that and still queues the file.
+    expect(said).toContain('A35 is offline since')
+    expect(said).toContain('transfer transfer-1')
     expect(transfers.calls).toEqual(['dev_phone'])
   })
 
@@ -398,11 +407,25 @@ describe('end to end: the server reaches the PC over the PC\'s own link', () => 
     await waitFor(() => server.service.host().factsOf(pcId) !== null, 15_000)
 
     const imageDir = join(server.dir, 'attachments', 'from-devices')
+    // The real transfer engine over this very link: a push to the PC is chunked and checked, not a fake queue.
+    const transfersDir = join(server.dir, 'file-transfers')
+    const engine = new TransferEngine({
+      directory: transfersDir,
+      selfId: () => server.service.identity.nodeId,
+      link: () => makeTransferLink({
+        host: server.service.host(),
+        callConnected: (target, tool, args) => hub.callEphemeral(target, tool, args as JsonObject),
+        callSelf: async () => { throw new Error('not used here') },
+        peers: async () => [],
+        pass: () => 'test-pass',
+        selfId: () => server.service.identity.nodeId,
+      }),
+    })
     const hub = new DeviceToolHub({
       store: server.store,
       selfId: () => server.service.identity.nodeId,
       noteBack: () => undefined,
-      transfers: () => queue().sender,
+      transfers: () => engine,
       imageDir,
       tickMs: 200,
       waitMs: 15_000,
@@ -422,9 +445,18 @@ describe('end to end: the server reaches the PC over the PC\'s own link', () => 
     const report = join(tempDir(), 'report.txt')
     writeFileSync(report, 'for the PC')
     const pushed = await hub.sendFile(report, 'DESKTOP-MSHPVRG', '', 'main')
-    expect(pushed).toMatchObject({ ok: true, state: 'done' })
+    expect(pushed).toMatchObject({ ok: true, state: 'waiting' })
+    const transferId = /transfer ([0-9a-f-]{36})/i.exec(pushed.text)?.[1] ?? ''
+    for (let i = 0; i < 60 && transferId !== ''; i++) {
+      await engine.tick()
+      if ((await engine.get(transferId)).status === 'delivered') break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    // It landed on the PC, byte for byte, and the record says where.
+    const finished = await engine.get(transferId)
+    expect(finished.reason, finished.status).toBe('')
     expect(readFileSync(join(pc.dir, 'received', 'report.txt'), 'utf8')).toBe('for the PC')
-    expect(pushed.text).toContain(join(pc.dir, 'received', 'report.txt'))
+    expect((await engine.get(transferId)).savedTo).toContain('report.txt')
 
     // The PC goes away: the next call says so at once instead of waiting.
     await pc.service.setEnabled(false)

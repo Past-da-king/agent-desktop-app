@@ -1,342 +1,258 @@
+/**
+ * The ONE file transfer (devices/transfer-engine.ts): chunk frames over a link, resumable by index, idempotent by
+ * transfer id, both directions, expiry with a reason, and a restart carrying on where it stopped.
+ */
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { facts, startTestHost } from './devices-host'
-import { Store } from '../src/main/db'
-import { DeviceToolHub } from '../src/main/devices/device-tools'
-import type { DeviceTool } from '../src/main/devices/types'
+
+import { TransferInbox, TransferSource, chunkCount, sha256OfFile, type TransferChunk } from '../src/main/devices/file-transfer'
+import { TransferEngine, describeTransfer, type TransferLink, type TransferRecord } from '../src/main/devices/transfer-engine'
 import { waitFor } from '../../../packages/core/test/helpers'
-import { TransferRelay, registerTransferRelayRoutes } from '../src/main/devices/transfer-relay'
-import { TransferSender } from '../src/main/devices/transfer-sender'
-import { TransferInbox, TransferStore } from '../src/main/devices/file-transfer'
 
 const dirs: string[] = []
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }) })
-
-it('persists a queued file transfer across store restarts', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-test-'))
+async function scratch(name: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), name))
   dirs.push(dir)
-  const source = join(dir, 'source')
-  await writeFile(source, 'hello')
-  const store = new TransferStore(join(dir, 'inbox'))
-  const transfer = await store.create(source, 'phone', 'report.txt')
-  expect(transfer).toMatchObject({ target: 'phone', name: 'report.txt', size: 5, nextIndex: 0, status: 'queued' })
-  expect(transfer.sha256).toBe('2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824')
-  const resumed = new TransferStore(join(dir, 'inbox'))
-  expect(await resumed.get(transfer.id)).toEqual(transfer)
-  expect(await readFile(source, 'utf8')).toBe('hello')
-})
+  return dir
+}
 
-it('resumes a 50 MB relay after the link drops and delivers identical bytes', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-large-'))
-  dirs.push(dir)
-  const source = join(dir, 'source')
-  const bytes = Buffer.alloc(50 * 1024 * 1024)
-  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251
-  await writeFile(source, bytes)
-  const store = new TransferStore(join(dir, 'sender'))
-  const transfer = await store.create(source, 'phone', 'large.bin')
-  const chunks = new Map<number, Buffer>()
-  let fail = true
-  const remote = async (chunk: { transferId: string; index: number; dataBase64: string }) => {
-    if (chunk.index === 7 && fail) { fail = false; throw new Error('link dropped') }
-    chunks.set(chunk.index, Buffer.from(chunk.dataBase64, 'base64'))
-    return { status: 'partial' as const, nextIndex: chunk.index + 1 }
+/** A device at the other end: an inbox for what is pushed to it, and real files it serves for a pull. */
+class Peer {
+  readonly inbox: TransferInbox
+  readonly source = new TransferSource()
+  /** Chunks that arrive, by index, so a test can drop the link and see what was kept. */
+  readonly kept = new Map<number, Buffer>()
+  drops = 0
+  down = false
+  constructor(readonly directory: string) {
+    this.inbox = new TransferInbox(join(directory, 'in'))
   }
-  await expect(store.send(transfer.id, remote)).rejects.toThrow('link dropped')
-  expect((await store.get(transfer.id)).nextIndex).toBe(7)
-  const resumed = new TransferStore(join(dir, 'sender'))
-  await resumed.send(transfer.id, remote)
-  expect(createHash('sha256').update(Buffer.concat([...chunks.values()])).digest('hex')).toBe(transfer.sha256)
-})
 
-it('stores chunks in the second node inbox, resumes and rejects corrupted bytes', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-inbox-'))
-  dirs.push(dir)
+  async call(tool: string, args: Record<string, unknown>): Promise<unknown> {
+    if (this.down) throw new Error('link down')
+    if (tool === 'receive_file') {
+      const chunk = args as unknown as TransferChunk
+      if (this.blockAt !== null && chunk.index === this.blockAt && !this.healed) throw new Error('link dropped')
+      return this.inbox.accept(chunk, async (name) => {
+        await mkdir(join(this.directory, 'received'), { recursive: true })
+        const path = join(this.directory, 'received', name)
+        return path
+      })
+    }
+    if (tool === 'transfer_serve') {
+      return this.source.read(String(args['path']), Number(args['index']))
+    }
+    throw new Error('unknown tool ' + tool)
+  }
+}
+
+function linkTo(peer: Peer): TransferLink {
+  return {
+    can: () => !peer.down,
+    call: (target, tool, args) => peer.call(tool, args),
+    name: () => 'the phone',
+  }
+}
+
+function bytesOf(size: number): Buffer {
+  const bytes = Buffer.alloc(size)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + (i >> 8)) % 251
+  return bytes
+}
+
+it('a chunk stored twice is kept once, and the file is checked against its sha256', async () => {
+  const dir = await scratch('agent-inbox-')
   const inbox = new TransferInbox(dir)
-  const id = '11111111-1111-4111-8111-111111111111'
-  const first = { transferId: id, index: 0, name: 'a.txt', size: 5, sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', total: 2, dataBase64: Buffer.from('hel').toString('base64') }
-  expect(await inbox.receive(first)).toEqual({ status: 'partial', nextIndex: 1 })
-  expect(await new TransferInbox(dir).receive(first)).toEqual({ status: 'partial', nextIndex: 1 })
-  expect(await inbox.receive({ transferId: id, index: 1, dataBase64: Buffer.from('xx').toString('base64') })).toEqual({ status: 'hash_mismatch' })
+  const bytes = bytesOf(600 * 1024)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const total = chunkCount(bytes.length)
+  expect(total).toBe(3)
+  const first = await inbox.receive({ transferId: '11111111-1111-4111-8111-111111111111', index: 0, name: 'a.bin', size: bytes.length, sha256, total, dataBase64: bytes.subarray(0, 262144).toString('base64') })
+  expect(first).toMatchObject({ status: 'partial', nextIndex: 1, bytes: 262144 })
+  // The same chunk again (its answer was lost): stored once, progress unchanged.
+  expect(await inbox.receive({ transferId: '11111111-1111-4111-8111-111111111111', index: 0, dataBase64: bytes.subarray(0, 262144).toString('base64') })).toMatchObject({ status: 'partial', nextIndex: 1, bytes: 262144 })
+  await inbox.receive({ transferId: '11111111-1111-4111-8111-111111111111', index: 1, dataBase64: bytes.subarray(262144, 524288).toString('base64') })
+  const done = await inbox.receive({ transferId: '11111111-1111-4111-8111-111111111111', index: 2, dataBase64: bytes.subarray(524288).toString('base64') })
+  expect(done).toMatchObject({ status: 'received', bytes: bytes.length })
 })
 
-it('relays a file through a second inbox to a fake phone after a dropped link', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-two-node-'))
-  dirs.push(dir)
-  const source = join(dir, 'source')
-  await writeFile(source, Buffer.alloc(2 * 1024 * 1024 + 10, 37))
-  const sender = new TransferStore(join(dir, 'sender'))
-  const relay = new TransferInbox(join(dir, 'relay'))
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const row = await sender.create(source, 'phone', 'test.dat')
-  let dropped = false
-  const transport = async (chunk: Parameters<TransferInbox['receive']>[0]) => {
-    if (!dropped && chunk.index === 2) { dropped = true; throw new Error('disconnected') }
-    const ack = await relay.receive(chunk)
-    if (ack.status !== 'received') return ack
-    let phoneResult: Awaited<ReturnType<TransferInbox['receive']>> = { status: 'partial', nextIndex: 0 }
-    for (let index = 0; index < Math.ceil(row.size / row.chunkSize); index++) {
-      const dataBase64 = (await readFile(join(ack.path, String(index)))).toString('base64')
-      phoneResult = await phone.receive({ transferId: row.id, index, dataBase64, ...(index === 0 ? { name: row.name, size: row.size, sha256: row.sha256, total: Math.ceil(row.size / row.chunkSize) } : {}) })
-    }
-    return phoneResult
-  }
-  await expect(sender.send(row.id, transport)).rejects.toThrow('disconnected')
-  const delivered = await new TransferStore(join(dir, 'sender')).send(row.id, transport)
+it('a corrupted last chunk is refused with a hash mismatch instead of a half file', async () => {
+  const dir = await scratch('agent-inbox-bad-')
+  const inbox = new TransferInbox(dir)
+  const bytes = bytesOf(300 * 1024)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const total = 2
+  await inbox.receive({ transferId: '22222222-2222-4222-8222-222222222222', index: 0, name: 'a.bin', size: bytes.length, sha256, total, dataBase64: bytes.subarray(0, 262144).toString('base64') })
+  expect(await inbox.receive({ transferId: '22222222-2222-4222-8222-222222222222', index: 1, dataBase64: Buffer.alloc(bytes.length - 262144, 9).toString('base64') })).toEqual({ status: 'hash_mismatch' })
+})
+
+it('pushes a 5 MB file, resumes after the link drops at chunk 3 and delivers identical bytes', async () => {
+  const dir = await scratch('agent-push-')
+  const peer = new Peer(join(dir, 'peer'))
+  peer.blockAt = 3
+  const source = join(dir, 'big.bin')
+  const bytes = bytesOf(5 * 1024 * 1024)
+  await writeFile(source, bytes)
+  const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), retryBaseMs: 1, sleep: async () => undefined })
+  const record = await engine.push(source, 'phone', 'big.bin')
+  await engine.tick()
+  const afterDrop = await engine.status(record.id)
+  // The chunk that was lost is not counted: the engine keeps the record and carries on from what the phone holds.
+  expect(['queued', 'active']).toContain(afterDrop.status)
+  expect(afterDrop.bytes).toBeLessThan(bytes.length)
+  peer.healed = true
+  await engine.tick()
+  const delivered = await engine.status(record.id)
   expect(delivered.status).toBe('delivered')
-  expect(delivered.nextIndex).toBe(5)
+  expect(delivered.bytes).toBe(bytes.length)
+  const saved = await readFile(delivered.savedTo)
+  expect(createHash('sha256').update(saved).digest('hex')).toBe(await sha256OfFile(source))
 })
 
-it('allows only a paired node to upload into the relay inbox', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-route-'))
-  dirs.push(dir)
-  const host = await startTestHost('node2')
-  try {
-    host.passes.set('node-pass', { deviceId: 'node1', node: true })
-    host.passes.set('phone-pass', { deviceId: 'phone', node: false })
-    const relay = new TransferRelay(dir, async () => { throw new Error('unavailable') })
-    registerTransferRelayRoutes(host, relay)
-    const payload = { transferId: '22222222-2222-4222-8222-222222222222', index: 0, name: 'a.txt', size: 5, sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', total: 1, dataBase64: Buffer.from('hello').toString('base64') }
-    const post = (token: string) => fetch(host.url + '/v1/file-relay/chunk', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ target: 'phone', chunk: payload }) })
-    expect((await post('phone-pass')).status).toBe(401)
-    const result = await post('node-pass')
-    expect(result.status).toBe(200)
-    expect(await result.json()).toMatchObject({ status: 'queued' })
-  } finally { await host.close() }
+it('resumes a push after the process restarts, from the offset the receiver holds', async () => {
+  const dir = await scratch('agent-restart-')
+  const peer = new Peer(join(dir, 'peer'))
+  const source = join(dir, 'big.bin')
+  const bytes = bytesOf(2 * 1024 * 1024)
+  await writeFile(source, bytes)
+  peer.blockAt = 3
+  const first = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), retryBaseMs: 1, sleep: async () => undefined, concurrency: 1 })
+  const record = await first.push(source, 'phone', 'big.bin')
+  await first.tick()
+  const before = await first.status(record.id)
+  expect(before.status).not.toBe('delivered')
+  // A new process on the same folder: the record is read back and the file carries on.
+  peer.healed = true
+  const second = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), retryBaseMs: 1, sleep: async () => undefined })
+  await second.tick()
+  const done = await second.status(record.id)
+  expect(done.status).toBe('delivered')
+  expect(await readFile(done.savedTo, 'utf8').then((text) => text.length)).toBe(bytes.length)
 })
 
-it('resumes relay-to-phone delivery after restart and reports delivered only after phone acknowledgement', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-phone-resume-'))
-  dirs.push(dir)
-  const inbox = new TransferInbox(join(dir, 'relay'))
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const id = '33333333-3333-4333-8333-333333333333'
-  const data = Buffer.alloc(2 * 512 * 1024 + 3, 51)
-  const hash = createHash('sha256').update(data).digest('hex')
-  for (let i = 0; i < 3; i++) {
-    await inbox.receive({ transferId: id, index: i, dataBase64: data.subarray(i * 512 * 1024, (i + 1) * 512 * 1024).toString('base64'), ...(i === 0 ? { name: 'phone.bin', size: data.length, sha256: hash, total: 3 } : {}) })
-  }
-  let drop = true
-  const receive = async (chunk: Parameters<TransferInbox['receive']>[0]) => {
-    if (chunk.index === 1 && drop) { drop = false; throw new Error('phone link lost') }
-    return phone.receive(chunk)
-  }
-  await expect(inbox.deliver(id, receive)).rejects.toThrow('phone link lost')
-  const resumed = await new TransferInbox(join(dir, 'relay')).deliver(id, receive)
-  expect(resumed).toMatchObject({ status: 'received', bytes: data.length })
+it('a transfer nobody collects expires with a reason instead of sitting queued', async () => {
+  const dir = await scratch('agent-expire-')
+  const peer = new Peer(join(dir, 'peer'))
+  const source = join(dir, 'small.txt')
+  await writeFile(source, 'hello')
+  let now = 1_000_000
+  const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), ttlMs: 60_000, now: () => now })
+  const record = await engine.push(source, 'phone', 'small.txt')
+  peer.down = true
+  now += 30_000
+  await engine.tick()
+  const waiting = await engine.status(record.id)
+  expect(waiting.status).toBe('queued')
+  expect(waiting.reason).toContain('Waiting for')
+  now += 61_000
+  await engine.tick()
+  const expired = await engine.status(record.id)
+  expect(expired.status).toBe('expired')
+  expect(expired.reason).toContain('Nothing was delivered')
 })
 
-it('finds a target only on the node holding its connection', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-presence-'))
-  dirs.push(dir)
-  const host = await startTestHost('node2')
-  try {
-    host.passes.set('node-pass', { deviceId: 'node1', node: true })
-    host.connected.add('phone')
-    registerTransferRelayRoutes(host, new TransferRelay(dir, async () => { throw new Error('unavailable') }))
-    const check = async (target: string) => (await fetch(host.url + '/v1/file-relay/presence?target=' + target, { headers: { authorization: 'Bearer node-pass' } })).json()
-    expect(await check('phone')).toEqual({ connected: true })
-    expect(await check('other')).toEqual({ connected: false })
-  } finally { await host.close() }
-})
-
-it('keeps an uploaded relay job queued until a phone confirms it', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-relay-job-'))
-  dirs.push(dir)
-  let connected = false
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const relay = new TransferRelay(join(dir, 'server'), async (_target, chunk) => {
-    if (!connected) throw new Error('unavailable')
-    return phone.receive(chunk)
+it('a transfer that keeps making progress never expires, however long it takes', async () => {
+  const dir = await scratch('agent-slow-')
+  const peer = new Peer(join(dir, 'peer'))
+  const source = join(dir, 'big.bin')
+  await writeFile(source, bytesOf(1024 * 1024))
+  let now = 1_000_000
+  const engine = new TransferEngine({
+    directory: join(dir, 'me'), selfId: () => 'me', ttlMs: 10_000, now: () => now, sleep: async () => undefined,
+    link: () => ({
+      can: () => true,
+      // Each chunk takes "15 seconds" of wall clock: longer than the TTL, every time.
+      call: async (_t, tool, args) => { now += 15_000; return peer.call(tool, args) },
+    }),
   })
-  const id = '44444444-4444-4444-8444-444444444444'
-  const chunk = { transferId: id, index: 0, name: 'a.txt', size: 5, sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', total: 1, dataBase64: Buffer.from('hello').toString('base64') }
-  expect(await relay.receive('sender', 'phone', chunk)).toMatchObject({ status: 'queued' })
-  await relay.tick()
-  expect(await relay.status('sender', id)).toMatchObject({ status: 'queued' })
-  connected = true
-  const restarted = new TransferRelay(join(dir, 'server'), async (_target, part) => phone.receive(part))
-  await restarted.tick()
-  expect(await restarted.status('sender', id)).toMatchObject({ status: 'delivered' })
-  expect(await restarted.status('other', id)).toBeNull()
+  const record = await engine.push(source, 'phone', 'big.bin')
+  for (let i = 0; i < 4; i++) await engine.tick()
+  expect((await engine.status(record.id)).status).toBe('delivered')
 })
 
-it('reports queued and delivered separately over the paired node endpoint', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-relay-http-'))
-  dirs.push(dir)
-  const host = await startTestHost('relay')
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const relay = new TransferRelay(join(dir, 'relay'), async (_target, part) => phone.receive(part))
-  try {
-    host.passes.set('node-pass', { deviceId: 'sender', node: true })
-    registerTransferRelayRoutes(host, relay)
-    const id = '55555555-5555-4555-8555-555555555555'
-    const chunk = { transferId: id, index: 0, name: 'a.txt', size: 5, sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', total: 1, dataBase64: Buffer.from('hello').toString('base64') }
-    const headers = { authorization: 'Bearer node-pass', 'content-type': 'application/json' }
-    const upload = await fetch(host.url + '/v1/file-relay/chunk', { method: 'POST', headers, body: JSON.stringify({ target: 'phone', chunk }) })
-    expect(await upload.json()).toMatchObject({ status: 'queued' })
-    const status = async () => (await fetch(host.url + '/v1/file-relay/status?id=' + id, { headers })).json()
-    expect(await status()).toMatchObject({ status: 'queued' })
-    await relay.tick()
-    expect(await status()).toMatchObject({ status: 'delivered' })
-  } finally { await host.close() }
-})
-
-it('sends through the connected peer and observes the phone receipt', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-sender-'))
-  dirs.push(dir)
-  const host = await startTestHost('relay')
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const relay = new TransferRelay(join(dir, 'relay'), async (_target, part) => phone.receive(part))
-  try {
-    host.passes.set('node-pass', { deviceId: 'sender', node: true })
-    host.connected.add('phone')
-    registerTransferRelayRoutes(host, relay)
-    const source = join(dir, 'source')
-    await writeFile(source, 'hello')
-    const manager = new TransferSender({ directory: join(dir, 'out'), peers: async () => [{ id: 'relay', urls: [host.url], fp: '' }], pass: () => 'node-pass', fetchFor: () => fetch })
-    const row = await manager.enqueue(source, 'phone', 'a.txt')
-    await manager.tick()
-    expect(await manager.status(row.id)).toMatchObject({ status: 'sending' })
-    await relay.tick()
-    await manager.tick()
-    expect(await manager.status(row.id)).toMatchObject({ status: 'delivered' })
-  } finally { await host.close() }
-})
-
-it('moves 50 MB over the second node HTTP link, resumes a dropped chunk and waits for the phone', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-http-50m-'))
-  dirs.push(dir)
-  const host = await startTestHost('relay')
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const relay = new TransferRelay(join(dir, 'relay'), async (_target, part) => phone.receive(part))
-  try {
-    host.passes.set('node-pass', { deviceId: 'sender', node: true })
-    host.connected.add('phone')
-    registerTransferRelayRoutes(host, relay)
-    const bytes = Buffer.alloc(50 * 1024 * 1024, 97)
-    const source = join(dir, 'source')
-    await writeFile(source, bytes)
-    let drop = true
-    const transport: typeof fetch = async (input, init) => {
-      if (drop && String(input).endsWith('/chunk') && typeof init?.body === 'string' && (JSON.parse(init.body) as { chunk: { index: number } }).chunk.index === 10) {
-        drop = false
-        throw new Error('link dropped')
-      }
-      return fetch(input, init)
-    }
-    const deps = { directory: join(dir, 'out'), peers: async () => [{ id: 'relay', urls: [host.url], fp: '' }], pass: () => 'node-pass', fetchFor: () => transport }
-    const sender = new TransferSender(deps)
-    const row = await sender.enqueue(source, 'phone', 'large.bin')
-    await sender.tick()
-    expect(await sender.status(row.id)).toMatchObject({ status: 'queued', nextIndex: 10 })
-    const restarted = new TransferSender(deps)
-    await restarted.tick()
-    expect(await restarted.status(row.id)).toMatchObject({ status: 'sending', nextIndex: 100 })
-    await relay.tick()
-    await restarted.tick()
-    expect(await restarted.status(row.id)).toMatchObject({ status: 'delivered' })
-    const hash = createHash('sha256')
-    for (let i = 0; i < 100; i++) hash.update(await readFile(join(dir, 'phone', row.id, String(i))))
-    expect(hash.digest('hex')).toBe(row.sha256)
-  } finally { await host.close() }
-}, 60000)
-
-it('delivers transfer chunks without replicating their bytes into command history', async () => {
-  const store = new Store(':memory:')
-  const host = await startTestHost('relay')
-  const tools: DeviceTool[] = [{ name: 'receive_file', description: '', params: {}, group: 'files', readOnly: false }]
-  await store.upsert('device', { id: 'phone', name: 'Phone', kind: 'phone', platform: 'android', roles: ['screen'], priority: 1, urls: [], fp: '', facts: {}, pairedAt: 1, lastSeen: 1, revoked: false, tools })
-  host.connected.add('phone')
-  host.facts.set('phone', { ...facts('Phone', { kind: 'phone', platform: 'android' }), tools })
-  const hub = new DeviceToolHub({ store, selfId: () => 'relay', noteBack: () => {}, waitMs: 1000 })
-  hub.attach(host)
-  try {
-    const pending = hub.callEphemeral('phone', 'receive_file', { transferId: 'id', index: 0, dataBase64: 'aGVsbG8=' })
-    await waitFor(() => host.events.length > 0)
-    const event = host.events[0]?.payload as { id: string }
-    await host.rpc.get('device.result')?.('phone', [event.id, true, { status: 'partial', nextIndex: 1 }])
-    expect(await pending).toEqual({ status: 'partial', nextIndex: 1 })
-    expect(await store.list('device_command')).toHaveLength(0)
-  } finally { hub.stop(); await host.close(); store.close() }
-})
-
-it('uses the local relay when the phone is directly connected', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-local-'))
-  dirs.push(dir)
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const relay = new TransferRelay(join(dir, 'relay'), async (_target, part) => phone.receive(part))
-  const local = { connected: (id: string) => id === 'phone', receive: (target: string, chunk: Parameters<TransferRelay['receive']>[2]) => relay.receive('self', target, chunk), status: (id: string) => relay.status('self', id) }
-  const source = join(dir, 'source')
-  await writeFile(source, 'hello')
-  const sender = new TransferSender({ directory: join(dir, 'out'), peers: async () => [], pass: () => 'node-pass', fetchFor: () => fetch, local })
-  const row = await sender.enqueue(source, 'phone', 'a.txt')
-  await sender.tick()
-  await relay.tick()
-  await sender.tick()
-  expect(await sender.status(row.id)).toMatchObject({ status: 'delivered' })
-})
-
-it('marks a source that changed after hashing as failed rather than retrying forever', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-transfer-changed-'))
-  dirs.push(dir)
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const relay = new TransferRelay(join(dir, 'relay'), async (_target, part) => phone.receive(part))
-  const local = { connected: () => true, receive: (target: string, chunk: Parameters<TransferRelay['receive']>[2]) => relay.receive('self', target, chunk), status: (id: string) => relay.status('self', id) }
-  const source = join(dir, 'source')
-  await writeFile(source, 'hello')
-  const sender = new TransferSender({ directory: join(dir, 'out'), peers: async () => [], pass: () => 'node-pass', fetchFor: () => fetch, local })
-  const row = await sender.enqueue(source, 'phone', 'a.txt')
-  await writeFile(source, 'other')
-  await sender.tick()
-  expect(await sender.status(row.id)).toMatchObject({ status: 'failed' })
-})
-
-it('marks a phone hash mismatch as failed', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-phone-hash-'))
-  dirs.push(dir)
-  const relay = new TransferRelay(dir, async () => ({ status: 'hash_mismatch' }))
-  const id = '66666666-6666-4666-8666-666666666666'
-  await relay.receive('sender', 'phone', { transferId: id, index: 0, name: 'a.txt', size: 5, sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', total: 1, dataBase64: Buffer.from('hello').toString('base64') })
-  await relay.tick()
-  expect(await relay.status('sender', id)).toMatchObject({ status: 'failed' })
-})
-
-it('resumes when the phone is ahead of the relay after an acknowledgement was lost', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-phone-ahead-'))
-  dirs.push(dir)
-  const relay = new TransferInbox(join(dir, 'relay'))
-  const phone = new TransferInbox(join(dir, 'phone'))
-  const id = '77777777-7777-4777-8777-777777777777'
-  const data = Buffer.alloc(2 * 512 * 1024 + 1, 81)
-  const sha256 = createHash('sha256').update(data).digest('hex')
-  for (let index = 0; index < 3; index++) {
-    const chunk = { transferId: id, index, dataBase64: data.subarray(index * 512 * 1024, (index + 1) * 512 * 1024).toString('base64'), ...(index === 0 ? { name: 'test', size: data.length, sha256, total: 3 } : {}) }
-    await relay.receive(chunk)
-    if (index < 2) await phone.receive(chunk)
+it('pulls a 3 MB file from the other device and lands it byte-identical here', async () => {
+  const dir = await scratch('agent-pull-')
+  const peer = new Peer(join(dir, 'peer'))
+  await mkdir(join(peer.directory, 'files'), { recursive: true })
+  const remote = join(peer.directory, 'files', 'report.bin')
+  const bytes = bytesOf(3 * 1024 * 1024)
+  await writeFile(remote, bytes)
+  peer.down = false
+  const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), retryBaseMs: 1, sleep: async () => undefined })
+  const record = await engine.pull('phone', remote, join(dir, 'here.bin'))
+  let calls = 0
+  const flaky: TransferLink = {
+    can: () => true,
+    call: async (target, tool, args) => {
+      calls += 1
+      if (calls === 4) throw new Error('link dropped')
+      return peer.call(tool, args)
+    },
+    name: () => 'the phone',
   }
-  expect(await relay.deliver(id, (chunk) => phone.receive(chunk))).toMatchObject({ status: 'received', bytes: data.length })
+  const resuming = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => flaky, retryBaseMs: 1, sleep: async () => undefined })
+  await resuming.tick()
+  await resuming.tick()
+  const done = await resuming.status(record.id)
+  expect(done.status).toBe('delivered')
+  expect(await sha256OfFile(join(dir, 'here.bin'))).toBe(createHash('sha256').update(bytes).digest('hex'))
+  expect(done.bytes).toBe(bytes.length)
 })
 
-it('routes device_tool send_file through the queue even when the phone advertises no such tool', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-device-send-'))
-  dirs.push(dir)
-  const source = join(dir, 'report.pdf')
-  await writeFile(source, 'hello')
-  const store = new Store(':memory:')
-  const host = await startTestHost('sender')
-  await store.upsert('device', { id: 'phone', name: 'Phone', kind: 'phone', platform: 'android', roles: ['screen'], priority: 1, urls: [], fp: '', facts: {}, pairedAt: 1, lastSeen: 1, revoked: false, tools: [] })
-  const calls: string[] = []
-  const sender = { enqueue: async (_path: string, target: string) => { calls.push(target); return { id: 'transfer-id' } }, tick: async () => {} }
-  const hub = new DeviceToolHub({ store, selfId: () => 'sender', noteBack: () => {}, transfers: () => sender as never })
-  hub.attach(host)
-  try {
-    const result = await hub.call('phone', 'send_file', { path: source }, 'main')
-    expect(result.state).toBe('waiting')
-    expect(result.text).toContain('transfer-id')
-    expect(calls).toEqual(['phone'])
-  } finally { hub.stop(); await host.close(); store.close() }
+it('a pull whose file changed on the other side fails with a reason rather than keeping wrong bytes', async () => {
+  const dir = await scratch('agent-pull-bad-')
+  const peer = new Peer(join(dir, 'peer'))
+  await mkdir(join(peer.directory, 'files'), { recursive: true })
+  const remote = join(peer.directory, 'files', 'doc.bin')
+  await writeFile(remote, bytesOf(400 * 1024))
+  const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), sleep: async () => undefined })
+  const record = await engine.pull('phone', remote, join(dir, 'here.bin'))
+  // The file changes after the first chunk was served: the sha256 of the whole no longer matches the parts.
+  const original = peer.call.bind(peer)
+  let served = 0
+  peer.call = async (tool, args) => {
+    if (tool === 'transfer_serve' && served++ === 0) {
+      const first = await original(tool, args)
+      await writeFile(remote, Buffer.alloc(400 * 1024, 1))
+      return first
+    }
+    return original(tool, args)
+  }
+  await engine.tick()
+  const done = await engine.status(record.id)
+  expect(done.status).toBe('failed')
+  expect(done.reason).toMatch(/changed|hash|mismatch/i)
 })
+
+it('a record says what it is doing in one line a person can read', async () => {
+  const dir = await scratch('agent-describe-')
+  const record: TransferRecord = {
+    id: '33333333-3333-4333-8333-333333333333', direction: 'push', from: 'me', to: 'phone', name: 'photo.jpg', size: 1000, sha256: '', chunkSize: 256 * 1024,
+    total: 1, source: '', remotePath: '', targetPath: '', nextIndex: 0, bytes: 500, status: 'active', reason: '', attempts: 0, createdAt: 0, updatedAt: 0, expiresAt: 0, savedTo: '',
+  }
+  expect(describeTransfer(record)).toContain('photo.jpg to phone: active 50%')
+  expect(describeTransfer({ ...record, status: 'expired', reason: 'Nothing was delivered.' })).toContain('(Nothing was delivered.)')
+  void dir
+  void stat
+})
+
+it('a 200 MB file goes through in chunks without the record ever leaving active', async () => {
+  const dir = await scratch('agent-200mb-')
+  const peer = new Peer(join(dir, 'peer'))
+  const source = join(dir, 'huge.bin')
+  const size = 200 * 1024 * 1024
+  await writeFile(source, Buffer.alloc(size, 7))
+  const engine = new TransferEngine({ directory: join(dir, 'me'), selfId: () => 'me', link: () => linkTo(peer), sleep: async () => undefined, concurrency: 1 })
+  const record = await engine.push(source, 'phone', 'huge.bin')
+  expect(record.total).toBe(size / (256 * 1024))
+  await engine.tick()
+  const done = await engine.status(record.id)
+  expect(done.status).toBe('delivered')
+  expect(done.bytes).toBe(size)
+  expect((await stat(done.savedTo)).size).toBe(size)
+  await waitFor(async () => (await readFile(done.savedTo)).length === size, 30_000)
+}, 120_000)

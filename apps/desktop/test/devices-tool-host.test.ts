@@ -184,7 +184,7 @@ describe('this node\'s tools for other devices', () => {
       inbox: join(dir, 'inbox'),
     })
     const names = host.catalogue().map((tool) => tool.name)
-    expect(names).toEqual(['browser_look', 'ask_user', 'file_send', 'file_receive'])
+    expect(names).toEqual(['browser_look', 'ask_user', 'file_send', 'file_receive', 'receive_file', 'transfer_serve'])
     expect(host.catalogue().find((t) => t.name === 'browser_look')).toMatchObject({ group: 'browser', readOnly: true })
 
     const look = await host.run({ kind: 'tool', id: 'c1', tool: 'browser_look', args: {}, chatId: 'main', deadlineMs: 5000 })
@@ -195,7 +195,7 @@ describe('this node\'s tools for other devices', () => {
     expect(await host.run({ kind: 'nope' })).toEqual({ ok: false, error: 'That is not a tool command.' })
 
     shared = { ...shared, shell: true, browser: false }
-    expect(host.catalogue().map((t) => t.name)).toEqual(['shell_run', 'ask_user', 'file_send', 'file_receive'])
+    expect(host.catalogue().map((t) => t.name)).toEqual(['shell_run', 'ask_user', 'file_send', 'file_receive', 'receive_file', 'transfer_serve'])
     expect(await host.run({ kind: 'tool', id: 'c5', tool: 'shell_run', args: {}, chatId: '', deadlineMs: 0 })).toEqual({ ok: true, value: { text: 'ran' } })
   })
 
@@ -355,7 +355,7 @@ describe('shared device tools across two nodes', () => {
     await listenOn(desk.service)
     const deskSelf = await desk.store.get('device', desk.service.identity.nodeId)
     expect(deskSelf?.priority).toBe(1)
-    expect(deskSelf?.tools?.map((t) => t.name)).toEqual(['browser_read', 'file_send', 'file_receive'])
+    expect(deskSelf?.tools?.map((t) => t.name)).toEqual(['browser_read', 'file_send', 'file_receive', 'receive_file', 'transfer_serve'])
     if (deskSelf !== null) await brain.store.upsert('device', deskSelf)
     brain.service.passTable().replaceAll({ ...brain.service.passTable().all(), ...desk.service.passTable().all() })
     // Its first try ran before the brain knew it (401); the next check (every 15 s) is made now.

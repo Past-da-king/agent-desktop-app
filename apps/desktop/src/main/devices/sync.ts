@@ -1,8 +1,8 @@
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { TransferRelay, registerTransferRelayRoutes } from './transfer-relay'
-import { TransferSender } from './transfer-sender'
-import type { TransferReply } from './file-transfer'
+import { runReceiveFile, runServeFile } from './device-tool-host'
+import { TransferEngine } from './transfer-engine'
+import { makeTransferLink, registerTransferLink } from './transfer-link'
 import type { RequestSource } from '../../shared/request-source'
 /**
  * Workstream B plugged into a running node server (docs/devices-protocol.md s6-s8), in one call:
@@ -14,7 +14,7 @@ import type { RequestSource } from '../../shared/request-source'
  * switched off. Turn leases and crash resume run without it (Devices off); this only adds the parts that need
  * other devices.
  */
-import type { DataChange, DeviceRow, PeerClock, Tool, ToolContext } from '@agent/core'
+import type { DataChange, DeviceRow, JsonObject, PeerClock, Tool, ToolContext } from '@agent/core'
 
 import { appClock } from '../clock/app-clock'
 
@@ -85,7 +85,7 @@ export interface DevicesSync {
   commands: DeviceCommands
   /** Shared device tools (s11): devices_list, device_tool and the router. */
   tools: DeviceToolHub
-  transfers: TransferSender
+  transfers: TransferEngine
   startTransfers(): void
   stopTransfers(): void
   /** This node's device id, as other nodes know it. */
@@ -173,11 +173,13 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
   commands.attach(host)
 
   const local = deps.localTools ?? (() => [])
-  let transferSender: TransferSender | null = null
+  const transferRoot = deps.imageDir === undefined ? join(tmpdir(), 'agent-file-transfers', host.self().id) : join(dirname(deps.imageDir), 'file-transfers')
+  // ONE transfer engine per node: pushes and pulls for every device, its records on disk so a restart carries on.
+  let engine: TransferEngine | null = null
   const tools = new DeviceToolHub({
     store,
     selfId: () => host.self().id,
-    transfers: () => transferSender,
+    transfers: () => engine,
     localTools: local,
     noteBack: deps.noteBack,
     ...(deps.shareGroups === undefined ? {} : { shareGroups: deps.shareGroups }),
@@ -190,35 +192,56 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
     ...(deps.lent === undefined ? {} : { lentCatalogue: deps.lent.catalogue }),
   })
   tools.attach(host)
-  const transferRoot = deps.imageDir === undefined ? join(tmpdir(), 'agent-file-transfers', host.self().id) : join(dirname(deps.imageDir), 'file-transfers')
-  const relay = new TransferRelay(join(transferRoot, 'inbox'), async (target, chunk): Promise<TransferReply> => {
-    const value = await tools.callEphemeral(target, 'receive_file', { ...chunk })
-    if (typeof value !== 'object' || value === null) throw new Error('Invalid phone response')
-    const reply = value as Record<string, unknown>
-    if (reply['status'] === 'partial' && typeof reply['nextIndex'] === 'number') return { status: 'partial', nextIndex: reply['nextIndex'] }
-    if (reply['status'] === 'received' && typeof reply['bytes'] === 'number' && typeof reply['path'] === 'string') return { status: 'received', bytes: reply['bytes'], path: reply['path'] }
-    if (reply['status'] === 'hash_mismatch') return { status: 'hash_mismatch' }
-    throw new Error('Invalid phone response')
-  })
-  registerTransferRelayRoutes(host, relay)
-  const transfers = new TransferSender({
-    directory: join(transferRoot, 'outbox'),
-    peers: async () => mergePeers(await store.list('device'), deps.extraPeers?.() ?? [], host.self().id),
+  // Device names for the transfer's own reason lines ("Waiting for Tarryn's A35 to come online").
+  const names = new Map<string, string>()
+  const peerRows = async (): Promise<PeerTarget[]> => {
+    const rows = mergePeers(await store.list('device'), deps.extraPeers?.() ?? [], host.self().id)
+    for (const row of rows) names.set(row.id, row.name)
+    return rows
+  }
+  const selfInbox = join(transferRoot, 'received')
+  const link = makeTransferLink({
+    host,
+    callConnected: (target, tool, args) => tools.callEphemeral(target, tool, args as JsonObject),
+    // This node is a device too: the same two functions the tools below it run.
+    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : runServeFile(args)),
+    peers: async () => (await peerRows()).filter((row) => row.id !== host.self().id && row.urls.length > 0).map((row) => ({ id: row.id, urls: row.urls, fp: row.fp })),
     pass: deps.pass,
-    fetchFor: (peer) => pinnedFetch(peer.fp, 70_000),
-    local: {
-      connected: (target) => host.isConnected(target),
-      receive: (target, chunk) => relay.receive(host.self().id, target, chunk),
-      status: (id) => relay.status(host.self().id, id),
-    },
+    selfId: () => host.self().id,
+    nameOf: (id) => names.get(id) ?? null,
+    nodesReachable: () => replicator.status().some((entry) => entry.ok) || (deps.lent?.servingTo() ?? null) !== null,
+    ...(deps.log === undefined ? {} : { log: deps.log }),
   })
-  transferSender = transfers
+  registerTransferLink({
+    host,
+    callConnected: (target, tool, args) => tools.callEphemeral(target, tool, args as JsonObject),
+    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : runServeFile(args)),
+    peers: async () => (await peerRows()).filter((row) => row.id !== host.self().id && row.urls.length > 0).map((row) => ({ id: row.id, urls: row.urls, fp: row.fp })),
+    pass: deps.pass,
+    selfId: () => host.self().id,
+    nameOf: (id) => names.get(id) ?? null,
+    nodesReachable: () => replicator.status().some((entry) => entry.ok) || (deps.lent?.servingTo() ?? null) !== null,
+    ...(deps.log === undefined ? {} : { log: deps.log }),
+  })
+  engine = new TransferEngine({
+    directory: join(transferRoot, 'v1'),
+    selfId: () => host.self().id,
+    link: () => (deps.pass() === null || deps.pass() === '' ? null : link),
+    // Both ends hear the progress: the device the file is going to (or coming from) gets a file.progress event,
+    // and the app shows it too.
+    onProgress: (record) => {
+      const other = record.direction === 'push' ? record.to : record.from
+      host.emit(other, 'file.progress', { id: record.id, direction: record.direction, name: record.name, bytes: record.bytes, size: record.size, status: record.status, reason: record.reason })
+    },
+    ...(deps.log === undefined ? {} : { log: deps.log }),
+  })
+  const transfers = engine
   let transferTimer: ReturnType<typeof setInterval> | null = null
   const startTransfers = (): void => {
     if (transferTimer !== null) return
-    const run = (): void => { void relay.tick().catch(() => undefined); void transfers.tick().catch(() => undefined) }
+    const run = (): void => { void transfers.tick().catch(() => undefined) }
     run()
-    transferTimer = setInterval(run, 3000)
+    transferTimer = setInterval(run, 2000)
     transferTimer.unref?.()
   }
   const stopTransfers = (): void => {

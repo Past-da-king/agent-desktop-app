@@ -3,8 +3,9 @@
  * replicate both ways, and a key and a setting added on one brain reach the other through the bundle.
  */
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { X509Certificate } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,7 +18,7 @@ import { Secrets } from '../src/main/secrets'
 import { SettingsStore } from '../src/main/settings'
 import { ProfileStore } from '../src/main/apps/profiles'
 import { fingerprintOf } from '../src/main/devices/pinned-fetch'
-import { TransferInbox } from '../src/main/devices/file-transfer'
+import { TransferInbox, TransferSource } from '../src/main/devices/file-transfer'
 import { registerDevicesSync, type DevicesSync } from '../src/main/devices/sync'
 import { buildSystemPrompt as buildPrompt } from '../src/main/runtime/prompt'
 import { facts, startTestHost } from './devices-host'
@@ -151,6 +152,65 @@ it.skipIf(!hasOpenssl())('routes 50 MB from one registered node through another 
   const transfer = await syncs[0]!.transfers.enqueue(source, 'phone', 'large.bin')
   expect(hosts[0]!.isConnected('phone')).toBe(false)
   await syncs[0]!.transfers.tick()
-  expect(await syncs[0]!.transfers.status(transfer.id)).toMatchObject({ status: 'sending' })
+  expect(['active', 'delivered']).toContain((await syncs[0]!.transfers.status(transfer.id)).status)
   await waitFor(async () => (await syncs[0]!.transfers.status(transfer.id)).status === 'delivered', 60000)
 }, 90000)
+
+it.skipIf(!hasOpenssl())('pulls a 20 MB file off the connected fake phone, chunk by chunk, the same frame the other way', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-pull-mesh-'))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const certs = { pull_a: makeCert(dir, 'a') }
+  const host = await startTestHost('pull_a', facts('pull_a'), certs.pull_a)
+  cleanups.push(() => host.close())
+  const store = new Store(':memory:')
+  const settings = new SettingsStore(join(dir, 'a-settings.json'))
+  const secrets = new Secrets(join(dir, 'a-secrets'), plain)
+  await store.upsert('device', { id: 'pull_a', name: 'pull_a', kind: 'desktop', platform: 'linux', roles: ['brain'], priority: 0, urls: [host.url], fp: certs.pull_a.fp, facts: {}, pairedAt: 1, lastSeen: 1 })
+  const sync = registerDevicesSync(host, {
+    store, pass: () => 'pass-a', imageDir: join(dir, 'a', 'from'),
+    bundle: { settings: { get: () => settings.get(), save: (p) => settings.save(p), onChange: (l) => settings.onChange(() => l()) }, secrets, profiles: new ProfileStore(join(dir, 'a-profiles.json')) },
+    noteBack: () => undefined,
+  })
+  cleanups.push(() => { sync.stop(); store.close() })
+  // The phone: its two tools are the ones its Kotlin code has, and its answers are the ones it sends.
+  const phoneFiles = join(dir, 'phone-files')
+  mkdirSync(phoneFiles, { recursive: true })
+  const media = join(phoneFiles, 'video.mp4')
+  const bytes = Buffer.alloc(20 * 1024 * 1024)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 53 + 7) % 251
+  writeFileSync(media, bytes)
+  const source = new TransferSource()
+  host.connected.add('phone')
+  host.facts.set('phone', { ...facts('Phone', { kind: 'phone', platform: 'android' }), tools: [
+    { name: 'receive_file', description: '', params: {}, group: 'files', readOnly: false },
+    { name: 'transfer_serve', description: '', params: {}, group: 'files', readOnly: true },
+  ] })
+  let seen = 0
+  let busy = false
+  const timer = setInterval(() => {
+    if (busy) return
+    const events = host.events.filter((event) => event.name === 'device.command' && event.deviceId === 'phone')
+    const event = events[seen++]
+    if (event === undefined) { seen--; return }
+    busy = true
+    const payload = event.payload as { id: string; tool: string; args: Record<string, unknown> }
+    const answer = payload.tool === 'transfer_serve'
+      ? source.read(String(payload.args['path']), Number(payload.args['index']))
+      : Promise.reject(new Error('a pull must not put chunks'))
+    void answer.then((reply) => host.rpc.get('device.result')?.('phone', [payload.id, true, reply])).finally(() => { busy = false })
+  }, 5)
+  cleanups.push(() => clearInterval(timer))
+  const landed = join(dir, 'pulled', 'video.mp4')
+  const transfer = await sync.transfers.pull('phone', media, landed)
+  for (let i = 0; i < 200; i++) {
+    await sync.transfers.tick()
+    if ((await sync.transfers.status(transfer.id)).status !== 'queued' && (await sync.transfers.status(transfer.id)).status !== 'active') break
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  const done = await sync.transfers.status(transfer.id)
+  expect(done.status).toBe('delivered')
+  expect(done.bytes).toBe(bytes.length)
+  const saved = readFileSync(landed)
+  expect(saved.length).toBe(bytes.length)
+  expect(createHash('sha256').update(saved).digest('hex')).toBe(createHash('sha256').update(bytes).digest('hex'))
+}, 120_000)

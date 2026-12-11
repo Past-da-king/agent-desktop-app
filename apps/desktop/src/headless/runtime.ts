@@ -534,6 +534,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
         transfers: () => devicesState.sync?.transfers ?? null,
         resolveTarget: async (ref, chat) => devicesState.sync?.tools.resolveFileTarget(ref, chat) ?? { error: 'Devices is off.' },
         sendFile: async (path, target, name, chat) => (await devicesState.sync?.tools.sendFile(path, target, name, chat)) ?? { text: 'Transfers are unavailable while Devices is off.' },
+        pullFile: async (target, remotePath, saveTo, name, chat) => (await devicesState.sync?.tools.pullFile(target, remotePath, saveTo, name, chat)) ?? { text: 'Transfers are unavailable while Devices is off.' },
         // No screen here: a link the person should see goes to the device they asked from (device commands).
         openLocal: (url) => {
           void actions.openUrl(url)
