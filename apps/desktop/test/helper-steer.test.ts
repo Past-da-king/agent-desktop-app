@@ -543,6 +543,42 @@ describe('the sender learns what happened to its message', () => {
     plan.turns[1]!.release()
   }, 15_000)
 
+  it('a message it had not read when the app restarted goes back with it, whole (9 Dec 2026)', async () => {
+    const db = memoryStore()
+    const first = fakePlan()
+    const { manager } = planManager(db, first.cli, [], 'claude', { steerWaitMs: 20 })
+    const id = idOf(await manager.delegate([{ label: 'Job', brief: 'BRIEF' }]))
+    await waitFor(() => first.turns.length === 1, 5_000)
+    const long = `NOTE-R: tell me how far you are with notify_user at every stage. ${'more words '.repeat(20)}END-OF-NOTE`
+    expect(await manager.steer(id, long, { wait: true })).toMatch(/^Queued:/)
+    // The app restarts: a new process, the same store. The old one's memory (where the note waited) is gone.
+    const second = fakePlan()
+    const { manager: after } = planManager(db, second.cli, [], 'claude')
+    await after.resume(id, '[System note: resumed]')
+    await waitFor(() => second.turns.length === 1, 5_000)
+    const prompt = second.turns[0]!.req.prompt
+    expect(prompt).toContain('[System note: resumed]')
+    expect(prompt).toContain('END-OF-NOTE')
+    await waitFor(async () => ((await metaOf(db, id))['steers'] as Array<{ state: string }>)[0]?.state === 'delivered', 2_000)
+    second.turns[0]!.release()
+    first.turns[0]!.release()
+  }, 15_000)
+
+  it('nothing unread: a resumed helper gets only the note', async () => {
+    const db = memoryStore()
+    const first = fakePlan()
+    const { manager } = planManager(db, first.cli, [], 'claude')
+    const id = idOf(await manager.delegate([{ label: 'Job', brief: 'BRIEF' }]))
+    await waitFor(() => first.turns.length === 1, 5_000)
+    const second = fakePlan()
+    const { manager: after } = planManager(db, second.cli, [], 'claude')
+    await after.resume(id, '[System note: resumed]')
+    await waitFor(() => second.turns.length === 1, 5_000)
+    expect(second.turns[0]!.req.prompt).not.toContain('had not read yet')
+    second.turns[0]!.release()
+    first.turns[0]!.release()
+  }, 15_000)
+
   it('a helper that does not exist: not delivered', async () => {
     const db = memoryStore()
     const { manager } = planManager(db, fakePlan().cli, [], 'claude')

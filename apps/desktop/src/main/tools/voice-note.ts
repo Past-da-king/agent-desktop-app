@@ -5,12 +5,17 @@
  */
 import { MAIN_CHAT, type Tool } from '@agent/core'
 
-import type { DataStore } from '../runtime/data'
+import { updateLive, type DataStore } from '../runtime/data'
 
 export interface VoiceNoteMaker {
   noteDevice?(): string
   /** Speaks the script and saves the note. The file name is only meaningful on this computer. */
   note(script: string, style: string): Promise<{ ok: true; file: string; durationMs: number } | { ok: false; error: string }>
+  /**
+   * A live note: spoken by a Live model and streamed to his phone as it is said. Resolves at the first audio with the
+   * file name; `done` settles when the saved copy is written. Null when not possible: then [note] makes it.
+   */
+  noteLive?(script: string, style: string): Promise<{ file: string; done: Promise<{ durationMs: number; redone: boolean }> } | null>
 }
 
 export const VOICE_NOTE_GUIDE = [
@@ -44,12 +49,25 @@ export function voiceNoteTool(store: DataStore, maker: () => VoiceNoteMaker | nu
       if (script === '') return 'Write the script first: what you would say out loud.'
       const voice = maker()
       if (voice === null) return 'Voice notes need a Gemini key (Settings, Voice). Reply in text instead.'
+      const chat = ctx.chat ?? MAIN_CHAT
+      const audioDevice = voice.noteDevice?.() ?? ''
+      // Live first (9 Dec 2026): he hears it in about a second while it is still being spoken.
+      const live = voice.noteLive === undefined ? null : await voice.noteLive(script, style).catch(() => null)
+      if (live !== null) {
+        const meta = { file: live.file, durationMs: 0, style, chat, audioDevice, live: true }
+        const row = await store.upsert('chat_item', { kind: 'voice_note', text: script, meta: JSON.stringify({ ...meta, streaming: true }) })
+        void live.done.then(
+          (made) => updateLive(store, 'chat_item', row.id, () => ({ meta: JSON.stringify({ ...meta, durationMs: made.durationMs, ...(made.redone ? { redone: true } : {}) }) })),
+          (error: unknown) => updateLive(store, 'chat_item', row.id, () => ({ meta: JSON.stringify({ ...meta, error: error instanceof Error ? error.message : String(error) }) })),
+        ).catch(() => undefined)
+        return 'The voice note is playing for them now and is in the chat. Now write only your short text reply; do not repeat the note.'
+      }
       const made = await voice.note(script, style)
       if (!made.ok) return `The voice note could not be made: ${made.error} Reply in text instead.`
       await store.upsert('chat_item', {
         kind: 'voice_note',
         text: script,
-        meta: JSON.stringify({ file: made.file, durationMs: made.durationMs, style, chat: ctx.chat ?? MAIN_CHAT, audioDevice: voice.noteDevice?.() ?? '' }),
+        meta: JSON.stringify({ file: made.file, durationMs: made.durationMs, style, chat, audioDevice }),
       })
       return 'The voice note is in the chat. Now write only your short text reply; do not repeat the note.'
     },

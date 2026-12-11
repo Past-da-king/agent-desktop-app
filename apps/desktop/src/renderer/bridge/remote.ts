@@ -450,9 +450,11 @@ export async function createRemoteAgent(): Promise<AgentApi> {
     voice: {
       setKey: () => notHere('Adding a voice key'),
       check: rpc('voice.check'),
+      dictationModels: rpc('voice.dictationModels'),
       transcribe: rpc('voice.transcribe'),
       speak: rpc('voice.speak'),
       noteAudio: rpc('voice.noteAudio'),
+      noteLive: rpc('voice.noteLive'),
       liveToken: rpc('voice.liveToken'),
       callSave: rpc('voice.callSave'),
       callTurn: rpc('voice.callTurn'),

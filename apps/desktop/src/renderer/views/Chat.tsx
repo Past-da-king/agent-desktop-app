@@ -600,6 +600,9 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
   const body = via === null ? item.text : senderBody(item.text)
   // A dictated message (instant send): what was heard while he spoke, until the whole take is written down in its place.
   const dictation = parseMeta(item.meta)['dictation'] as { id?: string; pending?: boolean; failed?: boolean } | undefined
+  // His voice message: the recording plays here, its words fold underneath (the agent reads the words).
+  const voice = parseMeta(item.meta)['voice'] as { file?: unknown } | undefined
+  const voiceFile = typeof voice?.file === 'string' ? voice.file : ''
   const [retrying, setRetrying] = useState(false)
   const retryTake = (): void => {
     if (dictation?.id === undefined || retrying) return
@@ -614,7 +617,13 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
           {via.line}
         </div>
       )}
-      {body !== '' ? <div className="u-msg">{body}</div> : null}
+      {voiceFile !== '' ? (
+        <div className="u-voice">
+          <VoiceNote item={{ ...item, text: dictation?.pending === true ? '' : body, meta: JSON.stringify({ file: voiceFile }) }} agentName="you" />
+        </div>
+      ) : body !== '' ? (
+        <div className="u-msg">{body}</div>
+      ) : null}
       {files.length > 0 ? (
         <div className="u-files">
           {files.map((file) => (
@@ -622,7 +631,7 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
           ))}
         </div>
       ) : null}
-      {dictation?.pending === true ? (
+      {dictation?.pending === true && voiceFile === '' ? (
         <div className="u-take refining" role="status" title="Written down from the whole recording in a moment">
           <Icon name="clock" size={14} />
           Refining

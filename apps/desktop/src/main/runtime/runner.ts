@@ -769,7 +769,7 @@ export class Runner {
    * and only then does the agent read it. If the pass failed or timed out the agent gets the caption plus a short note
    * and the row says so (meta.dictation.failed), which shows Retry.
    */
-  async sendDictated(text: string, attachments: Attachment[], chat: string = MAIN_CHAT, origin: MessageOrigin | JsonObject | undefined, take: string): Promise<void> {
+  async sendDictated(text: string, attachments: Attachment[], chat: string = MAIN_CHAT, origin: MessageOrigin | JsonObject | undefined, take: string, options?: { voice?: boolean }): Promise<void> {
     const takes = this.takes
     if (takes === null) return this.send(text, attachments, chat, origin)
     if (attachments.length > 0) this.allowFiles(attachments.map((attachment) => attachment.path))
@@ -779,6 +779,8 @@ export class Runner {
       ...chatTag(chat),
       ...this.originMeta(origin as JsonObject | undefined),
       dictation: { id: take, pending: true },
+      // A voice message: the chat plays his recording (voice.noteAudio of `take-<id>.wav`) and folds its text under it.
+      ...(options?.voice === true && voiceFileOf(take) !== null ? { voice: { file: voiceFileOf(take) } } : {}),
       // Not with any agent yet: a restart before the take settles still hands it over (restore).
       delivered: false,
     }
@@ -876,6 +878,17 @@ export class Runner {
     const where = visibility ?? viaVisibility(via)
     const meta = JSON.stringify({ ...chatTag(chat), via: via as unknown as JsonObject, ...(where === 'background' ? { visibility: 'background' } : {}), ...(projectForward ? { delivered: false } : {}) })
     const said = `${viaLabel(via)} ${clean}`
+    // Another brain holds the main chat: a helper's result, a desk's or a routine's notice goes there too, so one main
+    // agent answers him and its voice notes stream from there (9 Dec 2026: helpers this PC had started woke the PC's own
+    // main agent, and its voice notes reached his phone only once whole). It never moves the main chat: not his words.
+    if (!line.running && !projectForward) {
+      const to = await this.elsewhere(chat)
+      if (to !== null && this.mainRoute !== null && !line.running) {
+        const row = await this.addUserItem(chat, clean, JSON.stringify({ ...JSON.parse(meta), answeredOn: to }))
+        await this.mainRoute.post(to, row.id, said, [])
+        return
+      }
+    }
     if (!line.running) {
       void this.begin(line, said, [], { text: clean, meta })
       return
@@ -922,7 +935,7 @@ export class Runner {
    * (careful agents rightly ignore text there as prompt injection). Delivered once the engine says it took it in; one it
    * never got to goes back in line, in order, for the next turn.
    */
-  private turnMessages(line: ChatLine): TurnMessages {
+  private turnMessages(line: ChatLine, budget: StepBudget | null = null): TurnMessages {
     return {
       take: () => {
         const entries = line.steer.splice(0)
@@ -935,6 +948,11 @@ export class Runner {
       read: (ids) => {
         const read = line.taken.filter((entry) => ids.includes(entry.id))
         line.taken = line.taken.filter((entry) => !ids.includes(entry.id))
+        // A message read mid-turn starts a new turn's count: the cap is per message, not per engine run.
+        if (read.length > 0) budget?.reset()
+        // ...and it is the request what follows answers: his sends from here on belong to it.
+        const newest = read[read.length - 1]
+        if (newest !== undefined) void requestFromMessage(this.store, newest.id).then((request) => { if (request !== null) line.requestId = request.id }).catch(() => undefined)
         line.audienceReady = this.adoptAudience(line, read)
         void this.markDelivered(read)
       },
@@ -1567,7 +1585,11 @@ export class Runner {
         line.replyTo = origin.id
       }
 
-      if (userRow !== null) line.requestId = (await requestFromMessage(this.store, userRow.id))?.id ?? ''
+      // His message, typed here or sent from another device (posted): the request every send in this turn belongs to.
+      // 9 Dec 2026: a message from his phone answered on another brain carried none, so every Slack and Outlook send
+      // he asked for was held as "no request from the person".
+      const asked = userRow?.id ?? posted?.id
+      if (asked !== undefined) line.requestId = (await requestFromMessage(this.store, asked))?.id ?? ''
       const fixedLease = leaseId ?? once?.leaseId
       lease = this.devices?.leases?.begin({ kind: 'turn', chatId: line.chat, messageId: userRow?.id ?? posted?.id ?? '', prompt: user?.text ?? text, ...(fixedLease === undefined ? {} : { id: fixedLease }) }) ?? null
       line.leaseId = lease
@@ -2034,7 +2056,7 @@ export class Runner {
         prompt,
         images,
         // A message sent while it works reaches it as a message of its own, through the engine's own input.
-        messages: this.turnMessages(line),
+        messages: this.turnMessages(line, budget),
         ...(budget === null ? {} : { refuse: (name: string) => budget.take(name) }),
         ...(brain.model === '' ? {} : { model: brain.model }),
         ...(folder === '' ? {} : { folder }),
@@ -2941,8 +2963,18 @@ function clip(text: string, limit: number): string {
  * is the word QUIET (any case, with or without brackets or a full stop). A reply that only starts with it is words.
  */
 export const QUIET_REPLY = 'QUIET'
+/** The file name his voice message plays from (VoiceService.noteAudio), or null for a take id that cannot be one. */
+export function voiceFileOf(take: string): string | null {
+  return /^[\w-]{1,64}$/.test(take) ? `take-${take}.wav` : null
+}
+
 export function isQuietReply(text: string): boolean {
-  return /^[\[(]?\s*quiet\s*[\])]?[.!]?$/i.test(text.trim())
+  const t = text.trim()
+  if (/^[\[(]?\s*quiet\s*[\])]?[.!]?$/i.test(t)) return true
+  // The same thing in words (9 Dec 2026: "Nothing new for you." twice in his chat, each one a notification): a short
+  // "nothing for you" with no question and nothing after it that he needs.
+  return t.length <= 90 && !t.includes('?') &&
+    /^(nothing (new |else |more |here |needed )?(for you|from you|to report|to tell you|needs you)|no news for you|nothing new)( (here|right now|for now|yet|today|tonight))?[.!]?$/i.test(t)
 }
 
 /** How long the same words count as the note already in the chat (a reply and its notify_user, one message). */
