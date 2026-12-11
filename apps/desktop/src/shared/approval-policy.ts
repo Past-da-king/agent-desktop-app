@@ -244,6 +244,9 @@ function classifyUnrequested(facts: CardFacts): Verdict {
       if (to !== '') return HIM('outbound', 'A file or link addressed to someone.')
       return AGENT('own-device', 'A file to one of his own devices.')
     }
+    case 'transfer_pull':
+      // Off one of his own devices onto this one: the same as a file_send the other way round.
+      return AGENT('own-device', 'A file taken from one of his own devices.')
     case 'open_url':
       return AGENT('own-device', 'A link opened on his own device.')
     case 'shell_run':
