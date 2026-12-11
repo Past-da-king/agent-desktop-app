@@ -755,7 +755,9 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   // once, its whole take is written down here in one pass, and the agent's turn starts when the clean text lands.
   const takeBatch = createTakeBatch({
     voice,
-    languages: () => speechLanguages([], Intl.DateTimeFormat().resolvedOptions().locale),
+    // His two languages, English and isiZulu, in front of whatever this machine reports: a node has no microphone, so
+    // the phone's own list is all it would otherwise have to go on (11 Dec 2026).
+    languages: () => speechLanguages(['en-ZA', 'zu-ZA'], Intl.DateTimeFormat().resolvedOptions().locale),
     vocabulary: async () => vocabularyFrom(await store.list('memory')),
     extraWords: async () => {
       const own = [settings.get().userName, settings.get().agentName].filter((name) => name.trim() !== '' && name !== DEFAULT_SETTINGS.agentName)

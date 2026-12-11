@@ -51,7 +51,14 @@ export function createTakeBatch(deps: TakeBatchDeps, words?: () => string[]) {
     const sent = (extra?.languages ?? []).concat(deps.languages()).filter((tag, index, all) => all.findIndex((other) => other.toLowerCase() === tag.toLowerCase()) === index)
     const speech = { names: cleanVocabulary([...(extra?.names ?? []), ...own]), languageCodes: sent.slice(0, MAX_SPEECH_LANGUAGES), mode: 'verbatim' as const }
     return transcribeWhole(pcm, signal, {
-      one: (audio, audioSignal) => deps.voice.transcribe(audio, { ...speech, signal: audioSignal }),
+      // The one pass over the saved audio is Gemini, with his names and both his languages; the log line says which path
+      // took it, how many bytes and how long, so a take that came back wrong can be judged from the log alone (11 Dec 2026).
+      one: async (audio, audioSignal) => {
+        const started = Date.now()
+        const answer = await deps.voice.transcribe(audio, { ...speech, signal: audioSignal })
+        deps.log('Transcription path', { path: 'gemini', bytes: audio.length, ms: Date.now() - started, ...(answer.ok ? {} : { failed: true }) })
+        return answer
+      },
       log: deps.log,
       ...(onUpdate === undefined ? {} : { onUpdate }),
     })
