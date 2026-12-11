@@ -522,7 +522,10 @@ export class TransferEngine implements TransferQueue {
 
   private cannotTakeChunks(link: TransferLink, target: string): boolean {
     const tools = this.peerTools(link, target)
-    return tools === null ? false : !tools.includes('receive_file')
+    // An empty list is a device that has just reconnected and not said its hello yet: it is not an old device, and
+    // treating it as one is how a file to his 0.2.184 PC failed with "does not offer file_receive" (11 Dec 2026).
+    if (tools === null || tools.length === 0) return false
+    return !tools.includes('receive_file')
   }
 
   /**
@@ -593,6 +596,12 @@ export class TransferEngine implements TransferQueue {
     await this.save(record)
     // An older peer (before 0.2.184) has no receive_file: it can only take a whole file in one piece, up to 16 MB.
     // Asking such a device for a chunk used to leave the file queued for ever, or end as a 0-byte file there.
+    if (this.peerTools(link, record.to)?.length === 0) {
+      record.status = 'queued'
+      record.reason = `Waiting for ${this.label(record)} to say what it can take (it has just reconnected).`
+      await this.save(record)
+      return
+    }
     if (this.cannotTakeChunks(link, record.to)) {
       await this.sendLegacy(record, link)
       return
