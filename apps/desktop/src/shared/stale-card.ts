@@ -56,6 +56,10 @@ export function staleReason(facts: StaleFacts): StaleVerdict | null {
   if (facts.helperState !== undefined) {
     const ended = facts.helperState === null || ['done', 'failed', 'stopped'].includes(facts.helperState)
     if (ended && !facts.helperLive) return { reason: 'run-ended', why: 'The helper that asked has finished, so nothing is waiting for this.' }
+    // A helper that is still working may still be waiting on this very card: a step of its own is not proof that it
+    // carried on past the question (11 Dec 2026: he tapped Approve while the helper waited, and the card was told
+    // "the helper carried on past this" and closed under him).
+    if (facts.helperLive && facts.helperState === 'working') return null
     if (facts.helperProgressed) return { reason: 'already-done', why: 'The helper carried on past this, so what it asked for already happened.' }
     return null
   }

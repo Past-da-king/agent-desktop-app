@@ -104,8 +104,13 @@ describe('stale closure protects live waiters', () => {
     [{ newerCard: true }, 'replaced'], [{ helperState: 'done' }, 'run-ended'],
     [{ chatNewer: { user: true, agent: false } }, 'answered-elsewhere'],
     [{ chatNewer: { user: false, agent: true } }, 'already-done'],
-    [{ helperState: 'working', helperProgressed: true }, 'already-done'],
+    [{ helperState: 'working', helperProgressed: true, helperLive: false }, 'already-done'],
   ])('closes the stale cause %s', (extra, reason) => { expect(staleReason({ ...base, ...extra })?.reason).toBe(reason) })
+  it('never closes the card of a helper that is still working and may still be waiting on it', () => {
+    // He tapped Approve on a Slack DM card while the helper waited, and was told it "carried on past this".
+    expect(staleReason({ ...base, helperState: 'working', helperLive: true, helperProgressed: true })).toBeNull()
+    expect(staleReason({ ...base, helperState: 'working', helperLive: true, chatNewer: { user: false, agent: true } })).toBeNull()
+  })
   it('does not close a waiter, a remote asker or a fresh card', () => {
     expect(staleReason({ ...base, hasWaiter: true, helperState: 'done' })).toBeNull()
     expect(staleReason({ ...base, askerElsewhere: true, helperState: 'done' })).toBeNull()
