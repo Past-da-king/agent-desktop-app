@@ -96,14 +96,16 @@ describe('Codex: sign in with a code', () => {
     const home = cli.entry('codex', 'c2').dir
     const opened: string[] = []
     const done = cli.login('codex', (url) => opened.push(url), 'c2', { mode: 'code' })
-    await until(() => cli.signInPrompt('c2') !== null)
+    // The card shows the sign-in from the moment it starts (11 Dec 2026), so wait for the address and code themselves.
+    await until(() => (cli.signInPrompt('c2')?.code ?? '') !== '')
     expect(cli.signInPrompt('c2')).toMatchObject({ url: 'https://auth.openai.com/codex/device', code: 'YIAE-T7PBT', needsPaste: false })
     expect(readFileSync(join(home, 'args.txt'), 'utf8').trim()).toBe('login --device-auth')
     // Code mode opens nothing: the person uses the address wherever they like.
     expect(opened).toEqual([])
     // The prompt reaches the card through status.
     const status = await cli.status(list)
-    expect(status.find((each) => each.id === 'c2')?.signIn).toEqual({ url: 'https://auth.openai.com/codex/device', code: 'YIAE-T7PBT', needsPaste: false })
+    // `startedAt` rides along so the card can say how long the sign-in has been running.
+    expect(status.find((each) => each.id === 'c2')?.signIn).toMatchObject({ url: 'https://auth.openai.com/codex/device', code: 'YIAE-T7PBT', needsPaste: false })
     expect(status.find((each) => each.id === 'c1')?.signIn).toBeUndefined()
     writeFileSync(join(home, 'approve'), '1')
     const result = await done
@@ -140,7 +142,7 @@ describe('Claude: sign in with the address and the pasted code', () => {
     const opened: string[] = []
     process.env['BROWSER'] = '/usr/bin/firefox-would-open-this'
     const done = cli.login('claude', (url) => opened.push(url), 'k2', { mode: 'code' })
-    await until(() => cli.signInPrompt('k2') !== null)
+    await until(() => (cli.signInPrompt('k2')?.url ?? '') !== '')
     expect(cli.signInPrompt('k2')).toMatchObject({ url: 'https://claude.com/cai/oauth/authorize?code=true&client_id=abc&state=s1', needsPaste: true })
     const env = readFileSync(join(home, 'env.txt'), 'utf8').trim()
     expect(env).not.toBe('BROWSER=')

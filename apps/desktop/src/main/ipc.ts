@@ -2,6 +2,7 @@
  * Every `AgentApi` method over real IPC. Handlers validate their arguments, because the renderer
  * is untrusted: it may never make the main process read an arbitrary path or write a huge string.
  */
+import { AccountChecks, withApiAccounts } from './account-checks'
 import { makeSendOnce } from './runtime/send-once'
 import {
   PROVIDERS,
@@ -346,19 +347,31 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(CHANNELS.settings.accounts.add, async (_event, raw) => accountsStore().add(accountDraft(raw)))
   handle(CHANNELS.settings.accounts.update, async (_event, rawId, raw) => accountsStore().update(accountId(rawId), accountDraft(raw)))
   handle(CHANNELS.settings.accounts.remove, async (_event, rawId) => {
-    accountsStore().remove(accountId(rawId))
+    const id = accountId(rawId)
+    accountsStore().remove(id)
+    accountChecks.forget(id)
   })
   handle(CHANNELS.settings.accounts.setKey, async (_event, rawId, rawKey) => {
-    accountsStore().setKey(accountId(rawId), requireString(rawKey, 'key', MAX_KEY))
+    const id = accountId(rawId)
+    accountsStore().setKey(id, requireString(rawKey, 'key', MAX_KEY))
+    // A new key has not been judged yet: the row says "not checked yet", never last night's refusal.
+    accountChecks.forget(id)
   })
+  // What each account's last check said and how its last sign-in ended, kept on this computer only (account-checks.ts).
+  const accountChecks = new AccountChecks(store)
   handle(CHANNELS.settings.accounts.check, async (_event, rawId) => {
     const id = accountId(rawId)
     const account = accountsStore().find(id)
     if (account === null) throw new Error('No such account')
-    if (account.kind !== 'api') {
-      return deps.chat.checkCli === undefined ? { ok: false, message: 'Not available in this build.' } : deps.chat.checkCli(id)
-    }
-    return checkAccountKey(deps, account, accountsStore().key(id))
+    const result =
+      account.kind !== 'api'
+        ? deps.chat.checkCli === undefined
+          ? { ok: false, message: 'Not available in this build.' }
+          : await deps.chat.checkCli(id)
+        : await checkAccountKey(deps, account, accountsStore().key(id))
+    // A refused key keeps saying so on its row, instead of going back to "key saved" the moment the toast is gone.
+    if (account.kind === 'api' || result.ok) accountChecks.noteCheck(id, result)
+    return result
   })
   handle(CHANNELS.settings.accounts.listModels, async (_event, rawId) => {
     const id = accountId(rawId)
@@ -384,7 +397,11 @@ export function registerIpc(deps: IpcDeps): () => void {
     const id = accountId(rawId)
     if (accountsStore().find(id) === null) throw new Error('No such account')
     const mode = rawMode === 'code' ? 'code' : 'window'
-    return deps.chat.cliLogin === undefined ? { ok: false, message: 'Not available in this build.' } : deps.chat.cliLogin(id, mode)
+    const result = deps.chat.cliLogin === undefined ? { ok: false, message: 'Not available in this build.' } : await deps.chat.cliLogin(id, mode)
+    // The final word (which also covers the tiny turn that follows a sign-in) stays on the card after the toast is gone.
+    accountChecks.noteSignIn(id, result)
+    if (result.ok) accountChecks.noteCheck(id, result)
+    return result
   })
   handle(CHANNELS.settings.accounts.signInCode, async (_event, rawId, rawCode) => {
     const id = accountId(rawId)
@@ -393,7 +410,10 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(CHANNELS.settings.accounts.cancelSignIn, async (_event, rawId) => {
     deps.chat.cancelSignIn?.(accountId(rawId))
   })
-  handle(CHANNELS.settings.accounts.status, async () => (deps.chat.accountStatus === undefined ? [] : deps.chat.accountStatus()))
+  // Every account, API-key ones included: the engine only reports the plan accounts, so those rows are added here.
+  handle(CHANNELS.settings.accounts.status, async () =>
+    withApiAccounts(deps.chat.accountStatus === undefined ? [] : await deps.chat.accountStatus(), accountsStore().all(), accountChecks),
+  )
   handle(CHANNELS.settings.accounts.chatBrain, async (_event, rawChat) => {
     const chat = requireString(rawChat, 'chat', 64)
     if (deps.chat.chatBrain === undefined) {

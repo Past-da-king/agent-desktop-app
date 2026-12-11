@@ -51,13 +51,15 @@ import type {
 import { mockVoice } from '../voice/mock-voice'
 import { DEMO_CHATS } from './chats-demo'
 import { mockHotkeys } from './mock-hotkeys'
-import { readMode, seedFor, type DemoMode } from './seed'
+import { readMode, seedFor, signInDemoRunning, type DemoMode } from './seed'
 import { cardInfo, HELPER_STALE_MS, helperCards } from '../../shared/helper-cards'
 import { lightRow } from '../../shared/light-row'
 import { localRoutes } from '../../shared/route-target'
 import { repin } from '../../shared/miniapps'
 
 const mockRoutes = localRoutes()
+
+type AiAccountStatus = import('@agent/core').AiAccountStatus
 
 type RowStore = { [E in EntityName]: Array<EntityMap[E]> }
 
@@ -596,6 +598,44 @@ function appName(slug: string): string {
   )
 }
 
+/**
+ * The account rows of the sign-in proof (?demo=signin, ?demo=signin2): one Claude plan whose last sign-in failed, one
+ * ChatGPT plan, an API-key account with no key and one whose key the provider refused, with one sign-in in flight so
+ * both hand-offs can be seen (Claude's page and pasted code, Codex's device address and one-time code).
+ */
+function signedOutStatuses(running: 'claude' | 'codex'): AiAccountStatus[] {
+  const now = Date.now()
+  const base: Pick<AiAccountStatus, 'email' | 'plan' | 'usage' | 'usageAt' | 'limited' | 'sharedLogin'> = { email: '', plan: '', usage: [], usageAt: 0, limited: false, sharedLogin: false }
+  return [
+    {
+      id: 'acc_claude',
+      kind: 'claude',
+      label: 'Claude plan',
+      ...base,
+      signedIn: false,
+      signInResult: { ok: false, message: 'Your session expired. Run the sign-in again.', at: now - 4 * 60_000 },
+      ...(running === 'claude' ? { signIn: { url: 'https://claude.ai/oauth/authorize?code=true&client_id=abc&state=s1', code: '', needsPaste: true, startedAt: now - 12_000 } } : {}),
+    },
+    {
+      id: 'acc_codex',
+      kind: 'codex',
+      label: 'ChatGPT plan',
+      ...base,
+      signedIn: false,
+      ...(running === 'codex' ? { signIn: { url: 'https://chatgpt.com/device', code: 'ABCD-1234', needsPaste: false, startedAt: now - 20_000 } } : {}),
+    },
+    { id: 'acc_go', kind: 'api', label: 'OpenCode Go', ...base, signedIn: false },
+    {
+      id: 'acc_anthropic',
+      kind: 'api',
+      label: 'Anthropic',
+      ...base,
+      signedIn: false,
+      checked: { ok: false, message: 'That key was not accepted.', at: now - 42 * 60_000 },
+    },
+  ]
+}
+
 export const mockAgent: AgentApi = {
   platform: 'web',
   version: '0.0.0',
@@ -684,6 +724,11 @@ export const mockAgent: AgentApi = {
       },
       async cancelSignIn() {},
       async status() {
+        // The signed-out sign-in proof (?demo=signin, ?demo=signin2): every kind of unusable account, and one sign-in
+        // running, exactly as the main process reports them.
+        if (mode === 'signin' || mode === 'signin2') {
+          return signedOutStatuses(signInDemoRunning(mode))
+        }
         const emails = ['ayanda@example.com', 'info@example.org', 'team@example.net']
         return settings.accounts
           .filter((a) => a.kind !== 'api')
