@@ -8,7 +8,7 @@ import { chmodSync, rmSync } from 'node:fs'
 import { createConnection, createServer, type Server } from 'node:net'
 import { join } from 'node:path'
 
-import { DEVICES_CHANNELS } from '../shared/devices-channels'
+import { DEVICES_CHANNELS, TRANSFER_CHANNELS } from '../shared/devices-channels'
 import type { HandlerTable } from './runtime'
 
 /** What the control line may call: the Devices settings, nothing else. */
@@ -25,6 +25,11 @@ const ALLOWED: ReadonlySet<string> = new Set([
   DEVICES_CHANNELS.setNetwork,
   // headless/devices.ts JOIN_CHANNEL: take a freshly paired brain's bundle.
   'agent:devices.join',
+  // One file transfer, from the command line (agent-node transfer send|pull|status|list).
+  TRANSFER_CHANNELS.send,
+  TRANSFER_CHANNELS.pull,
+  TRANSFER_CHANNELS.status,
+  TRANSFER_CHANNELS.list,
 ])
 
 export function controlPath(dataDir: string): string {

@@ -28,6 +28,8 @@ import { loadIdentity } from '../main/devices/identity'
 import { OverlayNet } from '../main/devices/net'
 import { DEVICES_CHANNELS } from '../shared/devices-channels'
 import { callControl, startControl, terminalQr } from './control'
+import { describeTransfer } from '../main/devices/transfer-engine'
+import { TRANSFER_CHANNELS } from '../shared/devices-channels'
 import { headlessFacts, JOIN_CHANNEL, startHeadlessDevices } from './devices'
 import { readConfig, writeConfig, type NodeConfig } from './node-config'
 import { pair, parsePairLink, shortCodeTarget } from './pair'
@@ -46,6 +48,9 @@ const HELP = `agent-node: your agent as a service
   agent-node pair --url https://host:7787 --code ABCD-EFGH join with an address and short code
   agent-node offer                                         pair a phone or computer to THIS node (QR + code)
   agent-node devices                                       the paired devices (or the brains, when stopped)
+  agent-node transfer send --to NAME --path FILE [--wait]   move a file to another of your devices (chunked, resumes)
+  agent-node transfer pull --from NAME --path FILE [--wait]  take a file from another device onto this one
+  agent-node transfer status --id ID | list                 how a transfer is going
   agent-node roles <id> brain,hands | move <id> up|down    who answers, in which order
   agent-node revoke <id>                                   take a device out
   agent-node config [--listen ADDR] [--port N] [--url U]   where it listens, and an address that reaches it
@@ -509,6 +514,94 @@ async function netCommand(args: Args): Promise<number> {
   return 0
 }
 
+/**
+ * agent-node transfer: the ONE file transfer from the command line, through the running node's own engine (so a script
+ * moves a file exactly the way an agent does). --wait follows it to the end and prints the sha256 of the file where it
+ * landed, which is the proof that the bytes survived the trip.
+ */
+async function transfer(args: Args): Promise<number> {
+  const dataDir = dataDirOf(args)
+  const sub = args.positional[0] ?? ''
+  const wait = args.flags.get('wait') === true || args.flags.get('wait') === 'true'
+  const asJson = args.flags.get('json') === true || args.flags.get('json') === 'true'
+  const id = flag(args, 'id')
+  if (sub === 'list') {
+    const rows = (await callControl(dataDir, TRANSFER_CHANNELS.list)) as Array<Record<string, unknown>>
+    if (asJson) {
+      console.log(JSON.stringify(rows))
+      return 0
+    }
+    if (rows.length === 0) console.log('No transfers yet.')
+    for (const row of rows) console.log(`${String(row['id'])}  ${describeTransfer(row as never)}`)
+    return 0
+  }
+  if (sub === 'status') {
+    if (id === '') {
+      console.error('Which transfer? agent-node transfer status --id ID')
+      return 1
+    }
+    const row = (await callControl(dataDir, TRANSFER_CHANNELS.status, [id])) as Record<string, unknown>
+    if (asJson) {
+      console.log(JSON.stringify(row))
+      return 0
+    }
+    console.log(describeTransfer(row as never))
+    if (typeof row['savedTo'] === 'string' && row['savedTo'] !== '') console.log(`It is at ${String(row['savedTo'])}`)
+    return 0
+  }
+  if (sub !== 'send' && sub !== 'pull') {
+    console.log(HELP)
+    return 1
+  }
+  const path = flag(args, 'path')
+  if (path === '') {
+    console.error('Which file? --path /full/path/to/it')
+    return 1
+  }
+  const started = Date.now()
+  const input: Record<string, unknown> = { path }
+  if (flag(args, 'name') !== '') input['name'] = flag(args, 'name')
+  if (sub === 'send') input['to'] = flag(args, 'to')
+  else {
+    input['from'] = flag(args, 'from')
+    if (flag(args, 'save') !== '') input['save'] = flag(args, 'save')
+  }
+  const record = (await callControl(dataDir, sub === 'send' ? TRANSFER_CHANNELS.send : TRANSFER_CHANNELS.pull, [input])) as Record<string, unknown>
+  if (asJson) console.log(JSON.stringify(record))
+  else console.log(`Transfer ${String(record['id'])}: ${describeTransfer(record as never)}`)
+  if (!wait) return 0
+  let last = ''
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const row = (await callControl(dataDir, TRANSFER_CHANNELS.status, [record['id']])) as Record<string, unknown>
+    const line = describeTransfer(row as never)
+    if (line !== last) {
+      console.log(`  ${line}`)
+      last = line
+    }
+    const status = row['status']
+    if (status === 'delivered') {
+      const saved = typeof row['savedTo'] === 'string' ? row['savedTo'] : ''
+      const seconds = ((Date.now() - started) / 1000).toFixed(1)
+      console.log(`Delivered in ${seconds}s${saved === '' ? '' : ` at ${saved}`}`)
+      if (saved !== '') console.log(`sha256 ${await sha256File(saved)}`)
+      return 0
+    }
+    if (status === 'failed' || status === 'expired') {
+      console.error(`Stopped: ${String(row['reason'] ?? status)}`)
+      return 2
+    }
+  }
+}
+
+async function sha256File(path: string): Promise<string> {
+  const { createHash } = await import('node:crypto')
+  const { createReadStream } = await import('node:fs')
+  const hash = createHash('sha256')
+  for await (const part of createReadStream(path)) hash.update(part as Buffer)
+  return hash.digest('hex')
+}
+
 async function deviceAction(args: Args, action: 'revoke' | 'roles' | 'move'): Promise<number> {
   const dataDir = dataDirOf(args)
   const id = args.positional[0] ?? ''
@@ -541,6 +634,8 @@ export async function run(argv: string[]): Promise<number> {
       return pairCommand(args)
     case 'devices':
       return devices(args)
+    case 'transfer':
+      return transfer(args)
     case 'offer':
       return offer(args)
     case 'revoke':

@@ -19,6 +19,17 @@ export const DEVICES_CHANNELS = {
   allowFirewall: 'agent:devices.allowFirewall',
 } as const
 
+/**
+ * One file transfer, driven from the command line (agent-node transfer): the same engine the app runs, so the harness
+ * and any script move files exactly the way an agent does.
+ */
+export const TRANSFER_CHANNELS = {
+  send: 'agent:transfer.send',
+  pull: 'agent:transfer.pull',
+  status: 'agent:transfer.status',
+  list: 'agent:transfer.list',
+} as const
+
 export const DEVICES_EVENTS = {
   changed: 'agent:evt:devices.changed',
 } as const

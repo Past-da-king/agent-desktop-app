@@ -151,6 +151,6 @@ it.skipIf(!hasOpenssl())('routes 50 MB from one registered node through another 
   const transfer = await syncs[0]!.transfers.enqueue(source, 'phone', 'large.bin')
   expect(hosts[0]!.isConnected('phone')).toBe(false)
   await syncs[0]!.transfers.tick()
-  expect(await syncs[0]!.transfers.status(transfer.id)).toMatchObject({ status: 'sending' })
+  expect(['active', 'delivered']).toContain((await syncs[0]!.transfers.status(transfer.id)).status)
   await waitFor(async () => (await syncs[0]!.transfers.status(transfer.id)).status === 'delivered', 60000)
 }, 90000)

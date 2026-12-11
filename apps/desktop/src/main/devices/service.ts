@@ -13,7 +13,7 @@ import { compareDeviceOrder, hasTiedPriorities, type DeviceJoinResult, type Devi
 
 import { filterRows } from '../../shared/list-where'
 
-import { DEVICES_CHANNELS, DEVICES_EVENTS } from '../../shared/devices-channels'
+import { DEVICES_CHANNELS, TRANSFER_CHANNELS, DEVICES_EVENTS } from '../../shared/devices-channels'
 import { qrMatrix } from '../../shared/qr'
 import { WslRelay, type WslRelayDeps } from './wsl-relay'
 import { appClock } from '../clock/app-clock'
@@ -1033,6 +1033,41 @@ export class DevicesService {
     })
     ipc.handle(DEVICES_CHANNELS.setShareGroup, async (_event, group, on) => this.setShareGroup(String(group), on === true))
     ipc.handle(DEVICES_CHANNELS.allowFirewall, async () => this.allowFirewall())
+    // One file transfer from the command line: the same engine, the same frames, the same records.
+    const engine = (): NonNullable<typeof devicesState.sync>['transfers'] => {
+      const sync = devicesState.sync
+      if (sync === null) throw new Error('Devices is off: switch it on before moving a file.')
+      return sync.transfers
+    }
+    const device = async (raw: unknown): Promise<{ id: string; name: string }> => {
+      const wanted = typeof raw === 'string' ? raw.trim() : ''
+      if (wanted === '') throw new Error('Say which device: its name or id (agent-node devices lists them).')
+      const rows = await this.list()
+      const found = rows.find((row) => row.id === wanted) ?? rows.find((row) => row.name.toLowerCase() === wanted.toLowerCase())
+        ?? rows.find((row) => row.name.toLowerCase().includes(wanted.toLowerCase()))
+      if (found === undefined) throw new Error(`No device called ${wanted}. agent-node devices lists them.`)
+      return { id: found.id, name: found.name }
+    }
+    ipc.handle(TRANSFER_CHANNELS.send, async (_event, raw) => {
+      const input = (raw ?? {}) as Record<string, unknown>
+      const path = typeof input['path'] === 'string' ? input['path'] : ''
+      if (path === '') throw new Error('Say which file: --path /full/path')
+      const target = await device(input['to'])
+      return engine().push(path, target.id, typeof input['name'] === 'string' ? input['name'] : '')
+    })
+    ipc.handle(TRANSFER_CHANNELS.pull, async (_event, raw) => {
+      const input = (raw ?? {}) as Record<string, unknown>
+      const path = typeof input['path'] === 'string' ? input['path'] : ''
+      if (path === '') throw new Error('Say which file on the other device: --path Download/photo.jpg')
+      const from = await device(input['from'])
+      return engine().pull(from.id, path, typeof input['save'] === 'string' ? input['save'] : '', typeof input['name'] === 'string' ? input['name'] : '')
+    })
+    ipc.handle(TRANSFER_CHANNELS.status, async (_event, raw) => {
+      const id = typeof raw === 'string' ? raw.trim() : ''
+      if (id === '') throw new Error('Which transfer? Give its id (agent-node transfer list).')
+      return engine().get(id)
+    })
+    ipc.handle(TRANSFER_CHANNELS.list, async () => engine().list())
   }
 
   // ---- inside ----
