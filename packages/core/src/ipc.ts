@@ -371,7 +371,7 @@ export const DEFAULT_SETTINGS: Settings = {
   transcriptionProvider: 'groq',
   groqModel: 'whisper-large-v3-turbo',
   speakReplies: false,
-  recordingAudioKeep: 'today',
+  recordingAudioKeep: 'week',
   decisionsEnabled: false,
   decisionsBackend: 'gemini',
   decisionsThreshold: 0.9,

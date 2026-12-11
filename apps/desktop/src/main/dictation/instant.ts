@@ -26,6 +26,8 @@ export interface InstantSendDeps {
   log: (message: string, fields?: Record<string, string | number | boolean>) => void
   /** Where the callers leave what to do with a take's text; one is made when none is given. */
   takeFinals?: Map<string, (text: string) => void>
+  /** Keeps the take's whole audio as a recording (recordings/store.ts keepPhoneAudio), so it can be written down again. */
+  keepAudio?: (pcm: Buffer) => Promise<string | null>
 }
 
 export interface InstantSend {
@@ -55,6 +57,7 @@ export function createInstantSend(deps: InstantSendDeps): InstantSend {
     },
     retrying: (take) => deps.runner()?.markRefining(take.id, take.chat),
     retryFailed: (take) => deps.runner()?.refineDictated(take.id, '', false, take.chat),
+    ...(deps.keepAudio === undefined ? {} : { keepAudio: (pcm) => deps.keepAudio?.(pcm) ?? Promise.resolve(null) }),
     log: deps.log,
   })
   deps.runner()?.setTakes(queue)

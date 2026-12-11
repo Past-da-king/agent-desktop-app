@@ -2144,6 +2144,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
       batch: (pcm, signal, extra) => (dictation === null ? Promise.resolve({ ok: false as const, error: 'Dictation is not ready.' }) : dictation.transcribe(pcm, signal, extra)),
       runner: () => runner ?? null,
       takeFinals,
+      ...(recordingsStore === null ? {} : { keepAudio: (pcm: Buffer) => recordingsStore?.keepPhoneAudio(pcm) ?? Promise.resolve(null) }),
       log: (message, fields) => logger.info(message, fields),
     })
     pendingTakes = instant.queue

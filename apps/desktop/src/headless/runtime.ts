@@ -773,6 +773,8 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     dir,
     batch: (pcm, signal, extra) => takeBatch(pcm, signal, undefined, extra),
     runner: () => theRunner,
+    // A phone's take is kept like a recording, so it can be written down again after a bad pass (11 Dec 2026).
+    keepAudio: (pcm) => recordings.keepPhoneAudio(pcm),
     log: (message, fields) => logger.info(message, fields),
   })
   void instant.resume().then((count) => (count > 0 ? logger.info('Dictation takes resumed', { count }) : undefined))

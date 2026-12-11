@@ -34,6 +34,8 @@ export interface TakeRecord {
   bytes?: number
   /** Set once the last piece arrived and the byte count was checked. */
   completeAt?: number
+  /** The take's whole audio is also saved as a recording (so it can be written down again later). */
+  audioKept?: boolean
   error?: string
   acceptedAt: number
 }
@@ -75,6 +77,11 @@ export interface PendingDeps {
   retrying?: (take: TakeRecord) => Promise<void> | void
   /** The pass of a Retry failed again: the message says Sent as heard again. */
   retryFailed?: (take: TakeRecord) => Promise<void> | void
+  /**
+   * The take's whole audio, kept like a recording so it can be written down again (11 Dec 2026). Called once, when the
+   * take is complete and before the pass: yesterday his 8.5 minute note's audio was gone and nothing could redo it.
+   */
+  keepAudio?: (pcm: Buffer, take: TakeRecord) => Promise<string | null>
 }
 
 export class PendingTakes {
@@ -328,6 +335,11 @@ export class PendingTakes {
     let result: BatchResult
     try {
       const pcm = await fsp.readFile(this.pcmFile(id))
+      if (this.deps.keepAudio !== undefined && record.audioKept !== true) {
+        // Before the pass, so the audio survives whatever the pass does (a failed take keeps it for Retry and for a later run).
+        record.audioKept = (await this.deps.keepAudio(pcm, record).catch(() => null)) !== null
+        await this.save(record)
+      }
       result = await this.deps.batch(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), { names: record.names ?? [], languages: record.languages ?? [] })
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : 'Could not transcribe that.' }
@@ -400,8 +412,14 @@ export class PendingTakes {
     }
   }
 
+  /** One counter for temp names, so two saves of the same take never share a file and lose each other's rename. */
+  private saves = 0
+
   private async save(record: TakeRecord): Promise<void> {
-    const temp = `${this.jsonFile(record.id)}.tmp`
+    // A piece arriving while the pass is saving would otherwise write the same .tmp: the rename of one deletes the
+    // other's file and the save throws ENOENT (11 Dec 2026, a take uploading while its own pass ran).
+    this.saves += 1
+    const temp = `${this.jsonFile(record.id)}.${process.pid}.${this.saves}.tmp`
     await fsp.writeFile(temp, JSON.stringify(record))
     await fsp.rename(temp, this.jsonFile(record.id))
   }
