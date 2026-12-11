@@ -104,10 +104,37 @@ const realSleep = (ms: number): Promise<void> => new Promise((resolve) => {
   timer.unref?.()
 })
 
-/** A device's own words for a chunk answer, as this engine understands them (or a plain error). */
+/**
+ * A device's own words for a chunk answer, as this engine understands them. A phone sends an object; a computer sends
+ * the same JSON as text (its tools answer with text), and older builds wrap it in { text } or { value }: all of them
+ * are the one answer, so they are all read here rather than at each call site.
+ */
 export function normalize(reply: unknown): TransferReply {
-  if (typeof reply !== 'object' || reply === null) throw new Error('The other device gave no answer')
-  const value = reply as Record<string, unknown>
+  let answer = reply
+  for (let depth = 0; depth < 3; depth++) {
+    if (typeof answer === 'string') {
+      const text = answer.trim()
+      if (!text.startsWith('{')) throw new Error('The other device answered: ' + text.slice(0, 200))
+      try {
+        answer = JSON.parse(text) as unknown
+      } catch {
+        throw new Error('The other device answered something unreadable: ' + text.slice(0, 200))
+      }
+      continue
+    }
+    if (typeof answer === 'object' && answer !== null) {
+      const wrapped = answer as Record<string, unknown>
+      if (wrapped['status'] !== undefined) break
+      const inner = wrapped['value'] ?? wrapped['text'] ?? wrapped['result']
+      if (inner !== undefined) {
+        answer = inner
+        continue
+      }
+    }
+    break
+  }
+  if (typeof answer !== 'object' || answer === null) throw new Error('The other device gave no answer')
+  const value = answer as Record<string, unknown>
   const status = value['status']
   if (status === 'partial' && typeof value['nextIndex'] === 'number') {
     return { status: 'partial', nextIndex: value['nextIndex'], bytes: typeof value['bytes'] === 'number' ? value['bytes'] : 0 }
@@ -516,7 +543,23 @@ export class TransferEngine implements TransferQueue {
 
   /** One chunk of a peer's file, as the peer answers it. */
   private async ask(link: TransferLink, record: TransferRecord, index: number): Promise<{ status: 'chunk'; index: number; dataBase64: string; name: string; size: number; sha256: string; total: number } | { status: 'end'; size: number; sha256: string; total: number }> {
-    const reply = await link.call(record.from, 'transfer_serve', { path: record.remotePath, transferId: record.id, index })
+    let reply = await link.call(record.from, 'transfer_serve', { path: record.remotePath, transferId: record.id, index })
+    for (let depth = 0; depth < 3; depth++) {
+      if (typeof reply === 'string' && reply.trim().startsWith('{')) {
+        reply = JSON.parse(reply) as unknown
+        continue
+      }
+      if (typeof reply === 'object' && reply !== null) {
+        const wrapped = reply as Record<string, unknown>
+        if (wrapped['status'] !== undefined) break
+        const inner = wrapped['value'] ?? wrapped['text'] ?? wrapped['result']
+        if (inner !== undefined) {
+          reply = inner
+          continue
+        }
+      }
+      break
+    }
     if (typeof reply !== 'object' || reply === null) throw new Error('The other device gave no answer')
     const value = reply as Record<string, unknown>
     if (value['status'] === 'chunk' && typeof value['dataBase64'] === 'string' && typeof value['index'] === 'number') {
@@ -651,12 +694,13 @@ export class TransferEngine implements TransferQueue {
 }
 
 /** One line a person reads for a record: what it is, how far it got, and why it stopped when it did. */
-export function describeTransfer(record: TransferRecord, chunkSize = TRANSFER_CHUNK_SIZE): string {
-  const percent = record.size === 0 ? 0 : Math.min(100, Math.floor((record.bytes * 100) / record.size))
-  const moving = record.status === 'active' ? ` ${percent}%` : ''
-  const stage = record.status === 'active' ? (percent >= 100 ? ' 100%, confirming' : moving) : ''
-  const kind = record.direction === 'push' ? 'to' : 'from'
-  const who = record.direction === 'push' ? record.to : record.from
-  void chunkSize
-  return `${record.name} ${kind} ${who}: ${record.status}${stage}${record.reason === '' ? '' : ` (${record.reason})`}`
+export function describeTransfer(record: TransferRecord): string {
+  const size = Number.isFinite(record.size) ? record.size : 0
+  const chunkSize = Number.isFinite(record.chunkSize) ? record.chunkSize : TRANSFER_CHUNK_SIZE
+  const bytes = Number.isFinite(record.bytes) && record.bytes > 0 ? record.bytes : Math.min(size, Math.max(0, (record.nextIndex ?? 0)) * chunkSize)
+  const percent = size > 0 ? Math.min(100, Math.floor((bytes * 100) / size)) : 0
+  const moving = record.status === 'active' || String(record.status) === 'sending' ? (percent >= 100 ? ' 100%, confirming' : ` ${percent}%`) : ''
+  const kind = record.direction === 'pull' ? 'from' : 'to'
+  const who = record.direction === 'pull' ? record.from : record.to
+  return `${record.name} ${kind} ${who}: ${String(record.status)}${moving}${record.reason === '' || record.reason === undefined ? '' : ` (${record.reason})`}`
 }

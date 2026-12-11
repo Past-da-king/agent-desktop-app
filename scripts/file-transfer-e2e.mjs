@@ -59,7 +59,7 @@ function startNode(name, port, dataDir) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   // A name of its own, so --to and --from pick one device and never a guess.
   writeFileSync(join(dataDir, 'node.json'), JSON.stringify({ name, port, listen: '127.0.0.1' }))
-  const child = spawn(process.execPath, [bundle, 'start', '--listen', '127.0.0.1', '--port', String(port)], {
+  const child = spawn(process.execPath, [bundle, 'start', '--listen', '127.0.0.1', '--port', String(port), '--url', `https://127.0.0.1:${port}`], {
     env: { ...process.env, AGENT_DATA_DIR: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
@@ -93,8 +93,9 @@ async function pair(host, guest) {
   const offer = node(host.dataDir, 'offer', '--no-qr')
   const link = /Pairing link:\s*(\S+)/.exec(offer.out)?.[1] ?? ''
   if (link === '') throw new Error(`No pairing link from ${host.name}: ${offer.out.slice(0, 400)}`)
+  say(`link for ${guest.name}: ${link.slice(0, 120)}…`)
   const joined = node(guest.dataDir, 'pair', link)
-  if (joined.code !== 0) throw new Error(`${guest.name} could not pair: ${joined.out.slice(0, 600)}`)
+  if (joined.code !== 0) throw new Error(`${guest.name} could not pair with ${link}: ${joined.out.slice(0, 600)}`)
   say(`${guest.name} paired with ${host.name}`)
   return guest
 }
@@ -177,8 +178,13 @@ async function resumeLeg(from, to) {
     return
   }
   const record = JSON.parse(made.out.trim().split('\n').pop())
-  // Let a few chunks land, then take the receiving node away.
-  await sleep(1200)
+  // Let a few chunks land (but not the whole file), then take the receiving node away.
+  for (let i = 0; i < 100; i++) {
+    await sleep(300)
+    const row = JSON.parse(node(from.dataDir, 'transfer', 'status', '--id', record.id, '--json').out.trim().split('\n').pop())
+    if (row.status === 'delivered' || row.status === 'failed') break
+    if (row.bytes >= 2 * 1048576) break
+  }
   await stopNode(to)
   await sleep(2500)
   const waited = JSON.parse(node(from.dataDir, 'transfer', 'status', '--id', record.id, '--json').out.trim().split('\n').pop())
@@ -214,9 +220,9 @@ async function main() {
   closeSync(bigFd)
   say(`small ${(statSync(small).size / 1024).toFixed(0)} KB, big ${BIG_MB} MB`)
 
-  const A = await startNode('node-a', 7821, join(lab, 'node-a'))
-  const B = await startNode('node-b', 7822, join(lab, 'node-b'))
-  say(`both nodes up: ${A.name} :7821, ${B.name} :7822`)
+  const A = await startNode('node-a', Number(flag('porta', '7861')), join(lab, 'node-a'))
+  const B = await startNode('node-b', Number(flag('portb', '7862')), join(lab, 'node-b'))
+  say(`both nodes up: ${A.name} :${A.port}, ${B.name} :${B.port}`)
   try {
     await pair(A, B)
     say(`each node sees the other: ${devices(A.dataDir).split('\n').map((line) => line.split(/\s{2,}/).slice(0, 2).join(' ')).join(' | ').slice(0, 300)}`)

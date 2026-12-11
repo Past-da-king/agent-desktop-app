@@ -103,13 +103,20 @@ export async function runReceiveFile(inbox: string, args: Record<string, unknown
   })
 }
 
+/**
+ * One source for every pull served here: it keeps each file's size and sha256 per path+mtime, so a 200 MB file is
+ * hashed once for the whole pull instead of once per chunk (that was 800 reads of the file: minutes instead of
+ * seconds).
+ */
+const servedSource = new TransferSource()
+
 /** A chunk of a file FROM this computer, for another device pulling it (the ONE transfer's get). */
 export async function runServeFile(args: Record<string, unknown>): Promise<unknown> {
   const path = typeof args['path'] === 'string' ? args['path'].trim() : ''
   const index = typeof args['index'] === 'number' ? args['index'] : Number(args['index'] ?? 0)
   if (path === '' || !isAbsolute(path)) throw new Error('A pull needs the full path of a file on this computer.')
   if (!Number.isSafeInteger(index) || index < 0) throw new Error('A pull needs a chunk index.')
-  return new TransferSource().read(path, index)
+  return servedSource.read(path, index)
 }
 
 function fileTools(inbox: string): Tool[] {

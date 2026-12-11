@@ -565,8 +565,15 @@ export class DeviceToolHub {
     try {
       const queued = await transfers.enqueue(path, target.id, shown)
       void transfers.tick().catch(() => undefined)
-      const size = queued.size >= 1048576 ? `${(queued.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(queued.size / 1024))} KB`
-      return { ok: true, state: 'waiting', text: `Transfer ${queued.id}: ${shown} (${size}) is on its way to ${target.name}. Tell the agent transfer_status ${queued.id} if they ask how it is going.`, device: target.name }
+      const bytes = typeof queued.size === 'number' && Number.isFinite(queued.size) ? queued.size : 0
+      const size = bytes === 0 ? 'size unknown' : bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+      const row = await this.deps.store.get('device', target.id)
+      const here = this.host?.isConnected(target.id) === true || this.deps.reachable?.(target.id) === true || this.deps.relayUp?.() === true
+      // Never a bare "queued": either it is moving, or the person is told why not and when it will give up.
+      const text = here
+        ? `Transfer ${queued.id}: ${shown} (${size}) is queued and on its way to ${target.name}. transfer_status ${queued.id} follows it.`
+        : `${target.name} is ${row === null ? 'offline' : this.offlineSince(row)}, so ${shown} (${size}) is kept here and goes the moment it is back: transfer ${queued.id}. It gives up with a reason after 30 minutes; transfer_status ${queued.id} says where it stands.`
+      return { ok: true, state: 'waiting', text, device: target.name }
     } catch (error) {
       return { ok: false, state: 'failed', text: `Could not start the transfer: ${error instanceof Error ? error.message : String(error)}`, device: target.name }
     }
