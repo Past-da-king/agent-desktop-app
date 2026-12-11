@@ -2228,10 +2228,19 @@ export class Runner {
   async cliLogin(accountId?: string, mode: 'window' | 'code' = 'window'): Promise<{ ok: boolean; message: string }> {
     if (this.cli === undefined) return { ok: false, message: 'This build cannot run on a plan.' }
     // The sign-in page opens in the app's own private window (openSignInWindow), never the default browser.
-    const signedIn = await this.cli.login(this.cliOf(accountId), (url) => this.openSignInWindow(url, accountId ?? ''), accountId, { mode })
+    let signedIn: { ok: boolean; message: string }
+    try {
+      signedIn = await this.cli.login(this.cliOf(accountId), (url) => this.openSignInWindow(url, accountId ?? ''), accountId, { mode })
+    } catch (error) {
+      // The engine could not even be started: say that in words he can act on, never a dead card (11 Dec 2026).
+      return { ok: false, message: `The sign-in could not be started: ${error instanceof Error ? error.message : 'the program did not run'}.` }
+    }
     if (!signedIn.ok) return signedIn
+    // The login is in. The test message only says whether the plan answers NOW (a limit, a network blip): a failure
+    // there must not read as "you are not signed in" (11 Dec 2026).
     const checked = await this.checkCli(accountId)
-    return checked.ok ? { ok: true, message: signedIn.message.replace(/\.$/, '') + ' and working on your plan.' } : checked
+    if (checked.ok) return { ok: true, message: signedIn.message.replace(/\.$/, '') + ' and working on your plan.' }
+    return { ok: false, message: `${signedIn.message.replace(/\.$/, '')}, but the test message did not get an answer: ${checked.message}` }
   }
 
   /** Claude's sign-in page shows a code: it is pasted on the account's card and goes to the engine. */
