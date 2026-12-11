@@ -468,6 +468,10 @@ export async function createRemoteAgent(): Promise<AgentApi> {
       recordChunk: rpc('voice.recordChunk'),
       recordEnd: rpc('voice.recordEnd'),
       takeAudio: rpc('voice.takeAudio'),
+      takeStart: rpc('voice.takeStart'),
+      takeChunk: rpc('voice.takeChunk'),
+      takeEnd: rpc('voice.takeEnd'),
+      takeState: rpc('voice.takeState'),
     },
 
     hotkeys: { status: async () => [], pause: async () => undefined },

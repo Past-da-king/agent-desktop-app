@@ -84,7 +84,8 @@ import { cachedLister, likelyHolder, listProcesses } from './hotkey-holders'
 import { createDictation, type DictationSetup } from './dictation/setup'
 import { speechLanguages } from './dictation/transcriber'
 import type { PendingTakes } from './dictation/pending'
-import { createInstantSend } from './dictation/instant'
+import { createInstantSend, takePiecesOf } from './dictation/instant'
+import { passLimitMs } from './dictation/pending'
 import { Recordings } from './recordings/store'
 import { recoveredNoticeText, startRecordingsUpkeep, type Upkeep } from './recordings/upkeep'
 import { chatTag } from './runtime/chat-lines'
@@ -377,6 +378,9 @@ let pendingTakes: PendingTakes | null = null
 const takeFinals = new Map<string, (text: string) => void>()
 /** The voice.takeAudio handler (dictation/instant.ts), set once dictation is up. */
 let takeAudioHandler: ((input: import('@agent/core').VoiceTakeInput) => Promise<import('@agent/core').VoiceTakeAck>) | null = null
+/** The same take in pieces (dictation/instant.ts takePiecesOf): set once dictation is up. */
+let takePiecesHandler: ReturnType<typeof takePiecesOf> | null = null
+const NOT_TAKING = Promise.resolve({ ok: false, error: 'This computer cannot take dictated audio yet.' })
 let agentBrowser: AgentBrowser | null = null
 let disposeIpc: (() => void) | null = null
 let disposeStore: (() => void) | null = null
@@ -2098,10 +2102,16 @@ async function startServices(win: BrowserWindow): Promise<void> {
     // Kept like his own recordings, so a take that came back wrong can be replayed (voice-notes/recordings/phone-audio).
     if (recordingsStore !== null) void recordingsStore.keepPhoneAudio(pcm)
     // `extra` (phone 0.15.75): the audio is the whole take, with the phone's own names and languages: one pass.
-    if (dictation !== null) return dictation.transcribe(pcm, AbortSignal.timeout(transcribeLimitMs(pcm.length)), extra)
+    if (dictation !== null) return dictation.transcribe(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), extra)
     const service = voice
     return service === null ? Promise.resolve({ ok: false, text: '', error: 'Voice is not ready.' }) : service.transcribe(pcm)
-  }, (input) => (takeAudioHandler === null ? Promise.resolve({ ok: false, error: 'This computer cannot take dictated audio yet.' }) : takeAudioHandler(input)))
+  }, (input) => (takeAudioHandler === null ? Promise.resolve({ ok: false, error: 'This computer cannot take dictated audio yet.' }) : takeAudioHandler(input)), {
+    // A take in 256 KB pieces: a long voice note never crosses the link as one 20 MB frame (11 Dec 2026).
+    start: (input) => (takePiecesHandler === null ? NOT_TAKING : takePiecesHandler.start(input)),
+    chunk: (input) => (takePiecesHandler === null ? NOT_TAKING : takePiecesHandler.chunk(input)),
+    end: (input) => (takePiecesHandler === null ? NOT_TAKING : takePiecesHandler.end(input)),
+    state: (input) => (takePiecesHandler === null ? NOT_TAKING : takePiecesHandler.state(input)),
+  })
 
   // Dictation anywhere: the pill window holds the microphone, the words are typed into the app in front.
   const voiceService = voice
@@ -2134,6 +2144,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     })
     pendingTakes = instant.queue
     takeAudioHandler = instant.takeAudio
+    takePiecesHandler = takePiecesOf(instant)
     void instant.resume().then((count) => (count > 0 ? logger.info('Dictation takes resumed', { count }) : undefined))
   }
   // A recording the last run left unfinished (a crash, an update's restart) is finished from what is on disk, he is

@@ -286,6 +286,10 @@ const api: AgentApi = {
     recordChunk: (id, pcm) => call<void>(CHANNELS.voice.recordChunk, id, pcm),
     recordEnd: (id, outcome) => call<void>(CHANNELS.voice.recordEnd, id, outcome),
     takeAudio: (input) => call<VoiceTakeAck>(CHANNELS.voice.takeAudio, input),
+    takeStart: (input) => call<VoiceTakeAck>(CHANNELS.voice.takeStart, input),
+    takeChunk: (input) => call<VoiceTakeAck>(CHANNELS.voice.takeChunk, input),
+    takeEnd: (input) => call<VoiceTakeAck>(CHANNELS.voice.takeEnd, input),
+    takeState: (input) => call<VoiceTakeAck>(CHANNELS.voice.takeState, input),
   },
 
   hotkeys: {

@@ -155,6 +155,11 @@ export const CHANNELS = {
     recordChunk: 'agent:voice.recordChunk',
     recordEnd: 'agent:voice.recordEnd',
     takeAudio: 'agent:voice.takeAudio',
+    // A take in pieces (11 Dec 2026): start, 256 KB pieces from the offset the computer has, then the end.
+    takeStart: 'agent:voice.takeStart',
+    takeChunk: 'agent:voice.takeChunk',
+    takeEnd: 'agent:voice.takeEnd',
+    takeState: 'agent:voice.takeState',
   },
   hotkeys: {
     status: 'agent:hotkeys.status',

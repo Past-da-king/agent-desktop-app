@@ -3,7 +3,7 @@
  * touching the shared handlers. Arguments are checked: the renderer is untrusted.
  */
 import { CHANNELS, EVENTS } from '../../shared/channels'
-import type { DeviceCall, VoiceTakeAck, VoiceTakeInput } from '@agent/core'
+import type { DeviceCall, VoiceTakeAck, VoiceTakeInput, VoiceTakePiece, VoiceTakeStart } from '@agent/core'
 
 import { liveFromInput } from '../../shared/sender'
 import { messageOrigin, originWithLive } from '../devices/origin'
@@ -36,6 +36,13 @@ export function registerVoiceIpc(
   transcribeDevice?: (pcm: Buffer, extra?: WholeExtra) => Promise<{ ok: boolean; text?: string; error?: string }>,
   /** Instant send: a dictated message's audio, by recording id (dictation/pending.ts). */
   takeAudio?: (input: VoiceTakeInput) => Promise<VoiceTakeAck>,
+  /** The same take in pieces, for a device that keeps a long voice note inside the link's window. */
+  takePieces?: {
+    start: (input: VoiceTakeStart) => Promise<VoiceTakeAck>
+    chunk: (input: VoiceTakePiece) => Promise<VoiceTakeAck>
+    end: (input: { id: string; bytes?: number }) => Promise<VoiceTakeAck>
+    state: (input: { id: string }) => Promise<VoiceTakeAck>
+  },
 ): void {
   ipcMain.handle(CHANNELS.voice.setKey, async (_event, key) => {
     if (typeof key !== 'string' || key.length > MAX_KEY) throw new Error('key must be text')
@@ -52,6 +59,22 @@ export function registerVoiceIpc(
   ipcMain.handle(CHANNELS.voice.takeAudio, async (_event, raw) => {
     if (takeAudio === undefined) return { ok: false, error: 'This computer cannot take dictated audio.' }
     return takeAudio(takeInput(raw))
+  })
+  ipcMain.handle(CHANNELS.voice.takeStart, async (_event, raw) => {
+    if (takePieces === undefined) return { ok: false, error: 'This computer takes whole takes only. Send it with voice.takeAudio.' }
+    return takePieces.start(takeStartInput(raw))
+  })
+  ipcMain.handle(CHANNELS.voice.takeChunk, async (_event, raw) => {
+    if (takePieces === undefined) return { ok: false, error: 'This computer takes whole takes only. Send it with voice.takeAudio.' }
+    return takePieces.chunk(takePieceInput(raw))
+  })
+  ipcMain.handle(CHANNELS.voice.takeEnd, async (_event, raw) => {
+    if (takePieces === undefined) return { ok: false, error: 'This computer takes whole takes only. Send it with voice.takeAudio.' }
+    return takePieces.end(takeEndInput(raw))
+  })
+  ipcMain.handle(CHANNELS.voice.takeState, async (_event, raw) => {
+    if (takePieces === undefined) return { ok: false, error: 'This computer takes whole takes only.' }
+    return takePieces.state({ id: recordingId(raw) })
   })
   ipcMain.handle(CHANNELS.voice.speak, async (_event, text) => {
     if (typeof text !== 'string' || text.length > MAX_SPEAK) throw new Error('text must be text')
@@ -205,4 +228,50 @@ export function takeInput(raw: unknown): VoiceTakeInput {
   const languages = strings(input['languages'], 6, 12)
   if (languages.length > 0) out.languages = languages
   return out
+}
+
+/** A recording id, the one thing every take call is keyed by. */
+function recordingId(raw: unknown): string {
+  const id = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['id'] : undefined
+  if (typeof id !== 'string' || !/^[\w:-]{1,64}$/.test(id)) throw new Error('id must be a recording id')
+  return id
+}
+
+/** The size one piece may be: 256 KB is what the phone sends; a little room for a device that sends more. */
+export const MAX_TAKE_PIECE = 1024 * 1024
+
+/** voice.takeStart: what is coming, so the computer can answer with the resume point (pure). */
+export function takeStartInput(raw: unknown): VoiceTakeStart {
+  if (typeof raw !== 'object' || raw === null) throw new Error('take must be an object')
+  const input = raw as Record<string, unknown>
+  const out: VoiceTakeStart = { id: recordingId(raw) }
+  if (typeof input['chat'] === 'string' && /^[\w:-]{1,100}$/.test(input['chat'])) out.chat = input['chat']
+  if (typeof input['caption'] === 'string') out.caption = input['caption'].slice(0, 200_000)
+  const size = input['bytes']
+  // A take is at most an hour of 16 kHz mono PCM16: anything bigger is not a take.
+  if (typeof size === 'number' && Number.isInteger(size) && size >= 0 && size <= MAX_DICTATION) out.bytes = size
+  const names = strings(input['names'], 100, 60)
+  if (names.length > 0) out.names = names
+  const languages = strings(input['languages'], 6, 12)
+  if (languages.length > 0) out.languages = languages
+  return out
+}
+
+/** voice.takeChunk: one piece, with the offset it belongs at (pure). */
+export function takePieceInput(raw: unknown): VoiceTakePiece {
+  if (typeof raw !== 'object' || raw === null) throw new Error('take must be an object')
+  const input = raw as Record<string, unknown>
+  const id = recordingId(raw)
+  const offset = input['offset']
+  if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) throw new Error('offset must be a byte count')
+  const audio = new Uint8Array(bytes(input['audio'], MAX_TAKE_PIECE))
+  if (audio.byteLength === 0) throw new Error('a piece has audio')
+  return { id, offset, audio, ...(input['last'] === true ? { last: true } : {}) }
+}
+
+/** voice.takeEnd: the id, and the size the device promised (pure). */
+export function takeEndInput(raw: unknown): { id: string; bytes?: number } {
+  const id = recordingId(raw)
+  const size = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['bytes'] : undefined
+  return typeof size === 'number' && Number.isInteger(size) && size >= 0 && size <= MAX_DICTATION ? { id, bytes: size } : { id }
 }

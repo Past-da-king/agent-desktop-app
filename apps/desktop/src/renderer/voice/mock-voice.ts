@@ -176,6 +176,18 @@ export function mockVoice(deps: MockVoiceDeps): VoiceApi {
     async takeAudio() {
       return { ok: true, state: 'done' }
     },
+    async takeStart() {
+      return { ok: true, state: 'done' }
+    },
+    async takeChunk() {
+      return { ok: true, state: 'done' }
+    },
+    async takeEnd() {
+      return { ok: true, state: 'done' }
+    },
+    async takeState() {
+      return { ok: true, state: 'done' }
+    },
     async recordEnd() {
       return undefined
     },

@@ -17,7 +17,7 @@ import { join } from 'node:path'
 
 import type { BatchResult } from './controller'
 
-export type TakeState = 'queued' | 'running' | 'done' | 'failed'
+export type TakeState = 'uploading' | 'queued' | 'running' | 'done' | 'failed'
 
 export interface TakeRecord {
   id: string
@@ -30,6 +30,10 @@ export interface TakeRecord {
   languages?: string[]
   /** The clean text, once the pass finished. */
   text?: string
+  /** How many bytes the sending device said the whole take is (0/absent: it did not say). */
+  bytes?: number
+  /** Set once the last piece arrived and the byte count was checked. */
+  completeAt?: number
   error?: string
   acceptedAt: number
 }
@@ -48,6 +52,15 @@ const ID_PATTERN = /^[\w:-]{1,64}$/
 /** How long the agent's turn may wait for a take of `bytes` of 16 kHz PCM16: 30 s + 0.5 s per second said, at most 100 s. */
 export function holdCapMs(bytes: number): number {
   return Math.min(100_000, Math.round(30_000 + (bytes / 32_000) * 500))
+}
+
+/**
+ * How long the whole-take pass itself may take: 60 s + one second per second of audio, at least two minutes and at most
+ * a quarter of an hour. It is NOT the agent's turn's wait (holdCapMs): an 8 minute take was being cut off after 100 s
+ * because the two shared one number, which is how a long note came back empty (11 Dec 2026).
+ */
+export function passLimitMs(bytes: number): number {
+  return Math.max(120_000, Math.min(900_000, Math.round(60_000 + (bytes / 32_000) * 1_000)))
 }
 
 export interface PendingDeps {
@@ -105,6 +118,123 @@ export class PendingTakes {
     return { accepted: true, duplicate: false, state: 'queued' }
   }
 
+  /**
+   * A take that arrives in pieces (11 Dec 2026): open or reopen it and answer where to carry on from. Idempotent by
+   * recording id, so a device that reconnected after a dropped link simply asks again and gets its own resume point.
+   * The audio already on disk is never thrown away, and a take that is already written down is left alone.
+   */
+  async expect(input: { id: string; chat: string | null; live: string; bytes?: number; names?: string[]; languages?: string[] }): Promise<{ state: TakeState; duplicate: boolean; received: number; bytes?: number }> {
+    if (!ID_PATTERN.test(input.id)) throw new Error('id must be a recording id')
+    const have = await this.load(input.id)
+    const received = (await this.size(input.id)) ?? 0
+    if (have !== null) {
+      if (have.state === 'done') return { state: 'done', duplicate: true, received, ...(have.bytes === undefined ? {} : { bytes: have.bytes }) }
+      // A failed take that is sent again runs again (the same rule voice.takeAudio has always had).
+      if (have.state === 'failed') {
+        have.state = 'uploading'
+        delete have.error
+      }
+      // The chat and the caption are the newest the device has, so a take that came back keeps its message.
+      if (have.chat !== input.chat) have.chat = input.chat
+      if (input.live !== '') have.live = input.live
+      if (input.bytes !== undefined) have.bytes = input.bytes
+      if (input.names !== undefined) have.names = input.names.slice(0, 100)
+      if (input.languages !== undefined) have.languages = input.languages.slice(0, 6)
+      await this.save(have)
+      return { state: have.state, duplicate: true, received, ...(have.bytes === undefined ? {} : { bytes: have.bytes }) }
+    }
+    const record: TakeRecord = {
+      id: input.id,
+      chat: input.chat,
+      live: input.live,
+      state: 'uploading',
+      ...(input.bytes === undefined ? {} : { bytes: input.bytes }),
+      ...(input.names === undefined ? {} : { names: input.names.slice(0, 100) }),
+      ...(input.languages === undefined ? {} : { languages: input.languages.slice(0, 6) }),
+      acceptedAt: (this.deps.now ?? Date.now)(),
+    }
+    await fsp.mkdir(this.deps.dir, { recursive: true })
+    await this.save(record)
+    return { state: 'uploading', duplicate: false, received, ...(input.bytes === undefined ? {} : { bytes: input.bytes }) }
+  }
+
+  /**
+   * One piece of a take, written at its own offset, so a piece sent twice is harmless and a piece that overlaps what is
+   * already there fills the gap instead of doubling the audio. Answers the offset the device should carry on from; a
+   * piece from before that offset is simply acknowledged (`duplicate`).
+   */
+  async append(id: string, offset: number, chunk: Buffer): Promise<{ received: number; duplicate: boolean }> {
+    if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be a byte count')
+    const record = await this.load(id)
+    if (record === null) throw new Error('That take was not started. Start it again.')
+    if (record.state === 'done') return { received: (await this.size(id)) ?? 0, duplicate: true }
+    await fsp.mkdir(this.deps.dir, { recursive: true })
+    return this.serialised(id, async () => {
+      const have = (await this.size(id)) ?? 0
+      if (offset + chunk.length <= have) return { received: have, duplicate: true }
+      if (offset > have) throw new Error(`The computer has ${have} bytes of this take. Carry on from there.`)
+      if (offset === have) {
+        await fsp.appendFile(this.pcmFile(id), chunk)
+        return { received: have + chunk.length, duplicate: false }
+      }
+      // Overlaps what is here: write only the part beyond it, in place.
+      const beyond = chunk.subarray(have - offset)
+      const handle = await fsp.open(this.pcmFile(id), 'r+')
+      try {
+        await handle.write(beyond, 0, beyond.length, have)
+      } finally {
+        await handle.close()
+      }
+      return { received: have + beyond.length, duplicate: false }
+    })
+  }
+
+  /**
+   * The last piece has arrived: check the byte count against what the device said, then run the one pass. A take whose
+   * bytes do not add up is not run; the answer says how many the computer holds so the device can send the rest.
+   */
+  async finish(id: string, bytes?: number): Promise<{ state: TakeState; received: number; expected: number | null; complete: boolean }> {
+    const record = await this.load(id)
+    if (record === null) throw new Error('That take was not started. Start it again.')
+    const received = (await this.size(id)) ?? 0
+    const expected = bytes ?? record.bytes ?? null
+    if (record.state === 'done') return { state: 'done', received, expected, complete: true }
+    if (expected !== null && received < expected) return { state: record.state, received, expected, complete: false }
+    if (expected !== null && received > expected) {
+      // More than was promised (a piece sent twice and written beyond): keep exactly the take.
+      const handle = await fsp.open(this.pcmFile(id), 'r+')
+      try {
+        await handle.truncate(expected)
+      } finally {
+        await handle.close()
+      }
+    }
+    record.state = 'queued'
+    record.completeAt = (this.deps.now ?? Date.now)()
+    if (expected !== null) record.bytes = expected
+    await this.save(record)
+    this.start(id)
+    return { state: 'queued', received: expected ?? received, expected, complete: true }
+  }
+
+  /** What the computer holds for a take: for the device's resume point, its state and any error. */
+  async details(id: string): Promise<{ state: TakeState; received: number; bytes?: number; error?: string } | null> {
+    const record = await this.load(id)
+    if (record === null) return null
+    const received = (await this.size(id)) ?? 0
+    return { state: record.state, received, ...(record.bytes === undefined ? {} : { bytes: record.bytes }), ...(record.error === undefined ? {} : { error: record.error }) }
+  }
+
+  /** Writes to one take go one at a time, so two pieces that arrive together never interleave. */
+  private readonly writes = new Map<string, Promise<unknown>>()
+
+  private serialised<T>(id: string, job: () => Promise<T>): Promise<T> {
+    const before = this.writes.get(id) ?? Promise.resolve()
+    const next = before.then(job, job)
+    this.writes.set(id, next.catch(() => undefined))
+    return next
+  }
+
   /** At start: every take that was waiting or running when the app closed carries on. */
   async resume(): Promise<number> {
     let names: string[] = []
@@ -117,7 +247,15 @@ export class PendingTakes {
     for (const name of names) {
       if (!name.endsWith('.json')) continue
       const record = await this.load(name.slice(0, -5))
-      if (record === null || (record.state !== 'queued' && record.state !== 'running')) continue
+      if (record === null) continue
+      if (record.state === 'uploading') {
+        // A device that was cut off mid-take asks again when it is back; one that never came back is cleared away
+        // after a day so nothing is left half-written for ever.
+        const now = (this.deps.now ?? Date.now)()
+        if (now - record.acceptedAt > 86_400_000) await this.drop(record.id)
+        continue
+      }
+      if (record.state !== 'queued' && record.state !== 'running') continue
       count += 1
       this.start(record.id)
     }
@@ -190,8 +328,7 @@ export class PendingTakes {
     let result: BatchResult
     try {
       const pcm = await fsp.readFile(this.pcmFile(id))
-      const limit = holdCapMs(pcm.length)
-      result = await this.deps.batch(pcm, AbortSignal.timeout(limit), { names: record.names ?? [], languages: record.languages ?? [] })
+      result = await this.deps.batch(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), { names: record.names ?? [], languages: record.languages ?? [] })
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : 'Could not transcribe that.' }
     }
@@ -227,6 +364,13 @@ export class PendingTakes {
     const list = this.waiters.get(settled.id) ?? []
     this.waiters.delete(settled.id)
     for (const fn of list) fn(settled)
+  }
+
+  /** Forget a take altogether (its record and its audio). */
+  async drop(id: string): Promise<void> {
+    await fsp.rm(this.jsonFile(id), { force: true })
+    await fsp.rm(this.pcmFile(id), { force: true })
+    this.records.delete(id)
   }
 
   private jsonFile(id: string): string {

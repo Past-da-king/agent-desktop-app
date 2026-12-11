@@ -1814,10 +1814,38 @@ export interface VoiceTakeInput {
 
 export interface VoiceTakeAck {
   ok: boolean
-  /** queued, running, done or failed: where the take is. */
+  /** uploading, queued, running, done or failed: where the take is. */
   state?: string
   duplicate?: boolean
   error?: string
+  /** How many bytes of the take the computer holds (the resume point when a link dropped). */
+  received?: number
+  /** The size the computer expects, when the device said it. */
+  bytes?: number
+}
+
+/**
+ * A take uploaded in pieces (11 Dec 2026), so a long voice note survives a dropped link and never crosses the wire as
+ * one 20 MB frame: the device says what is coming, sends 256 KB pieces from the offset the computer has, and ends it.
+ * Every step is idempotent by recording id, so a reconnected device simply carries on.
+ */
+export interface VoiceTakeStart {
+  id: string
+  chat?: string | null
+  caption?: string
+  /** The whole take's size in bytes, when the device knows it. */
+  bytes?: number
+  names?: string[]
+  languages?: string[]
+}
+
+export interface VoiceTakePiece {
+  id: string
+  /** Byte offset of this piece in the take; anything else means the computer already has more and says so. */
+  offset: number
+  audio: Uint8Array
+  /** The last piece: the pass runs once the byte count checks out. */
+  last?: boolean
 }
 
 export type VoiceResult<T> = ({ ok: true } & T) | { ok: false; error: string }
@@ -1967,6 +1995,12 @@ export interface VoiceApi {
    * again from the audio the computer kept.
    */
   takeAudio(input: VoiceTakeInput): Promise<VoiceTakeAck>
+  /** A take in pieces (newer devices): where to carry on from, the pieces themselves, and the end of it. */
+  takeStart(input: VoiceTakeStart): Promise<VoiceTakeAck>
+  takeChunk(input: VoiceTakePiece): Promise<VoiceTakeAck>
+  takeEnd(input: { id: string; bytes?: number }): Promise<VoiceTakeAck>
+  /** What the computer holds for a take: the resume point, its state and any error. */
+  takeState(input: { id: string }): Promise<VoiceTakeAck>
 }
 
 export type Unsubscribe = () => void

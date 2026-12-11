@@ -44,7 +44,8 @@ import { VAULT_EVENTS } from '../shared/vault-channels'
 import { registerVoiceIpc } from '../main/voice/ipc'
 import { HelperFeed } from '../main/devices/helper-feed'
 import { VoiceService, transcribeLimitMs } from '../main/voice/service'
-import { createInstantSend } from '../main/dictation/instant'
+import { createInstantSend, takePiecesOf } from '../main/dictation/instant'
+import { passLimitMs } from '../main/dictation/pending'
 import { createTakeBatch } from '../main/dictation/take-batch'
 import { speechLanguages } from '../main/dictation/transcriber'
 import { dictationWordsFromProjects, vocabularyFrom } from '../main/memory/vocabulary'
@@ -785,8 +786,9 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   }, (pcm, extra) => {
     // A linked phone's recording gets the phone's names and languages in front of this node's own: one pass over the whole take.
     void recordings.keepPhoneAudio(pcm)
-    return takeBatch(pcm, AbortSignal.timeout(transcribeLimitMs(pcm.length)), undefined, extra)
-  }, (input) => instant.takeAudio(input))
+    // The pass over a whole take gets passLimitMs (a long note is not cut at 100 s); the agent's turn keeps its own cap.
+    return takeBatch(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), undefined, extra)
+  }, (input) => instant.takeAudio(input), takePiecesOf(instant))
 
   const disposeIpc = registerIpc({
     acts,

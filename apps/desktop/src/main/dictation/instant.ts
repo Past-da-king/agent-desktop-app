@@ -5,7 +5,7 @@
  */
 import { join } from 'node:path'
 
-import type { VoiceTakeAck, VoiceTakeInput } from '@agent/core'
+import type { VoiceTakeAck, VoiceTakeInput, VoiceTakePiece, VoiceTakeStart } from '@agent/core'
 
 import type { BatchResult } from './controller'
 import { PendingTakes } from './pending'
@@ -32,8 +32,13 @@ export interface InstantSend {
   queue: PendingTakes
   /** What to do with the whole-take text when it lands (the kept recording's transcript), by take id. */
   takeFinals: Map<string, (text: string) => void>
-  /** The voice.takeAudio handler. */
+  /** The voice.takeAudio handler (one frame; every device that has not learned pieces yet). */
   takeAudio(input: VoiceTakeInput): Promise<VoiceTakeAck>
+  /** The take in pieces: where to carry on from, the pieces, the end of it, and its state. */
+  takeStart(input: VoiceTakeStart): Promise<VoiceTakeAck>
+  takeChunk(input: VoiceTakePiece): Promise<VoiceTakeAck>
+  takeEnd(input: { id: string; bytes?: number }): Promise<VoiceTakeAck>
+  takeState(input: { id: string }): Promise<VoiceTakeAck>
   /** Runs every take the last run left queued or running. */
   resume(): Promise<number>
 }
@@ -74,5 +79,40 @@ export function createInstantSend(deps: InstantSendDeps): InstantSend {
       return { ok: true, state: result.state, duplicate: result.duplicate }
     },
     resume: () => queue.resume(),
+    takeStart: async (input) => {
+      // The device says what is coming and hears where to carry on from. It also fixes the row's own state, so a phone
+      // that reconnects after a drop picks the take up again instead of starting it over.
+      const opened = await queue.expect({
+        id: input.id,
+        chat: input.chat ?? null,
+        live: input.caption ?? '',
+        ...(input.bytes === undefined ? {} : { bytes: input.bytes }),
+        ...(input.names === undefined ? {} : { names: input.names }),
+        ...(input.languages === undefined ? {} : { languages: input.languages }),
+      })
+      return { ok: true, state: opened.state, duplicate: opened.duplicate, received: opened.received, ...(opened.bytes === undefined ? {} : { bytes: opened.bytes }) }
+    },
+    takeChunk: async (input) => {
+      const piece = await queue.append(input.id, input.offset, Buffer.from(input.audio))
+      if (input.last !== true) return { ok: true, state: 'uploading', received: piece.received, duplicate: piece.duplicate }
+      const ended = await queue.finish(input.id)
+      if (!ended.complete) return { ok: false, received: ended.received, ...(ended.expected === null ? {} : { bytes: ended.expected }), error: `The take is not all here: ${ended.received} of ${ended.expected ?? '?'} bytes.` }
+      return { ok: true, state: ended.state, received: ended.received }
+    },
+    takeEnd: async (input) => {
+      const ended = await queue.finish(input.id, input.bytes)
+      if (!ended.complete) return { ok: false, state: ended.state, received: ended.received, ...(ended.expected === null ? {} : { bytes: ended.expected }), error: `The take is not all here: ${ended.received} of ${ended.expected ?? '?'} bytes.` }
+      return { ok: true, state: ended.state, received: ended.received }
+    },
+    takeState: async (input) => {
+      const at = await queue.details(input.id)
+      if (at === null) return { ok: false, error: 'That take is not on this computer.' }
+      return { ok: true, state: at.state, received: at.received, ...(at.bytes === undefined ? {} : { bytes: at.bytes }), ...(at.error === undefined ? {} : { error: at.error }) }
+    },
   }
+}
+
+/** The piece handler a caller hands to registerVoiceIpc, so both the app and the node wire it the same way. */
+export function takePiecesOf(send: InstantSend): { start: (i: VoiceTakeStart) => Promise<VoiceTakeAck>; chunk: (i: VoiceTakePiece) => Promise<VoiceTakeAck>; end: (i: { id: string; bytes?: number }) => Promise<VoiceTakeAck>; state: (i: { id: string }) => Promise<VoiceTakeAck> } {
+  return { start: send.takeStart, chunk: send.takeChunk, end: send.takeEnd, state: send.takeState }
 }
