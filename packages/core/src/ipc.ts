@@ -120,8 +120,15 @@ export interface AiAccountStatus {
   limited: boolean
   /** True for the account that still uses the computer's own shared login (~/.claude, ~/.codex). */
   sharedLogin: boolean
-  /** A sign-in is running for this account: the address to open and the code to enter (Claude: a code to paste). */
-  signIn?: { url: string; code: string; needsPaste: boolean }
+  /**
+   * A sign-in is running for this account: the address to open and the code to enter (Claude: a code to paste).
+   * Present from the moment it starts, with `url` and `code` empty until the engine prints them (11 Dec 2026).
+   */
+  signIn?: { url: string; code: string; needsPaste: boolean; startedAt?: number }
+  /** How this account's last sign-in ended: so the card says who it signed in as, or what the engine said, after it. */
+  signInResult?: { ok: boolean; message: string; at: number; cancelled?: boolean }
+  /** The last check made for this account (an API key's tiny request, or a plan's turn) and what it said. */
+  checked?: { ok: boolean; message: string; at: number }
 }
 
 export const NO_PICK: AiPick = { account: '', model: '' }

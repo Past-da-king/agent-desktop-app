@@ -52,14 +52,43 @@ export interface AccountRan {
 
 /** What a running sign-in shows on the account's card. */
 export interface SignInPrompt {
+  /** Empty until the engine has printed it: the card says a sign-in is running from the moment it starts. */
   url: string
   code: string
   /** Claude: the page shows a code the person pastes into the card. */
   needsPaste: boolean
+  /** When the sign-in started (epoch ms), so the card can say how long it has been running. */
+  startedAt: number
+}
+
+/** How a sign-in ended: kept per account so the card can say it even when the answer itself was missed. */
+export interface SignInOutcome {
+  ok: boolean
+  message: string
+  at: number
+  /** The person stopped it: not a failure worth worrying about. */
+  cancelled?: boolean
 }
 
 /** How long an account that hit a limit it gave no reset time for is skipped by failover. */
 export const LIMIT_PAUSE_MS = 30 * 60_000
+
+/** How long a sign-in may run before it is stopped (the engine can wait for a person for ever). */
+export const SIGN_IN_TIMEOUT_MS = 10 * 60_000
+
+/**
+ * The last thing a failed engine actually printed: blank lines, colour codes and the trailing prompt go, so the card
+ * shows a sentence a person can act on rather than an empty line (11 Dec 2026: the card used to say nothing at all).
+ */
+export function lastRealLine(output: string): string {
+  const lines = output
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !/^[>:.\-\s]+$/.test(line))
+  return (lines[lines.length - 1] ?? '').slice(0, 200)
+}
 
 export interface CliTurnRequest {
   cli: CliId
@@ -160,6 +189,15 @@ export function scriptToolsForTurn(request: Pick<CliTurnRequest, 'tools' | 'thre
 /** A native binary inside app.asar cannot be started; electron-builder unpacks it next to the archive. */
 function unpacked(path: string): string {
   return path.replace(`app.asar${sep}`, `app.asar.unpacked${sep}`)
+}
+
+/** One sign-in in flight: what the card shows, the engine, and whether the person or a newer sign-in stopped it. */
+interface RunningSignIn {
+  prompt: SignInPrompt
+  child: ChildProcess | null
+  cancelled: boolean
+  /** A newer sign-in for the same account replaced this one: it is not a failure of its own. */
+  replaced: boolean
 }
 
 export class CliHost {
@@ -334,31 +372,43 @@ export class CliHost {
   }
 
   /** Sign-ins running now, by account: what to show the person (address, code) and how to reach the engine. */
-  private readonly signIns = new Map<string, { prompt: SignInPrompt; child: ChildProcess }>()
+  private readonly signIns = new Map<string, RunningSignIn>()
+  /** How each account's last sign-in ended, kept after it is over (11 Dec 2026). */
+  private readonly signInEnds = new Map<string, SignInOutcome>()
 
-  /** What a running sign-in is waiting for, for the account's card: the address, the code, or a code to paste. */
+  /**
+   * What a running sign-in is waiting for, for the account's card: the address, the code, or a code to paste. Not null
+   * from the moment it starts, so the card says a sign-in is running before the engine has printed anything (the card
+   * used to stay dead for those seconds, and for ever when an engine printed nothing at all).
+   */
   signInPrompt(account: string): SignInPrompt | null {
     const running = this.signIns.get(account)
-    // Nothing to show until the engine has printed its address (and, for Codex, its code).
-    if (running === undefined || running.prompt.url === '' || (!running.prompt.needsPaste && running.prompt.code === '')) return null
+    if (running === undefined) return null
     return { ...running.prompt }
+  }
+
+  /** How this account's last sign-in ended, or null when none has run since the app started. */
+  signInResult(account: string): SignInOutcome | null {
+    return this.signInEnds.get(account) ?? null
   }
 
   /** Claude shows a code on its sign-in page; the person pastes it and it goes to the engine. False when none is waiting. */
   submitSignInCode(account: string, code: string): boolean {
     const running = this.signIns.get(account)
     const text = code.trim()
-    if (running === undefined || !running.prompt.needsPaste || text === '' || running.child.stdin === null || running.child.stdin.destroyed) return false
-    running.child.stdin.write(`${text}\n`)
+    const stdin = running?.child?.stdin
+    if (running === undefined || !running.prompt.needsPaste || text === '' || stdin === null || stdin === undefined || stdin.destroyed) return false
+    stdin.write(`${text}\n`)
     return true
   }
 
-  /** Stops a running sign-in. */
+  /** Stops a running sign-in. The card is told it was cancelled, not that it failed. */
   cancelSignIn(account: string): void {
     const running = this.signIns.get(account)
     if (running === undefined) return
+    running.cancelled = true
     this.signIns.delete(account)
-    running.child.kill()
+    running.child?.kill()
   }
 
   /** A program that does nothing, for BROWSER: the engine must not open the computer's default browser. */
@@ -374,16 +424,28 @@ export class CliHost {
    * already signed in as ONE account). Codex uses its device flow (`codex login --device-auth`: an address and a
    * one-time code, no browser); Claude is started with BROWSER set to a no-op and its address is read from its output
    * (the page shows a code to paste, see submitSignInCode). The address and code are kept for the account's card
-   * (signInPrompt). mode 'window' also hands the address to `openUrl` (the app's own private window); 'code' only
-   * shows it. Up to 10 minutes.
+   * (signInPrompt), which shows the sign-in from the moment it starts. mode 'window' also hands the address to
+   * `openUrl` (the app's own private window); 'code' only shows it. Up to 10 minutes.
    */
-  login(cli: CliId, openUrl: (url: string) => void, account?: string, options: { mode?: 'window' | 'code' } = {}): Promise<{ ok: boolean; message: string }> {
+  login(
+    cli: CliId,
+    openUrl: (url: string) => void,
+    account?: string,
+    options: { mode?: 'window' | 'code'; timeoutMs?: number } = {},
+  ): Promise<{ ok: boolean; message: string; cancelled?: boolean }> {
     const program = this.engine(cli)
     const name = cli === 'claude' ? 'Claude' : 'ChatGPT'
     if (program === null) return Promise.resolve({ ok: false, message: `The ${name} sign-in is not available in this build.` })
     const entry = this.entry(cli, account)
     const key = account ?? ''
-    this.cancelSignIn(key)
+    // A sign-in already running for this account is replaced, never stacked: the old engine is stopped and its own
+    // answer says it was replaced, so the person is never told the older one failed.
+    const previous = this.signIns.get(key)
+    if (previous !== undefined) {
+      previous.replaced = true
+      this.signIns.delete(key)
+      previous.child?.kill()
+    }
     // A fresh home signs in as whoever completes the page, never as the computer's login: the engine is given only
     // this account's folder, so there is nothing else for it to find.
     const env: Record<string, string | undefined> = { ...engineHomeEnv(entry), ELECTRON_RUN_AS_NODE: undefined }
@@ -395,8 +457,9 @@ export class CliHost {
         windowsHide: true,
         stdio: [cli === 'claude' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })
-      const prompt: SignInPrompt = { url: '', code: '', needsPaste: cli === 'claude' }
-      this.signIns.set(key, { prompt, child })
+      const prompt: SignInPrompt = { url: '', code: '', needsPaste: cli === 'claude', startedAt: Date.now() }
+      const running: RunningSignIn = { prompt, child, cancelled: false, replaced: false }
+      this.signIns.set(key, running)
       let opened = false
       let output = ''
       const scan = (chunk: Buffer): void => {
@@ -418,21 +481,35 @@ export class CliHost {
       }
       child.stdout?.on('data', scan)
       child.stderr?.on('data', scan)
-      const finish = (result: { ok: boolean; message: string }): void => {
+      const finish = (outcome: SignInOutcome): void => {
         clearTimeout(timer)
-        if (this.signIns.get(key)?.child === child) this.signIns.delete(key)
-        resolve(result)
+        if (this.signIns.get(key) === running) this.signIns.delete(key)
+        // A replaced sign-in is not this account's last word, so the card never shows it as a failure. A cancelled one
+        // is: the card says the person stopped it, and stays quiet about it.
+        if (!running.replaced) this.signInEnds.set(key, outcome)
+        resolve({ ok: outcome.ok, message: outcome.message, ...(outcome.cancelled === true ? { cancelled: true } : {}) })
       }
       const timer = setTimeout(() => {
+        running.cancelled = true
         child.kill()
-        finish({ ok: false, message: 'The sign-in took too long. Try again.' })
-      }, 10 * 60 * 1000)
-      child.once('error', (error) => finish({ ok: false, message: `Could not start the ${name} sign-in: ${error.message}` }))
+        finish({ ok: false, message: 'The sign-in took too long. Try again.', at: Date.now() })
+      }, options.timeoutMs ?? SIGN_IN_TIMEOUT_MS)
+      timer.unref?.()
+      child.once('error', (error) => {
+        if (running.replaced) return finish({ ok: false, message: 'Another sign-in was started for this account.', at: Date.now() })
+        finish({ ok: false, message: `Could not start the ${name} sign-in: ${error.message}`, at: Date.now() })
+      })
       child.once('close', (code) => {
+        const at = Date.now()
+        if (running.replaced) return finish({ ok: false, message: 'Another sign-in was started for this account.', at })
+        if (running.cancelled) return finish({ ok: false, message: 'Sign-in cancelled.', at, cancelled: true })
         if (code === 0) {
+          // The engine wrote the login: this account works here from now on, whatever an older failed check said.
+          this.accept(cli, account)
           const who = identityOf(entry)
-          finish({ ok: true, message: who.email === '' ? `Signed in to ${name}.` : `Signed in to ${name} as ${who.email}${who.plan === '' ? '' : ` (${who.plan})`}.` })
-        } else finish({ ok: false, message: output.trim().split('\n').pop()?.slice(0, 200) || `The ${name} sign-in did not finish.` })
+          return finish({ ok: true, message: who.email === '' ? `Signed in to ${name}.` : `Signed in to ${name} as ${who.email}${who.plan === '' ? '' : ` (${who.plan})`}.`, at })
+        }
+        finish({ ok: false, message: lastRealLine(output) || `The ${name} sign-in did not finish${code === null ? '' : ` (exit code ${code})`}.`, at })
       })
     })
   }
@@ -665,6 +742,7 @@ export class CliHost {
         limited: this.limited(account.id) || windows.some((window) => window.usedPercent >= 100 && (window.resetsAt === null || window.resetsAt > Date.now())),
         sharedLogin: entry.shared,
         ...(this.signInPrompt(account.id) === null ? {} : { signIn: this.signInPrompt(account.id)! }),
+        ...(this.signInResult(account.id) === null ? {} : { signInResult: this.signInResult(account.id)! }),
       })
     }
     return out
