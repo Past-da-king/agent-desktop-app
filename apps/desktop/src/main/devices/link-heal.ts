@@ -256,7 +256,8 @@ export class LinkHealer {
     this.timer = null
   }
 
-  private checkAddresses(): void {
+  /** Look at this computer's own addresses once (start() does it every ADDRESS_CHECK_MS). */
+  checkAddresses(): void {
     const next = (this.deps.addresses ?? addressSignature)()
     const before = this.signature
     this.signature = next

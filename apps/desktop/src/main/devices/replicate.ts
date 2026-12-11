@@ -506,14 +506,8 @@ class PeerLink {
     }
   }
 
-  /**
-   * The next pause: twice as long, up to `max`, with jitter so a hundred nodes coming back from the same outage do
-   * not hammer a peer in step. The jitter only ever reduces or slightly stretches the pause (0.85x to 1.15x).
-   */
   private pauseAfter(current: number, max: number): number {
-    const random = this.deps.jitter ?? Math.random
-    const stretched = Math.round(current * (0.85 + 0.3 * random()))
-    return Math.min(Math.max(stretched, 1_000), max)
+    return linkPause(current, max, this.deps.jitter ?? Math.random)
   }
 
   /** Push what is new on the poll's client; more changes while it runs go right after. A failure hands it to the loop. */
@@ -698,6 +692,16 @@ class PeerLink {
       this.wake = done
     })
   }
+}
+
+/**
+ * The next pause between tries of one link: twice as long, up to `max`, with jitter so a hundred nodes coming back
+ * from the same outage (a router reboot, a VPN restart) do not hammer a peer in step. The jitter only ever shortens
+ * or slightly stretches the pause (0.85x to 1.15x), and a pause never goes below a second.
+ */
+export function linkPause(current: number, max: number, random: () => number = Math.random): number {
+  const stretched = Math.round(current * 2 * (0.85 + 0.3 * random()))
+  return Math.min(Math.max(stretched, 1_000), max)
 }
 
 /** "12 s", "3 min", "2 h": how long a link was down, for the one line that says it is back. */
