@@ -102,8 +102,16 @@ export class TransferSender {
           }
         } catch (error) {
           row = await this.store.get(row.id) as SenderRow
-          row.status = error instanceof TransferFailure || (error as NodeJS.ErrnoException).code === 'ENOENT' || (error instanceof Error && error.message === 'Source file changed during transfer') ? 'failed' : 'queued'
+          const fatal = error instanceof TransferFailure || (error as NodeJS.ErrnoException).code === 'ENOENT' || (error instanceof Error && error.message === 'Source file changed during transfer')
+          row.status = fatal ? 'failed' : 'queued'
           row.reason = error instanceof Error ? error.message : String(error)
+          // A file that could not be sent waits in the queue, not on the address that failed: the next tick finds the
+          // device again (all its addresses, and both ways to each) instead of retrying one dead one for ever
+          // (11 Dec 2026: a transfer outlived the sleep that moved the PC to another network).
+          if (!fatal) {
+            delete row.relayId
+            delete row.relayUrl
+          }
           await this.store.save(row)
         }
       }

@@ -179,6 +179,14 @@ export interface ReplicatorDeps {
   initialBackoffMs?: number
   maxBackoffMs?: number
   log?: (line: string) => void
+  /** 0 to 1, for the jitter on the retry pause (tests pass a fixed one). */
+  jitter?: () => number
+  /**
+   * A link just stopped working: every way this computer had to the peer was tried (devices/pinned-fetch.ts). The
+   * node uses it to look at its own network once, a sleep or a dropped proxy being likelier than a peer gone for
+   * good (devices/link-heal.ts, 11 Dec 2026). Called once per change, never per attempt.
+   */
+  onUnreachable?: (peer: PeerTarget, info: { reason: string; sinceLastOk: number | null }) => void
   /** Every answer that carried the peer's clock (core PeerClock.sample), with our raw clock around it. */
   onPeerTime?: (peer: PeerTarget, time: PeerTime) => void
   /** Our raw clock for those samples (default Date.now; tests pass a skewed one). */
@@ -215,6 +223,21 @@ export function mergePeers(rows: DeviceRow[], extra: PeerTarget[], selfId: strin
   }
   for (const peer of given.values()) if (!byId.has(peer.id)) out.push({ ...peer, urls: [...peer.urls] })
   return out
+}
+
+/** What Settings and the log say about one link: up, trying again, or not paired yet. */
+export interface LinkStatus {
+  peer: string
+  /** The link answered on its last pass. */
+  ok: boolean
+  /** 'up', 'trying' (a pause, then another try) or 'idle' (no pass yet). A peer is never parked as unreachable. */
+  state: 'up' | 'trying' | 'idle'
+  error: string | null
+  lastAt: number | null
+  /** Tries since it last worked. */
+  attempts: number
+  /** When the next try is due, if one is scheduled. */
+  nextAt: number | null
 }
 
 export class Replicator {
@@ -287,13 +310,26 @@ export class Replicator {
     }
   }
 
+  /**
+   * The computer just woke, or its network changed (devices/link-heal.ts): try every link at once, from a short
+   * pause again, instead of waiting out a backoff that was meant for a peer that was switched off.
+   */
+  resumeAll(reason: string): void {
+    for (const link of this.links.values()) link.resume(reason)
+  }
+
+  /** Retry now, keeping the current pause (a peer's addresses changed). */
+  nudgeAll(): void {
+    for (const link of this.links.values()) link.nudge()
+  }
+
   /** One push and pull with every peer, now, without a long poll. For tests and "sync now". */
   async syncOnce(): Promise<void> {
     await this.reconcile(this.running)
     await Promise.all([...this.links.values()].map((link) => link.passNow()))
   }
 
-  status(): Array<{ peer: string; ok: boolean; error: string | null; lastAt: number | null }> {
+  status(): LinkStatus[] {
     return [...this.links.values()].map((link) => link.status())
   }
 }
@@ -309,6 +345,13 @@ class PeerLink {
   private lastError: string | null = null
   private lastOkAt: number | null = null
   private goodUrl = 0
+  /** Tries since the link last worked, and the pause before the next one (jittered). */
+  private attempts = 0
+  private backoff: number
+  private nextAt: number | null = null
+  private downSince: number | null = null
+  /** The address that last carried the link, for the one line that says it is back. */
+  private lastGoodUrl = ''
   private bundleSeen: string | null = null
   /** The client of the long poll in flight: a local change is pushed on it beside the poll instead of cutting it. */
   private polling: SyncClient | null = null
@@ -319,10 +362,21 @@ class PeerLink {
   constructor(
     private peer: PeerTarget,
     private readonly deps: ReplicatorDeps,
-  ) {}
+  ) {
+    this.backoff = deps.initialBackoffMs ?? 2_000
+  }
 
+  /**
+   * The peer's addresses changed (it moved, woke on another network, re-advertised): try again at once on the new
+   * list, from a short pause, rather than sitting out a growing one for an address that may no longer exist.
+   */
   update(peer: PeerTarget): void {
+    const before = JSON.stringify(this.peer.urls)
     this.peer = peer
+    if (JSON.stringify(peer.urls) !== before) {
+      this.backoff = this.deps.initialBackoffMs ?? 2_000
+      this.wake?.()
+    }
   }
 
   start(): void {
@@ -364,11 +418,30 @@ class PeerLink {
     }, 200)
   }
 
-  status(): { peer: string; ok: boolean; error: string | null; lastAt: number | null } {
-    return { peer: this.peer.id, ok: this.lastError === null && this.lastOkAt !== null, error: this.lastError, lastAt: this.lastOkAt }
+  status(): LinkStatus {
+    return {
+      peer: this.peer.id,
+      ok: this.lastError === null && this.lastOkAt !== null,
+      state: this.downSince !== null ? 'trying' : this.lastOkAt !== null ? 'up' : 'idle',
+      error: this.lastError,
+      lastAt: this.lastOkAt,
+      attempts: this.attempts,
+      nextAt: this.nextAt,
+    }
   }
 
-  /** Whether the link last worked, to tell when that changes. */
+  /** Try again now, from the short pause (a resume, or a heal that just ran). */
+  resume(reason: string): void {
+    if (this.lastError === null) return
+    this.backoff = this.deps.initialBackoffMs ?? 2_000
+    this.nextAt = null
+    this.deps.log?.(`devices: trying ${this.peer.name} again now (${reason})`)
+    this.wake?.()
+  }
+
+  /** Whether the link last worked, to tell when that changes ('idle' before its first pass). */
+  private state: 'up' | 'trying' | 'idle' = 'idle'
+  /** The same, as a yes or no, for the window's up/down event (a link that never worked is not news). */
   private wasUp = false
 
   passNow(): Promise<boolean> {
@@ -379,28 +452,62 @@ class PeerLink {
     })
   }
 
+  /**
+   * One line per change, never one per attempt (11 Dec 2026): a node whose peer is asleep would otherwise say so
+   * every forty seconds all night, which is how the morning's log read. The link stays "trying" throughout, and is
+   * never parked as unreachable.
+   */
   private noteState(): void {
-    const up = this.status().ok
-    if (up === this.wasUp) return
-    this.wasUp = up
-    this.deps.onLinkState?.()
+    const next: 'up' | 'trying' | 'idle' = this.lastError !== null ? 'trying' : this.lastOkAt !== null ? 'up' : 'idle'
+    if (next === this.state) return
+    const before = this.state
+    this.state = next
+    if (next === 'trying') {
+      this.downSince = Date.now()
+      this.attempts = 0
+      const reason = this.lastError ?? 'no answer'
+      this.deps.log?.(`devices: could not reach ${this.peer.name}: ${reason} (trying every address it holds, with a growing pause)`)
+      const peer = this.peer
+      // How long since this link last worked: minutes without a word and then a failure is a machine that slept.
+      this.deps.onUnreachable?.(peer, { reason, sinceLastOk: this.lastOkAt === null ? null : Date.now() - this.lastOkAt })
+    } else if (next === 'up' && before === 'trying') {
+      const down = this.downSince
+      this.downSince = null
+      this.attempts = 0
+      const how = down === null ? '' : ` after ${wordsSince(Date.now() - down)}`
+      this.deps.log?.(`devices: ${this.peer.name} is back${how}${this.lastGoodUrl === '' ? '' : ` (${this.lastGoodUrl})`}`)
+    }
+    // The window hears about up and down, not about a first try: a link that was never up has not changed.
+    const up = next === 'up'
+    if (up !== this.wasUp) {
+      this.wasUp = up
+      this.deps.onLinkState?.()
+    }
   }
 
   private async loop(): Promise<void> {
-    const initial = this.deps.initialBackoffMs ?? 2_000
     const max = this.deps.maxBackoffMs ?? 60_000
-    let backoff = initial
     while (!this.stopped) {
       const ok = await this.serial(() => this.pass(this.deps.waitSeconds ?? 25))
       if (this.stopped) break
       this.noteState()
       if (ok) {
-        backoff = initial
+        this.backoff = this.deps.initialBackoffMs ?? 2_000
+        this.nextAt = null
+        this.attempts = 0
         continue
       }
-      await this.sleep(backoff)
-      backoff = Math.min(backoff * 2, max)
+      this.attempts += 1
+      this.nextAt = Date.now() + this.backoff
+      await this.sleep(this.backoff)
+      if (this.stopped) break
+      this.nextAt = null
+      this.backoff = this.pauseAfter(this.backoff, max)
     }
+  }
+
+  private pauseAfter(current: number, max: number): number {
+    return linkPause(current, max, this.deps.jitter ?? Math.random)
   }
 
   /** Push what is new on the poll's client; more changes while it runs go right after. A failure hands it to the loop. */
@@ -481,7 +588,9 @@ class PeerLink {
           if (isAbort(error) && !this.stopped) {
             // Cut short by a nudge: a good pass, go round again to push.
             this.goodUrl = index
+            this.lastGoodUrl = url
             this.lastError = null
+            this.lastOkAt = Date.now()
             return true
           }
           throw error
@@ -500,6 +609,7 @@ class PeerLink {
         }
         this.deps.afterPull?.(this.peer, version, url)
         this.goodUrl = index
+        this.lastGoodUrl = url
         this.lastError = null
         this.lastOkAt = Date.now()
         return true
@@ -509,7 +619,6 @@ class PeerLink {
       }
     }
     this.lastError = lastError
-    this.deps.log?.(`devices: could not reach ${this.peer.name}: ${lastError}`)
     return false
   }
 
@@ -583,6 +692,25 @@ class PeerLink {
       this.wake = done
     })
   }
+}
+
+/**
+ * The next pause between tries of one link: twice as long, up to `max`, with jitter so a hundred nodes coming back
+ * from the same outage (a router reboot, a VPN restart) do not hammer a peer in step. The jitter only ever shortens
+ * or slightly stretches the pause (0.85x to 1.15x), and a pause never goes below a second.
+ */
+export function linkPause(current: number, max: number, random: () => number = Math.random): number {
+  const stretched = Math.round(current * 2 * (0.85 + 0.3 * random()))
+  return Math.min(Math.max(stretched, 1_000), max)
+}
+
+/** "12 s", "3 min", "2 h": how long a link was down, for the one line that says it is back. */
+function wordsSince(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  if (seconds < 90) return `${seconds} s`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 90) return `${minutes} min`
+  return `${Math.round(minutes / 60)} h`
 }
 
 function whole(value: string | null | undefined): number {

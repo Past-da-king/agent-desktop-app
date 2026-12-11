@@ -38,7 +38,13 @@ export function facts(name: string, patch: Partial<DeviceFacts> = {}): DeviceFac
   }
 }
 
-export async function startTestHost(selfId: string, selfFacts: DeviceFacts = facts(selfId), tls?: { key: string; cert: string }): Promise<TestHost> {
+export async function startTestHost(
+  selfId: string,
+  selfFacts: DeviceFacts = facts(selfId),
+  tls?: { key: string; cert: string },
+  /** Where it listens: loopback by default; a test that needs a non-loopback address (a LAN path) passes one. */
+  listen = '127.0.0.1',
+): Promise<TestHost> {
   const routes: DevicesRoute[] = []
   const onRequest = (req: IncomingMessage, res: ServerResponse): void => {
     void handle(req, res)
@@ -139,10 +145,10 @@ export async function startTestHost(selfId: string, selfFacts: DeviceFacts = fac
     }
   }
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  await new Promise<void>((resolve) => server.listen(0, listen, () => resolve()))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('no port')
-  host.url = `${tls === undefined ? 'http' : 'https'}://127.0.0.1:${address.port}`
+  host.url = `${tls === undefined ? 'http' : 'https'}://${listen}:${address.port}`
   return host
 }
 

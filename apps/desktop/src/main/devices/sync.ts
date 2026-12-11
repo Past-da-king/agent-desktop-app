@@ -36,6 +36,11 @@ export interface DevicesSyncDeps {
   pass: () => string | null
   /** A replication link went up or down. */
   onLinkState?: () => void
+  /**
+   * A link stopped working, once per change (devices/link-heal.ts): the reason, and how long it had been quiet. The
+   * node looks at its own network from this, and a long quiet followed by a failure is read as a wake.
+   */
+  onUnreachable?: (peer: PeerTarget, info: { reason: string; sinceLastOk: number | null }) => void
   /** Where the bundle's parts live (settings, secrets, profiles, learned apps, rules, pass table). */
   bundle: Omit<BundleSources, 'local'>
   /** The app's turn leases (runtime/turns.ts), so another brain can take over a turn here, and the other way. */
@@ -142,6 +147,7 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
       clock.sample({ peer: peer.id, name: peer.name, ...time })
     },
     ...(deps.onLinkState === undefined ? {} : { onLinkState: deps.onLinkState }),
+    ...(deps.onUnreachable === undefined ? {} : { onUnreachable: deps.onUnreachable }),
     onBundleVersion: (peer, _version, url) => {
       const pass = deps.pass()
       if (pass === null) return

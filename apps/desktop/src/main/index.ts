@@ -99,6 +99,7 @@ import { TurnLeases } from './runtime/turns'
 import { ProjectAgentRows } from './runtime/project-agents'
 import { devicesState, ownBrainIds, type DevicesSyncDeps } from './devices/sync'
 import { attachDevicesSync } from './devices/attach'
+import { noteDevicesResume } from './devices/link-heal'
 import { registerRelay, rolesFromStore } from './devices/relay'
 import { wireDecisions } from './decisions'
 import { Scheduler } from './runtime/scheduler'
@@ -2319,6 +2320,8 @@ if (refuseToStart) {
       void scheduler?.resume()
       supervisor?.resume()
       retryHotkeys()
+      // The computer slept: try every device at once and say hello again with the addresses it has now (11 Dec 2026).
+      noteDevicesResume('the computer woke')
     })
     powerMonitor.on('unlock-screen', retryHotkeys)
     createAppTray()

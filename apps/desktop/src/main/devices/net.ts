@@ -452,6 +452,21 @@ export class OverlayNet {
     return out
   }
 
+  /**
+   * The helper is up but has not said Running for a while (a wedged userspace overlay, the same shape as Windows
+   * Tailscale in NoState): stop it and start it again. False when there is nothing running to restart.
+   */
+  restartIfUnhealthy(): boolean {
+    if (this.wantPort === null || this.child === null) return false
+    if (this.sidecar !== null && this.sidecar.state === 'Running') return false
+    this.deps.log?.('overlay helper restarting: it has not said Running')
+    this.error = ''
+    this.stopChild('quit')
+    this.crashes = 0
+    this.startChild()
+    return true
+  }
+
   /** The local SOCKS5 address while the overlay runs, else null. */
   socksAddress(): string | null {
     const s = this.sidecar
