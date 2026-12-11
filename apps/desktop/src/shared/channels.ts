@@ -139,9 +139,11 @@ export const CHANNELS = {
   voice: {
     setKey: 'agent:voice.setKey',
     check: 'agent:voice.check',
+    dictationModels: 'agent:voice.dictationModels',
     transcribe: 'agent:voice.transcribe',
     speak: 'agent:voice.speak',
     noteAudio: 'agent:voice.noteAudio',
+    noteLive: 'agent:voice.noteLive',
     liveToken: 'agent:voice.liveToken',
     callSave: 'agent:voice.callSave',
     callTurn: 'agent:voice.callTurn',
@@ -195,6 +197,8 @@ export const EVENTS = {
   hotkey: 'agent:evt:window.hotkey',
   apps: 'agent:evt:apps.changed',
   voiceCall: 'agent:evt:voice.call',
+  /** A live voice note's audio as it is spoken ({ file, seq, data, rate, done?, failed? }): the phone plays it at once. */
+  voiceNote: 'agent:evt:voice.note',
   profiles: 'agent:evt:profiles.changed',
   helperCards: 'agent:evt:helpers.cards',
   dictationCommand: 'agent:evt:dictation.command',

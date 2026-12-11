@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { hostname as osHostname } from 'node:os'
 import { dirname } from 'node:path'
 
-import { DEFAULT_SETTINGS, NO_LIMIT_CAP, VOICES, DICTATION_MODELS, accountById, legacyFieldsOf, mainPickOf, type AiAccount, type AiFailover, type AiPick, type AiPicks, type Settings, cleanRoster, knownRoster } from '@agent/core'
+import { DEFAULT_SETTINGS, NO_LIMIT_CAP, VOICES, isDictationModelId, accountById, legacyFieldsOf, mainPickOf, type AiAccount, type AiFailover, type AiPick, type AiPicks, type Settings, cleanRoster, knownRoster } from '@agent/core'
 
 import { upgradeHotkeys } from './hotkeys'
 import { validQuietHours } from '../shared/wakeups'
@@ -32,7 +32,7 @@ const STRING_ENUMS: Partial<Record<keyof Settings, readonly string[]>> = {
   mascot: ['scout', 'ghost', 'clover', 'bloom', 'puff', 'gem', 'pebble', 'heart', 'bun'],
   shell: ['always', 'ask', 'never'],
   voiceName: VOICES.map((voice) => voice.id),
-  dictationModel: DICTATION_MODELS.map((model) => model.id),
+  transcriptionProvider: ['groq', 'gemini'],
   recordingAudioKeep: ['today', 'week', 'always'],
   decisionsBackend: ['gemini', 'jev', 'openai', 'llm'],
 }
@@ -272,6 +272,13 @@ function coerce(key: keyof Settings, value: unknown): unknown {
 
   // Show me how: an account and a model, both '' for automatic.
   if (key === 'guideModel') return pickFrom(value)
+
+  // Dictation: a fixed model or any id Google may list for the voice key (gemini-4-hydrogen, 9 Dec 2026).
+  if (key === 'dictationModel') {
+    if (typeof value !== 'string') return INVALID
+    const id = value.trim()
+    return isDictationModelId(id) ? id : INVALID
+  }
 
   const expected = DEFAULT_SETTINGS[key]
   if (typeof expected === 'boolean') return typeof value === 'boolean' ? value : INVALID
