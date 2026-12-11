@@ -474,7 +474,12 @@ export class DeviceToolHub {
     const host = this.host
     if (host === null || !host.isConnected(target)) throw new Error('The device is not connected to this computer right now')
     const facts = host.factsOf(target)
-    if (!cleanTools(facts?.tools).some((item) => offers(item.name, tool))) throw new Error('The device does not take files over the link (its files group is off)')
+    if (!cleanTools(facts?.tools).some((item) => offers(item.name, tool))) {
+      // Say what is actually missing: an older app has no chunked tools at all, which is not the files group being off.
+      const who = facts?.name ?? 'That device'
+      const app = facts?.appVersion === undefined || facts.appVersion === '' ? '' : ` (version ${facts.appVersion})`
+      throw new Error(`${who}${app} does not offer ${tool} over the link: its file tools are older than 0.2.184, or its files group is off.`)
+    }
     const id = `file_${randomUUID()}`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
