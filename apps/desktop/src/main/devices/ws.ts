@@ -77,51 +77,105 @@ export function offersDeflate(header: string | string[] | undefined): boolean {
   return false
 }
 
-/** Feeds bytes in, gives whole frames out. Throws on a frame bigger than `max`. */
+/**
+ * Feeds bytes in, gives whole frames out. Throws on a frame bigger than `max`.
+ *
+ * Bytes are held as they arrive and joined ONCE, when the whole frame is here. Joining the buffer again on every read
+ * was quadratic: one 20 MB message (a phone's whole voice note, 11 Dec 2026) cost 3.6 s of blocking copies in 16 KB
+ * chunks, and that block is what starved the link's own pings and made the phone give up on a live connection.
+ */
 export class FrameReader {
-  private buffer: Buffer = Buffer.alloc(0)
+  private readonly queue: Buffer[] = []
+  private size = 0
 
   constructor(private readonly max = MAX_MESSAGE) {}
 
   push(chunk: Buffer): Frame[] {
-    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
+    if (chunk.length > 0) {
+      this.queue.push(chunk)
+      this.size += chunk.length
+    }
     const frames: Frame[] = []
     for (;;) {
-      const frame = this.next()
-      if (frame === null) break
-      frames.push(frame)
+      const header = this.header()
+      if (header === null) break
+      const total = header.headLen + header.len
+      if (total > this.max + 14) throw new Error('Frame too large')
+      if (this.size < total) break
+      frames.push(this.read(total, header))
     }
     return frames
   }
 
-  private next(): Frame | null {
-    const b = this.buffer
-    if (b.length < 2) return null
-    const first = b[0] ?? 0
-    const second = b[1] ?? 0
+  /** The next frame's header, read across the queued chunks without joining them. Null: not here yet. */
+  private header(): { headLen: number; len: number; first: number; second: number; masked: boolean } | null {
+    if (this.size < 2) return null
+    const first = this.peek(1)[0] ?? 0
+    const second = this.peek(2)[1] ?? 0
     const masked = (second & 0x80) !== 0
     let len = second & 0x7f
-    let offset = 2
+    let headLen = 2
     if (len === 126) {
-      if (b.length < 4) return null
-      len = b.readUInt16BE(2)
-      offset = 4
+      if (this.size < 4) return null
+      len = this.peek(4).readUInt16BE(2)
+      headLen = 4
     } else if (len === 127) {
-      if (b.length < 10) return null
-      const big = b.readBigUInt64BE(2)
+      if (this.size < 10) return null
+      const big = this.peek(10).readBigUInt64BE(2)
       if (big > BigInt(this.max)) throw new Error('Frame too large')
       len = Number(big)
-      offset = 10
+      headLen = 10
     }
     if (len > this.max) throw new Error('Frame too large')
-    const keyLen = masked ? 4 : 0
-    if (b.length < offset + keyLen + len) return null
-    const key = masked ? b.subarray(offset, offset + 4) : null
-    const start = offset + keyLen
-    const payload = Buffer.from(b.subarray(start, start + len))
-    if (key !== null) for (let i = 0; i < payload.length; i += 1) payload[i] = (payload[i] ?? 0) ^ (key[i % 4] ?? 0)
-    this.buffer = b.subarray(start + len)
-    return { fin: (first & 0x80) !== 0, opcode: first & 0x0f, payload, masked, rsv1: (first & 0x40) !== 0 }
+    return { headLen: headLen + (masked ? 4 : 0), len, first, second, masked }
+  }
+
+  /** Consumes one whole frame (its header and payload joined exactly once) and gives the frame. */
+  private read(total: number, header: { headLen: number; len: number; first: number; second: number; masked: boolean }): Frame {
+    const whole = this.take(total)
+    const keyOffset = header.headLen - (header.masked ? 4 : 0)
+    const start = header.headLen
+    const payload = Buffer.from(whole.subarray(start, start + header.len))
+    if (header.masked) {
+      const key = whole.subarray(keyOffset, keyOffset + 4)
+      for (let i = 0; i < payload.length; i += 1) payload[i] = (payload[i] ?? 0) ^ (key[i % 4] ?? 0)
+    }
+    return { fin: (header.first & 0x80) !== 0, opcode: header.first & 0x0f, payload, masked: header.masked, rsv1: (header.first & 0x40) !== 0 }
+  }
+
+  /** The first `n` bytes, joined but not consumed. */
+  private peek(n: number): Buffer {
+    if (this.queue.length === 0) return Buffer.alloc(0)
+    if ((this.queue[0] as Buffer).length >= n) return (this.queue[0] as Buffer).subarray(0, n)
+    const parts: Buffer[] = []
+    let have = 0
+    for (const part of this.queue) {
+      parts.push(part)
+      have += part.length
+      if (have >= n) break
+    }
+    return Buffer.concat(parts, have).subarray(0, n)
+  }
+
+  /** The first `n` bytes, consumed (one join of exactly those bytes). */
+  private take(n: number): Buffer {
+    const parts: Buffer[] = []
+    let have = 0
+    while (have < n) {
+      const head = this.queue[0] as Buffer
+      const want = n - have
+      if (head.length <= want) {
+        parts.push(head)
+        this.queue.shift()
+        have += head.length
+        continue
+      }
+      parts.push(head.subarray(0, want))
+      this.queue[0] = head.subarray(want)
+      have += want
+    }
+    this.size -= n
+    return parts.length === 1 ? (parts[0] as Buffer) : Buffer.concat(parts, n)
   }
 }
 
