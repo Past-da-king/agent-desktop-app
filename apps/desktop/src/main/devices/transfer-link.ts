@@ -83,7 +83,6 @@ export function makeTransferLink(deps: TransferLinkDeps): TransferLink {
             }
             const text = await response.text()
             const body = (text === '' ? {} : JSON.parse(text)) as Record<string, unknown>
-            deps.log?.('transfer call answered', { target, tool, status: response.status, bytes: text.length, keys: Object.keys(body).join(','), url })
             if (response.ok) return body['value']
             if (typeof body['error'] === 'string') {
               // A refusal from the device itself (a hash mismatch, a missing metadata) must reach the sender as it is.
@@ -133,7 +132,6 @@ export function registerTransferLink(deps: TransferLinkDeps): void {
       if (target !== deps.selfId() && !host.isConnected(target)) return { status: 404, json: { error: 'That device is not on this node' } }
       try {
         const value = target === deps.selfId() ? await deps.callSelf(tool, args) : await deps.callConnected(target, tool, args)
-        deps.log?.('transfer call served', { target, tool, value: JSON.stringify(value).slice(0, 120) })
         return { status: 200, json: { value } }
       } catch (error) {
         return { status: 400, json: { error: error instanceof Error ? error.message : String(error) } }
