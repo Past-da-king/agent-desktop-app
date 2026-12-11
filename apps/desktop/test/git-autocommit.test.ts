@@ -56,6 +56,9 @@ function repo(options: { remote?: boolean; upstream?: boolean } = {}): { root: s
   git(root, 'config', 'user.email', 'test@example.invalid')
   git(root, 'config', 'core.autocrlf', 'false')
   git(root, 'config', 'commit.gpgsign', 'false')
+  // A machine's global core.hooksPath (this server sets one) hides a repo's own hooks, and these tests are about
+  // exactly those hooks: pin this repo's hooks folder so the test checks the code, not the machine it runs on.
+  git(root, 'config', 'core.hooksPath', join(root, '.git', 'hooks'))
   write(root, 'README.md', 'hello\n')
   write(root, 'src/app.ts', 'export const a = 1\n')
   write(root, '.gitignore', 'ignored/\n')
