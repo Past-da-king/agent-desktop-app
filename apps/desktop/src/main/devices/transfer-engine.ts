@@ -505,9 +505,24 @@ export class TransferEngine implements TransferQueue {
           this.deps.log?.('file transfer delivered', { id: record.id, name: record.name, to: record.to, savedTo: reply.path })
           return
         }
-        if (!Number.isInteger(reply.nextIndex) || reply.nextIndex <= index || reply.nextIndex > record.total) {
+        if (!Number.isInteger(reply.nextIndex) || reply.nextIndex > record.total) {
           record.status = 'failed'
           record.reason = 'The receiver reported impossible progress (' + String(reply.nextIndex) + ').'
+          await this.save(record)
+          return
+        }
+        if (reply.nextIndex <= index) {
+          // The receiver did not take that chunk (it already holds that point, or refused it). Say so rather than
+          // counting progress that did not happen: two tries, then a reason a person can act on.
+          record.attempts += 1
+          if (record.attempts < 3) {
+            record.status = 'active'
+            await this.save(record)
+            await this.backoff(record.attempts)
+            continue
+          }
+          record.status = 'failed'
+          record.reason = `The other device did not take chunk ${index} (it holds up to chunk ${reply.nextIndex}).`
           await this.save(record)
           return
         }

@@ -298,7 +298,12 @@ export class DeviceToolHub {
       const connected = row.id !== this.deps.selfId() && this.linked(row.id)
       const returned = connected && !this.wasConnected.has(row.id) && !first
       // Its link here just closed: from now it counts as away until it is heard from again (isOnline).
-      if (!connected && this.wasConnected.has(row.id)) this.lostAt.set(row.id, this.now())
+      if (!connected && this.wasConnected.has(row.id)) {
+        this.lostAt.set(row.id, this.now())
+        // A chunk in flight to a device that has just gone is answered now, not at the deadline: the transfer says
+        // plainly that the link dropped and carries on when the device is back (his "transfers time out").
+        this.dropEphemeral(row.id)
+      }
       if (connected) {
         this.wasConnected.add(row.id)
         this.lostAt.delete(row.id)
@@ -541,6 +546,17 @@ export class DeviceToolHub {
       return { ok: false, state: 'waiting', device: row.name, text: this.offlineText(fresh, tool, command.id, at) }
     }
     return this.outcome(done, row.name)
+  }
+
+  /** Fail every chunk waiting on a device that just left, at once, with a reason. */
+  private dropEphemeral(deviceId: string): void {
+    const name = this.latest.get(deviceId)?.name ?? 'The device'
+    for (const [id, pending] of this.ephemeral) {
+      if (pending.target !== deviceId) continue
+      this.ephemeral.delete(id)
+      clearTimeout(pending.timer)
+      pending.reject(new Error(`${name} went offline while the file was moving`))
+    }
   }
 
   /** What the agent is told when the device is away: since when, that nothing ran, and what happens to the call. */

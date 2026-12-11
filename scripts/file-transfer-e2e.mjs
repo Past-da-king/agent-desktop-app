@@ -186,11 +186,18 @@ async function resumeLeg(from, to) {
     if (row.bytes >= 2 * 1048576) break
   }
   await stopNode(to)
-  await sleep(2500)
-  const waited = JSON.parse(node(from.dataDir, 'transfer', 'status', '--id', record.id, '--json').out.trim().split('\n').pop())
-  const saysWhy = typeof waited.reason === 'string' && /Waiting|Link interrupted/i.test(waited.reason)
-  const stoppedAt = waited.bytes
-  say(`     with ${to.name} off: ${waited.status}, ${Math.round(stoppedAt / 1024)} KB across ("${waited.reason}")`)
+  // While the other end is away the record must SAY something (waiting, or the link interrupted) and must not
+  // restart from zero when it comes back: the chunk it stopped on is the one it picks up.
+  let waited = null
+  let saysWhy = false
+  for (let i = 0; i < 30; i++) {
+    await sleep(400)
+    waited = JSON.parse(node(from.dataDir, 'transfer', 'status', '--id', record.id, '--json').out.trim().split('\n').pop())
+    if (typeof waited.reason === 'string' && /Waiting|Link interrupted|offline/i.test(waited.reason)) saysWhy = true
+    if (waited.status === 'delivered' || waited.status === 'failed' || waited.status === 'expired') break
+  }
+  const stoppedAt = waited?.bytes ?? 0
+  say(`     with ${to.name} off: ${waited?.status}, ${Math.round(stoppedAt / 1024)} KB across ("${waited?.reason}")`)
   await startNode(to.name, to.port, to.dataDir)
   let row = waited
   const deadline = Date.now() + 20 * 60_000
