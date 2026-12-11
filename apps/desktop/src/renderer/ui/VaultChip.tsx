@@ -16,6 +16,11 @@ import { Icon } from './Icon'
 /** How long "Copied" stays on the copy button. */
 const COPIED_MS = 1600
 
+/** Whether a node is part of a Vault chip (this one or another): moving between two chips is not leaving one. */
+function inVaultChip(node: Element | null): boolean {
+  return node !== null && typeof node.closest === 'function' && node.closest('.vc') !== null
+}
+
 /**
  * The window's Vault API, read when a chip is asked for it and not a moment before: this module is drawn on the server
  * (a test renders the markdown, a report is rendered ahead), where there is no window to ask.
@@ -85,6 +90,18 @@ export function VaultChip({ itemRef, field = null, text, label }: VaultChipProps
     }
   }, [token])
 
+  // A press anywhere else clears what is on screen. The press that opens another chip is not "elsewhere", so a reflow
+  // cannot swallow the click.
+  useEffect(() => {
+    if (value === null) return
+    const away = (event: Event): void => {
+      if (inVaultChip(event.target as Element | null)) return
+      setValue(null)
+    }
+    document.addEventListener('pointerdown', away, true)
+    return () => document.removeEventListener('pointerdown', away, true)
+  }, [value])
+
   useEffect(() => {
     if (!copied) return
     const timer = window.setTimeout(() => setCopied(false), COPIED_MS)
@@ -140,12 +157,11 @@ export function VaultChip({ itemRef, field = null, text, label }: VaultChipProps
 
   return (
     <span
-      className="vc"
+      className={`vc${value !== null ? ' on' : ''}`}
       ref={box}
       onBlur={(event) => {
         if (value === null) return
-        const next = event.relatedTarget as Node | null
-        if (next !== null && box.current?.contains(next) === true) return
+        if (inVaultChip(event.relatedTarget as Element | null)) return
         hide()
       }}
     >
@@ -167,9 +183,8 @@ export function VaultChip({ itemRef, field = null, text, label }: VaultChipProps
       {value !== null ? (
         <>
           <code className="vc-val">{value}</code>
-          <button type="button" className="copy-btn vc-copy" onClick={() => void copy()} aria-label={`Copy ${name}`} title={`Copy ${name}`}>
+          <button type="button" className="vc-copy" onClick={() => void copy()} aria-label={`Copy ${name}`} title={copied ? 'Copied' : `Copy ${name}`}>
             <Icon name={copied ? 'check' : 'copy'} size={15} />
-            <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
         </>
       ) : null}

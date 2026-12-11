@@ -25,14 +25,15 @@
 .vault-site span{font-size:12px;color:var(--on-sv)}
 
 /* A Vault ref in chat (ui/VaultChip.tsx): the item's name in a small chip, pressed to show the value once. */
-.vc{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;vertical-align:baseline;max-width:100%}
-.vc-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:24px;padding:0 10px;border-radius:999px;border:1px solid var(--outline-v);background:var(--s-low);color:var(--on-sv);font:500 12.5px/1 var(--font);transition:background .2s var(--effects),border-radius .45s var(--spatial)}
+.vc{display:inline}
+.vc-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:24px;padding:0 10px;border-radius:999px;border:1px solid var(--outline-v);background:var(--s-low);color:var(--on-sv);font:500 12.5px/1 var(--font);vertical-align:middle;transition:background .2s var(--effects),border-radius .45s var(--spatial)}
 .vc-chip:hover{background:var(--s-high);color:var(--on-bg)}
 .vc-chip:active{border-radius:8px}
 .vc-chip.on{background:var(--pc);color:var(--on-pc);border-color:transparent}
 .vc-chip[disabled]{opacity:.7;cursor:progress}
 .vc-chip>svg{flex:none}
 .vc-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vc-val{max-width:100%;font:400 12.5px/1.5 var(--mono,ui-monospace,monospace);background:var(--s-high);color:var(--on-bg);border-radius:6px;padding:1px 8px;overflow-wrap:anywhere;user-select:all}
-.vc-copy{height:24px;padding:0 8px;font-size:12.5px}
-.vc-note{font-size:12px;color:var(--on-sv)}
+.vc-val{margin-left:6px;max-width:100%;font:400 12.5px/1.6 var(--mono,ui-monospace,monospace);background:var(--s-high);color:var(--on-bg);border-radius:6px;padding:2px 8px;vertical-align:middle;overflow-wrap:anywhere;user-select:all}
+.vc-copy{display:inline-grid;place-items:center;margin-left:2px;width:26px;height:24px;border-radius:8px;color:var(--on-sv);vertical-align:middle}
+.vc-copy:hover{background:var(--s-high);color:var(--on-bg)}
+.vc-note{margin-left:6px;font-size:12px;color:var(--on-sv)}
