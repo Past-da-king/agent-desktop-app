@@ -204,6 +204,9 @@ describe('a background turn\'s final words reach him (8 Dec 2026)', () => {
     const { isQuietReply } = await import('../src/main/runtime/runner')
     for (const text of ['QUIET', 'quiet', '[QUIET]', '(quiet)', 'Quiet.', ' QUIET \n']) expect(isQuietReply(text)).toBe(true)
     for (const text of ['Quiet day, nothing sent.', 'QUIET: the build failed', '']) expect(isQuietReply(text)).toBe(false)
+    // 9 Dec 2026: the agent still wrote "Nothing new for you." and each one rang him.
+    for (const text of ['Nothing new for you.', 'Nothing for you here.', 'Nothing new.', 'Nothing else for you right now.', 'Nothing needs you.']) expect(isQuietReply(text)).toBe(true)
+    for (const text of ['Nothing new for you, but the build failed at 3.', 'Nothing new for you on the posters. Ben replied though.', 'Nothing for you? Check the PDF.']) expect(isQuietReply(text)).toBe(false)
   })
 })
 

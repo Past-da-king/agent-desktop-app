@@ -16,6 +16,7 @@ import type {
   CallVisual,
   ChatItem,
   DeviceCall,
+  DictationModelList,
   LiveTokenResult,
   EnvironmentReport,
   RunState,
@@ -23,6 +24,7 @@ import type {
   ToolContext,
   VoiceResult,
 } from '@agent/core'
+import { DICTATION_MODELS, dictationCentsPerMinute } from '@agent/core'
 
 import { buildSystemPrompt } from '../runtime/prompt'
 import { mergeTurn, sessionOf, type LiveTurn } from '../runtime/live-calls'
@@ -37,6 +39,7 @@ import {
   mintLiveToken,
   checkKey,
   explain,
+  listDictationModels,
   speak as speakText,
   transcribe as transcribeAudio,
   voiceNoteAudio,
@@ -46,7 +49,9 @@ import {
   type ModelChoice,
 } from './gemini'
 import { VoiceKeyring } from './keyring'
+import { routeTranscription } from './groq'
 import { LiveSession, type SocketFactory, type SocketLike } from './live'
+import { coverage, liveNote, MIN_COVERAGE } from './live-note'
 import type { RecordingHandle, Recordings } from '../recordings/store'
 
 export interface VoiceSecrets {
@@ -85,11 +90,38 @@ export interface VoiceDeps {
    * (voice/keyring.ts). Read on every call, so a key added to the Vault works for the next note.
    */
   backupKeys?: () => string[]
+  /** The person's own Groq key for transcription, read on every call (voice/groq.ts); null or absent means Gemini. */
+  groqKey?: () => string | null
+  /** One line per transcription naming the path it took. Never audio, never a key. */
+  log?: (message: string, fields: Record<string, unknown>) => void
   /** Device that owns a saved note, and read-only fallback for replicated notes. */
   noteDevice?: () => string
   remoteNoteAudio?: (file: string) => Promise<Buffer | null>
+  /** A live note being spoken on another computer, from byte `from` (peer-audio.ts peerNoteLive). */
+  remoteNoteLive?: (file: string, from: number) => Promise<{ data: Buffer; done: boolean; rate: number } | null>
+  /**
+   * Where a live voice note's audio goes as it is spoken (EVENTS.voiceNote to every linked device). Without it notes are
+   * made the usual way, whole, by the speech model.
+   */
+  noteStream?: (event: NoteStreamEvent) => void
   /** His recordings, written to disk as they happen (recordings/store.ts): calls and a linked device's mic. */
   recordings?: Pick<Recordings, 'begin' | 'open'>
+}
+
+/** One piece of a live voice note on its way to the phone; the last one has `done` (and `failed` when it will be made again). */
+export interface NoteStreamEvent {
+  file: string
+  seq: number
+  rate: number
+  data?: string
+  done?: boolean
+  failed?: boolean
+}
+
+/** A live voice note under way: its file name, and `done`, settled when the saved copy is written. */
+export interface LiveNoteStarted {
+  file: string
+  done: Promise<{ durationMs: number; redone: boolean }>
 }
 
 /** A call's words as one transcript: who said what, in order. */
@@ -119,6 +151,8 @@ export class VoiceService {
   private readonly now: () => number
   private choice: ModelChoice = DEFAULT_CHOICE
   private checked = false
+  /** The dictation models Google listed for the voice key, asked once a session (null until a listing worked). */
+  private dictationList: DictationModelList | null = null
   private call: LiveSession | null = null
   /** The call's microphone on disk, with its words as they come. */
   private callRec: RecordingHandle | null = null
@@ -163,7 +197,27 @@ export class VoiceService {
     if (value === '') this.deps.secrets.delete(KEY)
     else this.deps.secrets.set(KEY, value)
     this.choice = DEFAULT_CHOICE
+    this.dictationList = null
     this.deps.settings.save({ hasVoiceKey: value !== '' })
+  }
+
+  /**
+   * The dictation picker's models (9 Dec 2026): what Google lists for the voice key, so a model it adds (gemini-4-hydrogen)
+   * shows up without a new build. Asked once and kept for the session; with no key, or when Google cannot be asked, the
+   * fixed DICTATION_MODELS (not kept, so the next look tries again). A known price stays on its model; no price is guessed.
+   */
+  async dictationModels(): Promise<DictationModelList> {
+    if (this.dictationList !== null) return this.dictationList
+    const fallback: DictationModelList = { models: DICTATION_MODELS.map((model) => ({ ...model })), live: false }
+    if (!this.anyKey()) return fallback
+    const listed = await listDictationModels(this.gemini(), AbortSignal.timeout(15_000))
+    if (listed === null) return fallback
+    const models = listed.map((model) => {
+      const cents = dictationCentsPerMinute(model.id)
+      return cents === undefined ? { id: model.id, label: model.label } : { id: model.id, label: model.label, centsPerMinute: cents }
+    })
+    this.dictationList = { models, live: true }
+    return this.dictationList
   }
 
   async check(): Promise<{ ok: boolean; message: string }> {
@@ -189,22 +243,37 @@ export class VoiceService {
       timeoutMs?: number
     } = {},
   ): Promise<VoiceResult<{ text: string }>> {
-    if (!this.anyKey()) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
+    const groqReady = this.deps.settings.get().transcriptionProvider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null
+    if (!this.anyKey() && !groqReady) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
     if (pcm.length === 0) return { ok: true, text: '' }
     if (pcm.length > MAX_DICTATION_BYTES) return { ok: false, error: 'That recording is too long. Keep it under ten minutes.' }
     const timeout = AbortSignal.timeout(options.timeoutMs ?? transcribeLimitMs(pcm.length))
     const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
     try {
-      return {
-        ok: true,
-        text: await transcribeAudio(this.gemini(), pcm, this.choice, {
+      const settings = this.deps.settings.get()
+      // Every transcription goes through the router: Groq Whisper first (own key), the Gemini dictation model when Groq
+      // is unavailable or its answer is garbled (voice/groq.ts).
+      const { text } = await routeTranscription(
+        {
+          provider: settings.transcriptionProvider === 'gemini' ? 'gemini' : 'groq',
+          key: () => this.deps.groqKey?.() ?? null,
+          ...(this.deps.fetchImpl === undefined ? {} : { fetchImpl: this.deps.fetchImpl }),
+          model: settings.groqModel,
           names: options.names ?? [],
-          ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
-          ...(options.mode === undefined ? {} : { mode: options.mode }),
-          model: this.deps.settings.get().dictationModel,
           signal,
-        }),
-      }
+          ...(this.deps.log === undefined ? {} : { log: this.deps.log }),
+          gemini: () =>
+            transcribeAudio(this.gemini(), pcm, this.choice, {
+              names: options.names ?? [],
+              ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
+              ...(options.mode === undefined ? {} : { mode: options.mode }),
+              model: settings.dictationModel,
+              signal,
+            }),
+        },
+        pcm,
+      )
+      return { ok: true, text }
     } catch (error) {
       return { ok: false, error: explain(error) }
     }
@@ -212,6 +281,11 @@ export class VoiceService {
 
   hasKey(): boolean {
     return this.key() !== null
+  }
+
+  /** Something can write a recording down: the Gemini voice key, or the person's own Groq key (voice/groq.ts). */
+  canTranscribe(): boolean {
+    return this.key() !== null || (this.deps.settings.get().transcriptionProvider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null)
   }
 
   /** A voice note: the agent's own script said in `style`, saved as a WAV under notesDir. */
@@ -232,9 +306,98 @@ export class VoiceService {
     }
   }
 
+  /** Live notes still being spoken, by file: a fetch of one waits for its saved copy. */
+  private readonly speaking = new Map<string, Promise<unknown>>()
+  /** What each live note has said so far, kept a few minutes, so a player that asks (the PC) can play it as it comes. */
+  private readonly spoken = new Map<string, { pieces: Buffer[]; bytes: number; done: boolean }>()
+
+  /** A live note's audio from byte `from` on; null when this computer is not speaking it (play the saved note). */
+  noteLiveAudio(file: string, from: number): { data: Buffer; done: boolean; rate: number } | null {
+    const held = this.spoken.get(file)
+    if (held === undefined) return null
+    const all = Buffer.concat(held.pieces)
+    held.pieces = [all]
+    return { data: all.subarray(Math.min(from, all.length)), done: held.done, rate: OUTPUT_RATE }
+  }
+
+  async noteLiveForDevice(file: string, from: number, localOnly = false): Promise<{ data: Buffer; done: boolean; rate: number } | null> {
+    if (!/^[\w-]+\.wav$/.test(file) || file.length > 120) return null
+    const local = this.noteLiveAudio(file, from)
+    if (local !== null || localOnly || this.deps.remoteNoteLive === undefined) return local
+    return this.deps.remoteNoteLive(file, from)
+  }
+
+  /**
+   * A live voice note (live-note.ts): a Live model reads the script and every piece of audio goes to his phone as it is
+   * spoken, so he hears it in about a second. Resolves once the first audio is out, with the file name; `done` settles
+   * when the saved copy is written. When Live left too much out or broke off, the saved copy is made by the speech model.
+   * Null when a live note is not possible here (no stream, no key, no live model, no audio in time): the caller then
+   * makes the note the usual way.
+   */
+  async noteLive(script: string, style: string): Promise<LiveNoteStarted | null> {
+    const stream = this.deps.noteStream
+    const dir = this.deps.notesDir
+    if (stream === undefined || dir === undefined || !this.anyKey()) return null
+    if (!this.checked) await this.check().catch(() => undefined)
+    const model = this.choice.notes?.[0]
+    const key = this.ring.keys()[0]
+    if (model === undefined || key === undefined) return null
+    const file = `${this.now()}-${randomBytes(4).toString('hex')}.wav`
+    const voice = this.deps.settings.get().voiceName || 'Kore'
+    let seq = 0
+    const held = { pieces: [] as Buffer[], bytes: 0, done: false }
+    this.spoken.set(file, held)
+    const send = (event: Omit<NoteStreamEvent, 'file' | 'seq' | 'rate'>): void => {
+      if (event.data !== undefined) { const pcm = Buffer.from(event.data, 'base64'); held.pieces.push(pcm); held.bytes += pcm.length }
+      if (event.done === true) held.done = true
+      try { stream({ file, seq: seq++, rate: OUTPUT_RATE, ...event }) } catch { /* a device gone mid-note */ }
+    }
+    let heard: () => void = () => undefined
+    const first = new Promise<'started'>((resolve) => { heard = () => resolve('started') })
+    const run = liveNote({
+      url: LIVE_URL, key, model, voice, script, style,
+      socket: this.deps.socket ?? nodeSocket,
+      onFirstAudio: () => heard(),
+      onAudio: (pcm) => send({ data: pcm.toString('base64') }),
+    })
+    const outcome = await Promise.race([first, run.then(() => 'started' as const, () => 'failed' as const)])
+    if (outcome === 'failed') { this.spoken.delete(file); return null }
+    const done = (async () => {
+      let pcm: Buffer | null = null
+      try {
+        const result = await run
+        // No transcript at all is no evidence against the audio; a transcript that misses words is.
+        if (result.said === '' || coverage(script, result.said) >= MIN_COVERAGE) pcm = result.pcm
+      } catch { /* broke off: made again below */ }
+      send({ done: true, failed: pcm === null })
+      const redone = pcm === null
+      if (pcm === null) pcm = (await voiceNoteAudio(this.gemini(), script, voice, style, this.choice)).pcm
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, file), wavOf(pcm))
+      return { durationMs: Math.round((pcm.length / 2 / OUTPUT_RATE) * 1000), redone }
+    })()
+    this.speaking.set(file, done.catch(() => undefined))
+    void done.catch(() => undefined).finally(() => {
+      this.speaking.delete(file)
+      held.done = true
+      // A player that started late still gets the end; after that the saved note is the one to play.
+      setTimeout(() => this.spoken.delete(file), 5 * 60_000).unref?.()
+    })
+    return { file, done }
+  }
+
   /** A saved note's audio, for the chat's player. Only plain note names: nothing outside notesDir. */
   noteAudio(file: string): Buffer | null {
     const dir = this.deps.notesDir
+    // His own voice message: the take's recording (16 kHz PCM, kept under pending-takes) as a WAV.
+    const take = /^take-([\w-]{1,64})\.wav$/.exec(file)
+    if (take !== null && dir !== undefined) {
+      try {
+        return wavOf(readFileSync(join(dir, 'pending-takes', `${take[1]}.pcm`)), 16_000)
+      } catch {
+        return null
+      }
+    }
     if (dir === undefined || !/^[\w-]+\.wav$/.test(file)) return null
     try {
       return readFileSync(join(dir, file))
@@ -247,6 +410,9 @@ export class VoiceService {
 
   async noteAudioForDevice(file: string, localOnly = false): Promise<Buffer | null> {
     if (!/^[\w-]+\.wav$/.test(file) || file.length > 120) return null
+    // A live note still being spoken: its saved copy comes when it is done (an older phone fetches at once).
+    const pending = this.speaking.get(file)
+    if (pending !== undefined) await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 150_000))])
     const local = this.noteAudio(file)
     if (local !== null || localOnly || this.deps.remoteNoteAudio === undefined) return local
     return this.deps.remoteNoteAudio(file)

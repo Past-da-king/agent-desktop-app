@@ -10,7 +10,7 @@ import { AnsweredForYouLink } from './AnsweredForYou'
  * changed. A row says its default and offers Reset only while its value is not the default, and a group of rows (the
  * AI accounts, the folders, the devices) is never emptied by one button.
  */
-import type { AiAccount, AiAccountStatus, AiPicks, GitLogEntry, Settings as SettingsValues } from '@agent/core'
+import type { AiAccount, AiAccountStatus, AiPicks, DictationModelOption, GitLogEntry, Settings as SettingsValues } from '@agent/core'
 import { DICTATION_MODELS, VOICES } from '@agent/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -748,6 +748,19 @@ function VoiceKeyDialog({ onClose }: { onClose: () => void }): JSX.Element {
   )
 }
 
+/**
+ * The dictation picker's rows: each model with its price when one is known (none is guessed), and the saved model kept
+ * in the list even when this key no longer lists it, so the picker never shows a blank.
+ */
+function dictationOptions(models: DictationModelOption[], current: string): Array<{ value: string; label: string }> {
+  const rows = models.map((option) => ({
+    value: option.id,
+    label: option.centsPerMinute === undefined ? option.label : `${option.label}, about ${option.centsPerMinute.toFixed(2)} cents a minute`,
+  }))
+  if (current !== '' && !rows.some((row) => row.value === current)) rows.unshift({ value: current, label: current })
+  return rows
+}
+
 /** Voice and dictation: the key, the voice, the voice note, and the two shortcuts. */
 function VoiceSection({ settings, put, resetRow }: SectionProps): JSX.Element {
   const [keyOpen, setKeyOpen] = useState(false)
@@ -755,6 +768,21 @@ function VoiceSection({ settings, put, resetRow }: SectionProps): JSX.Element {
   const sampling = useSpeaker((state) => state.speaking === 'voice-sample' || state.loading === 'voice-sample')
   const hasKey = settings?.hasVoiceKey ?? false
   const voice = settings?.voiceName || 'Kore'
+  const dictationModel = settings?.dictationModel || DICTATION_MODELS[0]?.id || ''
+  // The picker lists what Google offers this key (9 Dec 2026), so a new model shows up without a new build.
+  const [dictationModels, setDictationModels] = useState<DictationModelOption[]>(DICTATION_MODELS)
+  useEffect(() => {
+    let alive = true
+    void agent.voice
+      .dictationModels()
+      .then((list) => {
+        if (alive && list.models.length > 0) setDictationModels(list.models)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [hasKey])
 
   const check = (): void => {
     setChecking(true)
@@ -781,11 +809,33 @@ function VoiceSection({ settings, put, resetRow }: SectionProps): JSX.Element {
       <SettingRow spec={row('dictationModel')} changed={changedNow(row('dictationModel'), settings)} onReset={() => resetRow(row('dictationModel'))}>
         <SelectControl
           label="Dictation model"
-          value={settings?.dictationModel || DICTATION_MODELS[0]?.id || ''}
-          options={DICTATION_MODELS.map((option) => ({ value: option.id, label: `${option.label}, about ${option.centsPerMinute.toFixed(2)} cents a minute` }))}
+          value={dictationModel}
+          options={dictationOptions(dictationModels, dictationModel)}
           onChange={(value) => put({ dictationModel: value })}
         />
       </SettingRow>
+      <SettingRow spec={row('transcriptionProvider')} changed={changedNow(row('transcriptionProvider'), settings)} onReset={() => resetRow(row('transcriptionProvider'))} stack>
+        <Segmented
+          ariaLabel="Transcription provider"
+          value={settings?.transcriptionProvider ?? 'groq'}
+          onChange={(next) => put({ transcriptionProvider: next })}
+          options={[
+            { value: 'groq', label: 'Groq, then Gemini' },
+            { value: 'gemini', label: 'Gemini only' },
+          ]}
+        />
+      </SettingRow>
+      {(settings?.transcriptionProvider ?? 'groq') === 'groq' ? (
+        <SettingRow spec={row('groqModel')} changed={changedNow(row('groqModel'), settings)} onReset={() => resetRow(row('groqModel'))}>
+          <TextControl
+            label="Groq transcription model"
+            value={settings?.groqModel ?? ''}
+            placeholder="whisper-large-v3-turbo"
+            width={240}
+            onCommit={(value) => put({ groqModel: value })}
+          />
+        </SettingRow>
+      ) : null}
       <SettingRow spec={row('voiceName')} changed={changedNow(row('voiceName'), settings)} onReset={() => resetRow(row('voiceName'))}>
         <SelectControl
           label="Voice"

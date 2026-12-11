@@ -50,7 +50,7 @@ import type {
   WorkerInfo,
   WorkerLogLine,
 } from '@agent/core'
-import type { AiAccountStatus, CallHandoffResult, CallTarget, LiveTokenResult } from '@agent/core'
+import type { AiAccountStatus, CallHandoffResult, CallTarget, DictationModelList, LiveTokenResult } from '@agent/core'
 import type { VaultAuditEntry, VaultCardPhone, VaultImportResult, VaultItemMeta, VaultPrefs } from '@agent/core'
 import type { DeviceJoinResult, DeviceRow, DevicesStatus, HelperCardsSnapshot, PairingOfferInfo } from '@agent/core'
 import type { MemoryImportPreview, MemoryImportResult, MemoryTidyPlan, MemoryTidyProgress, MemoryVersion, PastChatHit, UpkeepReport, UpkeepSummary } from '@agent/core'
@@ -267,9 +267,11 @@ const api: AgentApi = {
   voice: {
     setKey: (key) => call<void>(CHANNELS.voice.setKey, key),
     check: () => call<{ ok: boolean; message: string }>(CHANNELS.voice.check),
+    dictationModels: () => call<DictationModelList>(CHANNELS.voice.dictationModels),
     transcribe: (pcm) => call<VoiceResult<{ text: string }>>(CHANNELS.voice.transcribe, pcm),
     speak: (text) => call<VoiceResult<{ data: string }>>(CHANNELS.voice.speak, text),
     noteAudio: (file) => call<Uint8Array | null>(CHANNELS.voice.noteAudio, file),
+    noteLive: (file, from) => call<{ data: Uint8Array; done: boolean; rate: number } | null>(CHANNELS.voice.noteLive, file, from),
     liveToken: () => call<LiveTokenResult>(CHANNELS.voice.liveToken),
     callSave: (record) => call<{ itemId: string } | null>(CHANNELS.voice.callSave, record),
     callTurn: (turn) => call<{ itemId: string } | null>(CHANNELS.voice.callTurn, turn),

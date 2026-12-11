@@ -2,8 +2,8 @@ import { installChildPipeGuards, onPipeWarning, onPipeFault, isChildPipeError } 
 import { watchCards } from './runtime/card-alerts'
 import { watchReplies } from './runtime/reply-alerts'
 import { watchHolds } from './runtime/holds'
-import { peerNoteAudio } from './voice/peer-audio'
-import { vaultBackupKeys } from './voice/keyring'
+import { peerNoteAudio, peerNoteLive } from './voice/peer-audio'
+import { vaultBackupKeys, vaultGroqKey } from './voice/keyring'
 import { ActsForMe } from './runtime/acts-for-me'
 import { createWorkersChanged } from './workers/changed'
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
@@ -1273,7 +1273,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     ownIds: () => ownBrainIds(leaseStore),
     resumeTurn: (chat, id, note) => runner?.resumeTurn(chat, id, note),
     resumeJob: async (id, note) => {
-      await helpers.push(id, note)
+      await helpers.resume(id, note)
     },
     lost: (lease) => {
       // Another brain carries it on and tells its creator when it ends: this brain lets go without a notice.
@@ -2060,7 +2060,10 @@ async function startServices(win: BrowserWindow): Promise<void> {
   voice = new VoiceService({
     noteDevice: () => devicesState.sync?.selfId() ?? '',
     backupKeys: () => vaultBackupKeys(vault),
+    groqKey: () => vaultGroqKey(vault),
+    log: (message, fields) => logger.info(message, fields),
     remoteNoteAudio: (file) => peerNoteAudio(store!, file),
+    remoteNoteLive: (file, from) => peerNoteLive(store!, file, from),
     secrets,
     settings,
     store,
@@ -2081,6 +2084,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     },
     platform: process.platform,
     environment: () => environment.current(),
+    noteStream: (event) => broadcast(EVENTS.voiceNote, event),
     notesDir: join(app.getPath('userData'), 'voice-notes'),
     ...(recordingsStore === null ? {} : { recordings: recordingsStore }),
   })
@@ -2154,7 +2158,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     recordingsUpkeep = startRecordingsUpkeep({
       recordings: recordingsStore,
       keep: () => settings.get().recordingAudioKeep,
-      transcribe: () => (voiceService.hasKey() && dictation !== null ? dictation.transcribe : null),
+      transcribe: () => (voiceService.canTranscribe() && dictation !== null ? dictation.transcribe : null),
       notify: async (notice) => {
         await noticeStore.upsert('chat_item', {
           kind: 'notice',

@@ -16,6 +16,12 @@ export const MAIN_ACTION_STEPS = 5
 /** The tools that hand work on to helpers or look after them: still allowed once the cap is reached. */
 export const HAND_OFF_TOOLS: ReadonlySet<string> = new Set(['delegate', 'helper_steer', 'helper_push', 'helpers_status', 'helper_stop'])
 
+/**
+ * How it answers him, not work: never counted and never refused (9 Dec 2026, his rule: "a voice note should not count
+ * through actions at all ... when I ask for it, you should just respond in it").
+ */
+export const FREE_TOOLS: ReadonlySet<string> = new Set(['voice_note'])
+
 /** What a refused call answers. */
 export function capRefusal(max: number): string {
   return `Refused: you have used your ${max} tool calls for this turn, the main agent's hard limit. Hand the rest of this work to helpers now with delegate: put what you already know and exactly what is left in the brief. delegate and the helper_* tools still work; every other tool is refused until the next turn.`
@@ -26,8 +32,18 @@ export class StepBudget {
 
   constructor(readonly max: number = MAIN_ACTION_STEPS) {}
 
+  /**
+   * A new message from him (or a helper's report) reached the running turn: that is a new turn by his rule, so the
+   * count starts again (9 Dec 2026: messages sent while it worked rode into one long turn whose count never reset,
+   * and every action after the fifth was refused for the rest of the morning).
+   */
+  reset(): void {
+    this.used = 0
+  }
+
   /** Count one call. '' when it may run; the refusal when the cap is already used up (never for a hand-off tool). */
   take(name: string): string {
+    if (FREE_TOOLS.has(bareName(name))) return ''
     const over = this.used >= this.max
     this.used += 1
     return over && !HAND_OFF_TOOLS.has(bareName(name)) ? capRefusal(this.max) : ''

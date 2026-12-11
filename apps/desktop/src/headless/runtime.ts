@@ -1,7 +1,7 @@
 import { compareDeviceOrder } from '@agent/core'
 import { watchHolds } from '../main/runtime/holds'
-import { peerNoteAudio } from '../main/voice/peer-audio'
-import { vaultBackupKeys } from '../main/voice/keyring'
+import { peerNoteAudio, peerNoteLive } from '../main/voice/peer-audio'
+import { vaultBackupKeys, vaultGroqKey } from '../main/voice/keyring'
 import { ActsForMe } from '../main/runtime/acts-for-me'
 /**
  * The agent runtime without Electron: the same modules `main/index.ts` startServices composes (Store, settings,
@@ -727,12 +727,16 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     noteDevice: () => getDevicesHost()?.self().id ?? '',
     // The Vault's backup voice keys: when one key runs out of allowance the next note speaks with the next key.
     backupKeys: () => vaultBackupKeys(vault),
+    groqKey: () => vaultGroqKey(vault),
+    log: (message, fields) => logger.info(message, fields),
     remoteNoteAudio: (file) => peerNoteAudio(store!, file),
+    remoteNoteLive: (file, from) => peerNoteLive(store!, file, from),
     secrets,
     settings,
     store,
     runner: theRunner,
     emit: (event) => broadcast(EVENTS.voiceCall, event),
+    noteStream: (event) => broadcast(EVENTS.voiceNote, event),
     platform: process.platform,
     notesDir: join(dir, 'voice-notes'),
     recordings,
@@ -743,7 +747,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     startRecordingsUpkeep({
       recordings,
       keep: () => settings.get().recordingAudioKeep,
-      transcribe: () => (voice.hasKey() ? (pcm, signal) => voice.transcribe(pcm, { signal }) : null),
+      transcribe: () => (voice.canTranscribe() ? (pcm, signal) => voice.transcribe(pcm, { signal }) : null),
       notify: async (notice) => {
         await noticeStore.upsert('chat_item', { kind: 'notice', text: recoveredNoticeText(notice), meta: JSON.stringify({ ...chatTag(notice.chat ?? MAIN_CHAT), recording: notice.id }) })
         broadcast(EVENTS.chat, { type: 'chat_changed', ...chatTag(notice.chat ?? MAIN_CHAT) })
