@@ -8,7 +8,7 @@ import { request } from 'node:http'
 import { connect, type TLSSocket } from 'node:tls'
 
 import { fingerprintOf } from '../main/devices/cert'
-import { proxyFor, setDevicesProxy, socksConnect, type SocksProxy } from '../main/devices/socks'
+import { notePathResult, pathsFor, setDevicesProxy, socksConnect, type DevicePath, type SocksProxy } from '../main/devices/socks'
 
 /** Node-to-node connections go through this SOCKS5 proxy when set (agent-node config --proxy, or AGENT_NODE_PROXY). */
 export function setNodeProxy(next: SocksProxy | null): void {
@@ -37,11 +37,29 @@ export interface PinnedOptions {
  */
 export async function pinnedSocket(target: URL, fp: string, timeoutMs = 15_000): Promise<TLSSocket & { peerFp: string }> {
   if (target.protocol !== 'https:') throw new Error('Nodes only talk over https.')
+  // Every way to the node, in turn (main/devices/socks.ts pathsFor): a proxy that is down is not the node being away.
+  const tried: string[] = []
+  let last: Error | null = null
+  for (const path of pathsFor(target.hostname)) {
+    try {
+      const socket = await pinnedSocketOnce(target, fp, timeoutMs, path)
+      notePathResult(target.hostname, path.kind, true)
+      return socket
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'PinMismatch' || /different certificate/.test(error.message))) throw error
+      last = error instanceof Error ? error : new Error(String(error))
+      notePathResult(target.hostname, path.kind, false)
+      tried.push(`${path.kind}: ${last.message}`)
+    }
+  }
+  throw last === null ? new Error('No way to reach it.') : new Error(`No answer from ${target.host} (${tried.join('; ')}).`)
+}
+
+async function pinnedSocketOnce(target: URL, fp: string, timeoutMs: number, path: DevicePath): Promise<TLSSocket & { peerFp: string }> {
   const port = target.port === '' ? 443 : Number(target.port)
   const host = target.hostname.replace(/^\[|\]$/g, '')
-  // Never through a proxy to this machine itself (the CLI's own health check); the set proxy wins, else the overlay.
-  const proxy = proxyFor(host)
-  const tunnel = proxy === null ? null : await socksConnect(proxy, host, port, timeoutMs)
+  // Never through a proxy to this machine itself (the CLI's own health check).
+  const tunnel = path.proxy === null ? null : await socksConnect(path.proxy, host, port, timeoutMs)
   const socket = await new Promise<TLSSocket>((resolve, reject) => {
     const isName = !/^[\d.]+$/.test(host) && !host.includes(':')
     const tls = connect({
