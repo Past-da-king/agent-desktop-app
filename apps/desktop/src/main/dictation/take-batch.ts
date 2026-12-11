@@ -9,6 +9,7 @@ import type { BatchResult } from './controller'
 import { stripInjectedNames } from './injected'
 import { respellNames } from './respell'
 import { MAX_SPEECH_LANGUAGES, cleanVocabulary } from './transcriber'
+import { passLimitMs } from './pending'
 import { transcribeWhole } from './whole'
 
 export type TakeExtra = { names?: string[]; languages?: string[] }
@@ -51,14 +52,9 @@ export function createTakeBatch(deps: TakeBatchDeps, words?: () => string[]) {
     const sent = (extra?.languages ?? []).concat(deps.languages()).filter((tag, index, all) => all.findIndex((other) => other.toLowerCase() === tag.toLowerCase()) === index)
     const speech = { names: cleanVocabulary([...(extra?.names ?? []), ...own]), languageCodes: sent.slice(0, MAX_SPEECH_LANGUAGES), mode: 'verbatim' as const }
     return transcribeWhole(pcm, signal, {
-      // The one pass over the saved audio is Gemini, with his names and both his languages; the log line says which path
-      // took it, how many bytes and how long, so a take that came back wrong can be judged from the log alone (11 Dec 2026).
-      one: async (audio, audioSignal) => {
-        const started = Date.now()
-        const answer = await deps.voice.transcribe(audio, { ...speech, signal: audioSignal })
-        deps.log('Transcription path', { path: 'gemini', bytes: audio.length, ms: Date.now() - started, ...(answer.ok ? {} : { failed: true }) })
-        return answer
-      },
+      // The router inside voice.transcribe logs "Transcription path" (path, bytes, ms) for every pass, so nothing is
+      // logged twice here. The pass gets its own clock: an eight minute take is not a 150 s request (11 Dec 2026).
+      one: (audio, audioSignal) => deps.voice.transcribe(audio, { ...speech, signal: audioSignal, timeoutMs: passLimitMs(audio.length) }),
       log: deps.log,
       ...(onUpdate === undefined ? {} : { onUpdate }),
     })

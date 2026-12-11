@@ -19,6 +19,8 @@ export interface IpcMainOnLike {
 const MAX_KEY = 8192
 const MAX_SPEAK = 20_000
 const MAX_DICTATION = 16_000 * 2 * 60 * 10
+/** A take is a voice note, not a clip: half an hour is the ceiling here too, so a long note is not refused as it arrives. */
+const MAX_TAKE = 16_000 * 2 * 60 * 30
 const MAX_CHUNK = 64 * 1024
 /** A linked device sends its recording about a second at a time; allow a few seconds of slack. */
 const MAX_RECORD_CHUNK = 16_000 * 2 * 10
@@ -226,7 +228,7 @@ export function takeInput(raw: unknown): VoiceTakeInput {
   if (typeof id !== 'string' || !/^[\w:-]{1,64}$/.test(id)) throw new Error('id must be a recording id')
   const out: VoiceTakeInput = { id }
   if (typeof input['chat'] === 'string' && /^[\w:-]{1,100}$/.test(input['chat'])) out.chat = input['chat']
-  if (input['audio'] !== undefined && input['audio'] !== null) out.audio = new Uint8Array(bytes(input['audio'], MAX_DICTATION))
+  if (input['audio'] !== undefined && input['audio'] !== null) out.audio = new Uint8Array(bytes(input['audio'], MAX_TAKE))
   if (typeof input['caption'] === 'string') out.caption = input['caption'].slice(0, 200_000)
   if (input['retry'] === true) out.retry = true
   const names = strings(input['names'], 100, 60)
@@ -255,7 +257,7 @@ export function takeStartInput(raw: unknown): VoiceTakeStart {
   if (typeof input['caption'] === 'string') out.caption = input['caption'].slice(0, 200_000)
   const size = input['bytes']
   // A take is at most an hour of 16 kHz mono PCM16: anything bigger is not a take.
-  if (typeof size === 'number' && Number.isInteger(size) && size >= 0 && size <= MAX_DICTATION) out.bytes = size
+  if (typeof size === 'number' && Number.isInteger(size) && size >= 0 && size <= MAX_TAKE) out.bytes = size
   const names = strings(input['names'], 100, 60)
   if (names.length > 0) out.names = names
   const languages = strings(input['languages'], 6, 12)
@@ -279,5 +281,5 @@ export function takePieceInput(raw: unknown): VoiceTakePiece {
 export function takeEndInput(raw: unknown): { id: string; bytes?: number } {
   const id = recordingId(raw)
   const size = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['bytes'] : undefined
-  return typeof size === 'number' && Number.isInteger(size) && size >= 0 && size <= MAX_DICTATION ? { id, bytes: size } : { id }
+  return typeof size === 'number' && Number.isInteger(size) && size >= 0 && size <= MAX_TAKE ? { id, bytes: size } : { id }
 }

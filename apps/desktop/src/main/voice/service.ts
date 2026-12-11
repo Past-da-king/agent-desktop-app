@@ -143,7 +143,9 @@ export function transcribeLimitMs(bytes: number): number {
   return Math.min(TRANSCRIBE_MAX_MS, Math.round(30_000 + seconds * 500))
 }
 const RECENT_CHAT = 12
-const MAX_DICTATION_BYTES = 16_000 * 2 * 60 * 10 // ten minutes, one request (inline, or uploaded when long)
+// Half an hour: a voice note is not a dictation clip, and his eight minute note was already near the old ten minute
+// ceiling (11 Dec 2026). Longer audio is uploaded rather than sent inline (voice/gemini.ts).
+const MAX_DICTATION_BYTES = 16_000 * 2 * 60 * 30
 const MAX_CHUNK_BYTES = 64 * 1024
 
 export class VoiceService {
