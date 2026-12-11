@@ -6,7 +6,7 @@
  *
  * Off (no effect at all) while Devices is off, and while no other brain beats a node row.
  */
-import { MAIN_CHAT, NO_LIMIT_CAP, accountsOf, compareDeviceOrder, resolvePick, type AiAccount, type Attachment, type ChatEvent, type ChatItem, type ChatRunInfo, type DataChange, type JobRow, type ProjectRow, type RunState, type Settings, type TriggerRow, type TurnLeaseRow } from '@agent/core'
+import { MAIN_CHAT, NO_LIMIT_CAP, accountsOf, compareDeviceOrder, mainPickOf, resolvePick, type AiAccount, type Attachment, type ChatEvent, type ChatItem, type ChatRunInfo, type DataChange, type JobRow, type ProjectRow, type RunState, type Settings, type TriggerRow, type TurnLeaseRow } from '@agent/core'
 
 import { brainFor, isBrain, type ProviderFactory } from '../runtime/brains'
 import type { HelperManager, OffloadLink } from '../runtime/helpers'
@@ -603,6 +603,8 @@ export function startOffload(deps: OffloadWireDeps): OffloadWire {
     reachable,
     capacity,
     mode: () => settings.get().helpersRunOn || 'best',
+    // One sign-in, every linked device: the main chat stays with a brain that can run the account it is set to.
+    mainAccount: () => mainPickOf(settings.get(), 'main').account,
     handle,
     ...(deps.log === undefined ? {} : { log: deps.log }),
   })
