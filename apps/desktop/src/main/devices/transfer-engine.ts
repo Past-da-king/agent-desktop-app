@@ -605,9 +605,11 @@ export class TransferEngine implements TransferQueue {
       /** A receiver that takes its indices strictly drops a wave that overtook itself: carry on one chunk at a time. */
       let oneAtATime = false
       for (;;) {
-        // A device this node holds directly takes a wave; one reached through another node gets two at a time, because
-        // the hop carries each chunk as its own request and drops the socket when eight arrive together.
-        const hop = link.direct?.(record.to) === false ? Math.min(2, window) : window
+        // A device this node holds directly takes a wave. One reached through another node is sent one chunk at a time:
+        // that hop carries each chunk as its own request, reorders them and drops the socket when several arrive
+        // together, and a receiver that takes its indices strictly then loses the wave (11 Dec 2026, the APK to the
+        // phone). Its own answers are what makes the file go at all, so they are never guessed.
+        const hop = link.direct?.(record.to) === false ? 1 : window
         const width = oneAtATime ? 1 : hop
         let failure = ''
         /** A failure a person must see: no retry will fix it (a wrong size, a hash, impossible progress). */
