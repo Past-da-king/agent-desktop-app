@@ -25,16 +25,13 @@ export async function peerNoteAudio(store: DataStore, file: string, link: NoteMe
   const self = link.self()
   const pass = link.pass()
   if (self === null || pass === null || pass === '') return null
-  // Merely knowing a filename must not let a caller probe the other computers' note folders.
-  const rows = await listWhere(store, 'chat_item', { kind: 'voice_note' })
-  let origin: string | null = null
-  for (const row of rows) {
-    try {
-      const meta = JSON.parse(row.meta) as Record<string, unknown>
-      if (meta['file'] === file) { origin = typeof meta['audioDevice'] === 'string' ? meta['audioDevice'] : ''; break }
-    } catch { /* An old malformed chat row cannot authorize a fetch. */ }
-  }
-  if (origin === null || origin === self.id) return null
+  // Merely knowing a filename must not let a caller probe the other computers' note folders: a chat row has to name
+  // it. That used to mean the agent's own notes only, so HIS recording of his own voice (a user row whose meta.voice
+  // names the take) could never be fetched: his phone's voice note sat on the server and his PC drew it as sound that
+  // was gone even though the recording existed (11 Dec 2026).
+  const found = await noteOrigin(store, file)
+  if (found === null || found === self.id) return null
+  const origin = found
   const peers = (await store.list('device')).filter(p => !p.revoked && p.id !== self.id && p.roles.includes('brain') && p.fp !== '' && (origin === '' || p.id === origin))
   for (const peer of peers.slice(0, 8)) {
     for (const url of peer.urls.filter(u => u.startsWith('https://')).slice(0, 2)) {
@@ -52,6 +49,32 @@ export async function peerNoteAudio(store: DataStore, file: string, link: NoteMe
         if (!link.enabled() || after === null || after.revoked || !after.roles.includes('brain') || after.fp !== peer.fp || !after.urls.includes(url)) return null
         return audio
       } catch { /* Offline, old, or refusing peers are not a reason to expose another path or secret. */ }
+    }
+  }
+  return null
+}
+
+/**
+ * The device that made the note named `file`, from the chat row that names it: '' when any paired brain may hold it
+ * (his own recording, which his phone took and a brain kept). Null when no row names that file at all.
+ */
+async function noteOrigin(store: DataStore, file: string): Promise<string | null> {
+  for (const kind of ['voice_note', 'user'] as const) {
+    // 'user' is the big table, so the database matches the filename first (ListWhere.contains) and only those rows are
+    // parsed: the same protection against probing for a name, without reading a whole chat.
+    const rows = await listWhere(store, 'chat_item', kind === 'voice_note' ? { kind } : { kind, contains: file, newestFirst: true, limit: 200 })
+    for (const row of rows) {
+      try {
+        const meta = JSON.parse(row.meta) as Record<string, unknown>
+        const voice = meta['voice']
+        const spoken = typeof voice === 'object' && voice !== null && !Array.isArray(voice) ? (voice as Record<string, unknown>)['file'] : undefined
+        if (meta['file'] !== file && spoken !== file) continue
+        // A note the agent made names the computer that spoke it; his own recording names no computer, so any brain may
+        // answer (the phone that recorded it cannot serve files).
+        return typeof meta['audioDevice'] === 'string' && meta['audioDevice'] !== '' ? meta['audioDevice'] : ''
+      } catch {
+        // An old malformed chat row cannot authorize a fetch.
+      }
     }
   }
   return null

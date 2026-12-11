@@ -167,10 +167,19 @@ export function VoiceNote({ item, agentName }: { item: ChatItem; agentName: stri
 
   const done = length > 0 ? Math.min(1, at / length) : 0
   const live = state === 'playing'
+  // The recording is not here and no paired device could give it (11 Dec 2026): a voice note from the phone whose take
+  // never reached this computer used to look broken. It still shows, says so plainly, and the words stand in for it.
+  const gone = state === 'missing'
+  const said = scriptForReading(item.text)
+  const showWords = words || (gone && said !== '')
 
   return (
     <div className="vnote-wrap">
-      <div className={`vnote${live ? ' live' : ''}`} role="group" aria-label={`Voice note from ${agentName}, ${clock(length)}`}>
+      <div
+        className={`vnote${live ? ' live' : ''}${gone ? ' gone' : ''}`}
+        role="group"
+        aria-label={gone ? `Voice note from ${agentName}, the sound is gone` : `Voice note from ${agentName}, ${clock(length)}`}
+      >
         <button
           type="button"
           className="vnote-play"
@@ -183,7 +192,8 @@ export function VoiceNote({ item, agentName }: { item: ChatItem; agentName: stri
         <div
           className="vnote-wave"
           role="slider"
-          tabIndex={0}
+          aria-disabled={gone}
+          tabIndex={gone ? -1 : 0}
           aria-label="Position in the voice note"
           aria-valuemin={0}
           aria-valuemax={Math.round(length / 1000)}
@@ -214,16 +224,26 @@ export function VoiceNote({ item, agentName }: { item: ChatItem; agentName: stri
             <i key={i} className={i / wave.length < done ? 'on' : ''} style={{ height: `${Math.round(h * 100)}%` }} />
           ))}
         </div>
-        <span className="vnote-time">{state === 'missing' ? 'Not on this computer' : state === 'broken' ? 'Could not play' : `${clock(at)} / ${clock(length)}`}</span>
-        <button type="button" className="vnote-speed" onClick={nextSpeed} aria-label={`Speed ${speed} times, change`}>
-          {speed}x
-        </button>
+        <span className="vnote-time">{gone ? 'The sound is gone' : state === 'broken' ? 'Could not play' : `${clock(at)} / ${clock(length)}`}</span>
+        {gone ? null : (
+          <button type="button" className="vnote-speed" onClick={nextSpeed} aria-label={`Speed ${speed} times, change`}>
+            {speed}x
+          </button>
+        )}
       </div>
-      <button type="button" className="vnote-words" aria-expanded={words} onClick={() => setWords((v) => !v)}>
-        <VoiceIcon name="speaker" size={14} />
-        {words ? 'Hide the words' : 'Show the words'}
-      </button>
-      {words ? <p className="vnote-script">{scriptForReading(item.text)}</p> : null}
+      {gone ? (
+        <p className="vnote-gone">
+          <Icon name="muted" size={14} />
+          Recorded on another device. The recording did not come through, so there is nothing to play.
+        </p>
+      ) : null}
+      {said === '' ? null : (
+        <button type="button" className="vnote-words" aria-expanded={showWords} onClick={() => setWords((v) => !v)}>
+          <VoiceIcon name="speaker" size={14} />
+          {showWords ? 'Hide the words' : 'Show the words'}
+        </button>
+      )}
+      {showWords && said !== '' ? <p className="vnote-script">{said}</p> : null}
     </div>
   )
 }

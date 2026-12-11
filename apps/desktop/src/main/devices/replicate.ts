@@ -14,17 +14,18 @@ import { compareDeviceOrder } from '@agent/core'
  * wins), so A <-> B <-> C converges when A cannot reach C, with no echo storm. Whichever side can reach the other
  * does both directions, so a node behind a firewall still syncs.
  */
-import { SyncClient, changeFromJson, changeToJson, type Change, type DeviceRow, type PeerTime } from '@agent/core'
+import { SyncClient, changeFromJson, changeToJson, type Change, type DeviceRow, type PeerTime, type RefusedChange } from '@agent/core'
 
 import { ENTITY_NAMES } from '../db'
+import type { AppliedRemote, Unreadable } from '../db'
 import type { DevicesHost } from './types'
 import { pinnedFetch } from './pinned-fetch'
 
 /** What replication needs from the local database (db.ts Store). */
 export interface ReplicaStore {
   readonly deviceId: string
-  changesAfter(seq: number, limit?: number, skipVia?: string, entities?: readonly string[]): { changes: Change[]; cursor: number }
-  applyRemote(changes: Change[], via?: string): Promise<void>
+  changesAfter(seq: number, limit?: number, skipVia?: string, entities?: readonly string[]): { changes: Change[]; cursor: number; unreadable: Unreadable[] }
+  applyRemote(changes: Change[], via?: string): Promise<AppliedRemote>
   logSeq(): number
   onChange(listener: (change?: { entity?: string }) => void): () => void
   localValue(key: string): string | null
@@ -34,6 +35,8 @@ export interface ReplicaStore {
 
 const MAX_WAIT_SECONDS = 55
 const PAGE = 500
+/** How many passes re-ask for a row that did not land before it is named loudly and the link moves on. */
+export const SETTLE_TRIES = 3
 
 /**
  * The entities the first replicating nodes knew (0.2.42). A node only drops a change of an entity it does not know, and
@@ -76,8 +79,13 @@ export function registerSyncRoutes(host: DevicesHost, store: ReplicaStore, bundl
         const change = changeFromJson(item)
         if (change !== null) changes.push(change)
       }
-      if (changes.length > 0) await store.applyRemote(changes, caller)
-      return { status: 200, json: { cursor: store.logSeq(), ...clockFields(clock, startedAt) } }
+      // What this node could not apply is named back: the sender keeps those rows and pushes them again instead of
+      // moving its cursor past them (11 Dec 2026).
+      const done = changes.length > 0 ? await store.applyRemote(changes, caller) : { applied: 0, refused: [] as RefusedChange[] }
+      return {
+        status: 200,
+        json: { cursor: store.logSeq(), ...(done.refused.length === 0 ? {} : { refused: done.refused }), ...clockFields(clock, startedAt) },
+      }
     },
   })
 
@@ -98,28 +106,44 @@ export function registerSyncRoutes(host: DevicesHost, store: ReplicaStore, bundl
       if (req.signal.aborted) return { status: 499, json: {} }
       return {
         status: 200,
-        json: { changes: result.changes.map(changeToJson), cursor: result.cursor, bundle: bundleVersion(), ...(entities === undefined ? {} : { entities }), ...clockFields(clock, startedAt) },
+        json: {
+          changes: result.changes.map(changeToJson),
+          cursor: result.cursor,
+          ...(result.unreadable.length === 0 ? {} : { unreadable: result.unreadable }),
+          bundle: bundleVersion(),
+          ...(entities === undefined ? {} : { entities }),
+          ...clockFields(clock, startedAt),
+        },
       }
     },
   })
 }
 
 /** Read the log after `since`, holding the request open up to `wait` seconds when there is nothing new. */
-export async function pullFrom(store: ReplicaStore, since: number, wait: number, caller: string, signal?: AbortSignal, entities?: readonly string[]): Promise<{ changes: Change[]; cursor: number }> {
+export async function pullFrom(
+  store: ReplicaStore,
+  since: number,
+  wait: number,
+  caller: string,
+  signal?: AbortSignal,
+  entities?: readonly string[],
+): Promise<{ changes: Change[]; cursor: number; unreadable: Unreadable[] }> {
   // A peer whose cursor is ahead of our log has an old copy of a log we no longer have (this database was reset):
   // start it again from the beginning.
   let cursor = since > store.logSeq() ? 0 : since
   const deadline = Date.now() + wait * 1000
   for (;;) {
-    if (signal?.aborted === true) return { changes: [], cursor }
+    if (signal?.aborted === true) return { changes: [], cursor, unreadable: [] }
     const page = entities === undefined ? store.changesAfter(cursor, PAGE, caller) : store.changesAfter(cursor, PAGE, caller, entities)
     const moved = page.cursor > cursor
     cursor = page.cursor
-    if (page.changes.length > 0) return page
+    // An entry this node cannot read stops the page in front of it and is named back, so the peer asks again rather
+    // than being told the row is delivered (11 Dec 2026: a voice row never reached his PC).
+    if (page.unreadable.length > 0 || page.changes.length > 0) return page
     // Everything read was the caller's own: keep reading until the log is drained.
     if (moved && store.logSeq() > cursor) continue
     const left = deadline - Date.now()
-    if (left <= 0) return { changes: [], cursor }
+    if (left <= 0) return { changes: [], cursor, unreadable: [] }
     await changedOrTimeout(store, left, signal)
   }
 }
@@ -353,6 +377,8 @@ class PeerLink {
   /** The address that last carried the link, for the one line that says it is back. */
   private lastGoodUrl = ''
   private bundleSeen: string | null = null
+  /** Rows this link could not take yet, and how many passes have asked for them again. */
+  private readonly unsettled = new Map<string, number>()
   /** The client of the long poll in flight: a local change is pushed on it beside the poll instead of cutting it. */
   private polling: SyncClient | null = null
   private sidePushing = false
@@ -599,9 +625,10 @@ class PeerLink {
           this.polling = null
         }
         this.noteTime(client)
-        if (pulled.changes.length > 0) await this.deps.store.applyRemote(pulled.changes, this.peer.id)
-        // Taken as given, even when it went back: the peer's log was reset and it starts us again from there.
-        this.deps.store.setLocalValue(this.key('pull'), String(pulled.cursor))
+        const done = pulled.changes.length > 0 ? await this.deps.store.applyRemote(pulled.changes, this.peer.id) : { applied: 0, refused: [] as RefusedChange[] }
+        // Taken as given, even when it went back: the peer's log was reset and it starts us again from there. Rows that
+        // did NOT land are the one exception: the cursor stops in front of them so the next pass asks again (11 Dec 2026).
+        this.deps.store.setLocalValue(this.key('pull'), String(this.settle(pulled, this.cursorOf('pull'), done.refused)))
         const version = pulled.bundle ?? ''
         if (version !== '' && version !== this.bundleSeen) {
           this.bundleSeen = version
@@ -656,11 +683,51 @@ class PeerLink {
       const page = this.deps.store.changesAfter(from, PAGE, this.peer.id)
       if (page.cursor === from) return
       if (page.changes.length > 0) {
-        await client.push(this.deps.selfId(), page.changes)
+        const pushed = await client.pushDetailed(this.deps.selfId(), page.changes)
         this.noteTime(client)
+        if (pushed.refused.length > 0) {
+          // The peer could not apply rows in this page: keep them and push them again instead of moving past them.
+          const seqs = new Map(page.changes.map((change) => [change.id, change.seq ?? 0]))
+          const first = pushed.refused.map((row) => ({ row, seq: seqs.get(row.id) ?? 0 })).sort((a, b) => a.seq - b.seq)[0]!
+          this.deps.store.setLocalValue(this.key('push'), String(this.settleRefusals(`${first.row.entity}:${first.row.id}`, first.row.reason, first.seq, from, page.cursor)))
+          return
+        }
       }
       this.deps.store.setLocalValue(this.key('push'), String(page.cursor))
     }
+  }
+
+  /**
+   * Where this link's cursor goes after a page: the page's own cursor, or, when a row did not land, in front of the
+   * first one so the next pass asks for it again. A row that stays unreadable is named loudly after a few tries and
+   * the link moves on, so one bad row can never stall every message behind it (11 Dec 2026).
+   */
+  private settle(pulled: { cursor: number; invalid: number; unreadable: Array<{ entity: string; id: string; seq: number; reason: string }>; changes: Change[] }, asked: number, refused: RefusedChange[]): number {
+    const blocked: Array<{ key: string; seq: number; why: string }> = []
+    for (const row of pulled.unreadable) blocked.push({ key: `${row.entity}:${row.id}`, seq: row.seq, why: row.reason })
+    if (refused.length > 0) {
+      const seqs = new Map(pulled.changes.map((change) => [change.id, change.seq ?? 0]))
+      for (const row of refused) blocked.push({ key: `${row.entity}:${row.id}`, seq: seqs.get(row.id) ?? 0, why: row.reason })
+    }
+    // An answer carrying items that are not changes at all names no seq: the whole page is read again.
+    if (pulled.invalid > 0) blocked.push({ key: `page:${asked}`, seq: 0, why: `${pulled.invalid} item(s) in the page are not changes` })
+    if (blocked.length === 0) return pulled.cursor
+    blocked.sort((a, b) => a.seq - b.seq)
+    const first = blocked[0]!
+    return this.settleRefusals(first.key, first.why, first.seq, asked, pulled.cursor)
+  }
+
+  /** Keep the cursor in front of `seq` for a few passes, then say so loudly and let it go. */
+  private settleRefusals(key: string, why: string, seq: number, from: number, page: number): number {
+    const tries = (this.unsettled.get(key) ?? 0) + 1
+    this.unsettled.set(key, tries)
+    if (tries <= SETTLE_TRIES) {
+      this.deps.log?.(`devices: asking ${this.peer.name} again for ${key} (${why})`)
+      return Math.max(0, Math.min(page, Math.max(from, seq - 1)))
+    }
+    this.unsettled.delete(key)
+    this.deps.log?.(`devices: could not take ${key} from ${this.peer.name} after ${tries} tries (${why}); going on`)
+    return page
   }
 
   private client(url: string, pass: string): SyncClient {

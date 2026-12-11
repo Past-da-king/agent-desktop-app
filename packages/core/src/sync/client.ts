@@ -6,7 +6,7 @@
  * understand the app's data.
  */
 import { blockReason } from '../http-policy'
-import { changeFromJson, changeToJson, type Change } from './change'
+import { changeFromJson, changeToJson, type Change, type RefusedChange } from './change'
 
 /** Our own client name, matching the Kotlin client. */
 export const SYNC_USER_AGENT = 'agent-sync/1 (multi-platform)'
@@ -25,6 +25,13 @@ export class SyncException extends Error {
 export interface Pulled {
   changes: Change[]
   cursor: number
+  /**
+   * Raw items the answer carried that are not a change at all (11 Dec 2026). They are named here instead of being
+   * dropped in silence: the caller must not move its cursor past them, or that row never comes again.
+   */
+  invalid: number
+  /** Encoded changes a peer could not read out of its own log: named so the caller asks for them again. */
+  unreadable: UnreadableChange[]
   /** A node (docs/devices-protocol.md s7) also says which version of its state bundle it has; the service does not. */
   bundle?: string
   /** A node that honoured `entities` names them back; absent when it read the whole log (an older node). */
@@ -46,6 +53,22 @@ export interface PeerTime {
 export interface AuthResult {
   userId: number
   token: string
+}
+
+/** One change the answering peer could not read out of its own log. */
+export interface UnreadableChange {
+  entity: string
+  id: string
+  seq: number
+  reason: string
+}
+
+export type { RefusedChange } from './change'
+
+/** What a push achieved: the peer's cursor, and the changes it could not apply. */
+export interface Pushed {
+  cursor: number
+  refused: RefusedChange[]
 }
 
 export interface PullOptions {
@@ -75,9 +98,26 @@ export class SyncClient {
 
   /** Push local changes; returns the server-assigned sequence cursor after accepting them. */
   async push(device: string, changes: Change[], signal?: AbortSignal): Promise<number> {
+    return (await this.pushDetailed(device, changes, signal)).cursor
+  }
+
+  /**
+   * Push, and hear back which changes the peer could not apply (11 Dec 2026). A refusal is not a delivery: the caller
+   * keeps the rows named here for the next pass instead of moving its push cursor past them.
+   */
+  async pushDetailed(device: string, changes: Change[], signal?: AbortSignal): Promise<Pushed> {
     const body = { device, changes: changes.map(changeToJson) }
     const json = await this.call('POST', '/v1/sync/push', body, signal)
-    return numberOr(json.cursor, 0)
+    const refused: RefusedChange[] = []
+    if (Array.isArray(json.refused)) {
+      for (const item of json.refused) {
+        const value = item as Record<string, unknown>
+        if (typeof value === 'object' && value !== null && typeof value.id === 'string') {
+          refused.push({ entity: typeof value.entity === 'string' ? value.entity : '', id: value.id, reason: typeof value.reason === 'string' ? value.reason : 'refused' })
+        }
+      }
+    }
+    return { cursor: numberOr(json.cursor, 0), refused }
   }
 
   /** Everything the server has accepted since [since]. */
@@ -93,7 +133,21 @@ export class SyncClient {
       const change = changeFromJson(item)
       if (change !== null) changes.push(change)
     }
-    const pulled: Pulled = { changes, cursor: numberOr(json.cursor, sinceValue) }
+    const unreadable: UnreadableChange[] = []
+    if (Array.isArray(json.unreadable)) {
+      for (const item of json.unreadable) {
+        const value = item as Record<string, unknown>
+        if (typeof value === 'object' && value !== null) {
+          unreadable.push({
+            entity: typeof value.entity === 'string' ? value.entity : '',
+            id: typeof value.id === 'string' ? value.id : '',
+            seq: typeof value.seq === 'number' && Number.isFinite(value.seq) ? value.seq : 0,
+            reason: typeof value.reason === 'string' ? value.reason : 'unreadable',
+          })
+        }
+      }
+    }
+    const pulled: Pulled = { changes, cursor: numberOr(json.cursor, sinceValue), invalid: raw.length - changes.length, unreadable }
     if (typeof json.bundle === 'string' && json.bundle !== '') pulled.bundle = json.bundle
     if (Array.isArray(json.entities)) pulled.entities = json.entities.filter((e: unknown): e is string => typeof e === 'string')
     return pulled

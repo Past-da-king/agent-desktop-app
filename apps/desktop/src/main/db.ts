@@ -1131,7 +1131,12 @@ export class Store implements SyncStore {
    * Apply changes from another device. `via` names the peer node that handed them over ('' for the sync service),
    * so the change log never hands a change back to the peer it came from.
    */
-  async applyRemote(changes: Change[], via = ''): Promise<void> {
+  /**
+   * Apply a page from another device. Every change is either applied or named in `refused`: a change this device cannot
+   * read (an unknown entity, a stamp that is not a stamp, an empty row) is never passed over in silence, because the
+   * caller's cursor would move past it and that row would never come again (11 Dec 2026).
+   */
+  async applyRemote(changes: Change[], via = ''): Promise<AppliedRemote> {
     await this.turn()
     // One transaction for the whole page, not two commits per change: a pull of 200 changes was 400 commits on the
     // main thread (30 Oct 2026). Inside a batch() the batch's transaction already covers it.
@@ -1139,10 +1144,11 @@ export class Store implements SyncStore {
     this.db.exec('BEGIN')
     this.inTransaction = true
     try {
-      const touched = this.applyRemoteRows(changes, via, true)
+      const done = this.applyRemoteRows(changes, via, true)
       this.db.exec('COMMIT')
       this.inTransaction = false
-      this.announce(touched)
+      this.announce(done.touched)
+      return { applied: done.applied, refused: done.refused }
     } catch (error) {
       this.db.exec('ROLLBACK')
       this.inTransaction = false
@@ -1151,16 +1157,30 @@ export class Store implements SyncStore {
     }
   }
 
-  private applyRemoteRows(changes: Change[], via: string): void
-  private applyRemoteRows(changes: Change[], via: string, hold: true): StoreChange[]
-  private applyRemoteRows(changes: Change[], via: string, hold = false): StoreChange[] | void {
+  private applyRemoteRows(changes: Change[], via: string): AppliedRemote
+  private applyRemoteRows(changes: Change[], via: string, hold: true): { touched: StoreChange[]; applied: number; refused: RefusedChange[] }
+  private applyRemoteRows(changes: Change[], via: string, hold = false): AppliedRemote | { touched: StoreChange[]; applied: number; refused: RefusedChange[] } {
     const touched: StoreChange[] = []
+    const refused: RefusedChange[] = []
+    let applied = 0
     /** Helper cards (chat_item ids) whose end is kept over an incoming stale "working" write. */
     const keep: string[] = []
     for (const change of changes) {
-      if (!isEntityName(change.entity)) continue
+      if (!isEntityName(change.entity) || typeof change.id !== 'string' || change.id === '') {
+        refused.push({ entity: String(change.entity), id: String(change.id), reason: 'not a change this version knows' })
+        continue
+      }
       const remote = decodeStamp(change.stamp)
-      if (remote === null) continue
+      if (remote === null) {
+        refused.push({ entity: change.entity, id: change.id, reason: `stamp "${change.stamp.slice(0, 40)}" is not a stamp` })
+        continue
+      }
+      // A row with no fields at all is not the row: an old husk written by a peer that could not read it. Applying it
+      // would draw an empty message (or an "image unavailable" card) and hide the real row for good.
+      if (!change.deleted && Object.keys(change.payload).length === 0) {
+        refused.push({ entity: change.entity, id: change.id, reason: 'payload is empty' })
+        continue
+      }
       // Our own echo: do not fold it into the clock and do not clobber newer local work.
       if (remote.device === this.deviceId) continue
 
@@ -1181,6 +1201,7 @@ export class Store implements SyncStore {
             .prepare('UPDATE rows SET stamp = ?, payload = ?, local = ? WHERE entity = ? AND cid = ?')
             .run(ours ? existing.stamp : change.stamp, JSON.stringify(merged), ours ? 1 : 0, change.entity, change.id)
           const seq = this.logChange(change.entity, change.id, ours ? '' : via)
+          applied += 1
           touched.push({ entity: change.entity, row: { id: change.id, ...merged } as EntityMap[EntityName], remote: true, seq })
           continue
         }
@@ -1225,6 +1246,7 @@ export class Store implements SyncStore {
         .run(change.entity, change.id, change.stamp, change.deleted ? 1 : 0, JSON.stringify(payload), change.restore === true && !change.deleted ? 1 : 0)
       if (existing?.archived === true) this.dropBody(change.entity, change.id)
       const seq = this.logChange(change.entity, change.id, via)
+      applied += 1
       if (change.entity === 'chat_item' && !change.deleted) this.noteChatAt(payload.createdAt)
       // Marked as another device's write, so a watcher can tell a reply that arrived from one this device made.
       touched.push(change.deleted ? { entity: change.entity, id: change.id, deleted: true, remote: true, seq } : { entity: change.entity, row: { id: change.id, ...payload } as EntityMap[EntityName], remote: true, seq })
@@ -1236,8 +1258,9 @@ export class Store implements SyncStore {
       this.db.prepare('UPDATE rows SET stamp = ?, local = 1 WHERE entity = ? AND cid = ?').run(encodeStamp(this.hlc.now()), 'chat_item', id)
       this.logChange('chat_item', id, '')
     }
-    if (hold) return touched
+    if (hold) return { touched, applied, refused }
     this.announce(touched)
+    return { applied, refused }
   }
 
   async pushMark(): Promise<string | null> {
@@ -1278,12 +1301,12 @@ export class Store implements SyncStore {
    * `skipVia` are passed over (the peer already has them) but still move the cursor. Nothing while a batch is
    * open, so a change that may yet roll back never leaves this device.
    */
-  changesAfter(seq: number, limit = 500, skipVia = '', entities?: readonly string[]): { changes: Change[]; cursor: number } {
+  changesAfter(seq: number, limit = 500, skipVia = '', entities?: readonly string[]): { changes: Change[]; cursor: number; unreadable: Unreadable[] } {
     const after = Math.max(0, Math.floor(seq))
-    if (this.batching !== null) return { changes: [], cursor: after }
+    if (this.batching !== null) return { changes: [], cursor: after, unreadable: [] }
     // Only some entities (a peer backfilling kinds of rows it did not know before): read just those.
     const only = entities === undefined ? null : [...new Set(entities.filter(isEntityName))]
-    if (only !== null && only.length === 0) return { changes: [], cursor: after }
+    if (only !== null && only.length === 0) return { changes: [], cursor: after, unreadable: [] }
     const entries = this.db
       .prepare(
         `SELECT l.seq AS seq, l.entity AS entity, l.cid AS cid, l.via AS via, r.stamp AS stamp, r.deleted AS deleted, r.restored AS restored, COALESCE(b.payload, r.payload) AS payload
@@ -1292,23 +1315,34 @@ export class Store implements SyncStore {
       )
       .all(after, ...(only ?? []), Math.max(1, Math.floor(limit)))
     const changes: Change[] = []
+    const unreadable: Unreadable[] = []
     let cursor = after
     for (const entry of entries) {
-      cursor = numberField(entry['seq'])
+      const seq = numberField(entry['seq'])
       const entity = stringField(entry['entity'])
-      if (!isEntityName(entity) || typeof entry['stamp'] !== 'string') continue
+      const id = stringField(entry['cid'])
+      // A log entry whose row is gone, whose stamp is not a stamp, or whose payload is not a row: it cannot be handed
+      // over, and passing it would lose it on the peer for good. The cursor stops in front of the first one, so the
+      // peer (and this node's own push) asks for it again; a copy that stayed unreadable is reported, never skipped in
+      // silence (11 Dec 2026: a phone's voice row never reached his PC).
+      const reason = !isEntityName(entity) ? 'unknown entity' : typeof entry['stamp'] !== 'string' ? 'row gone' : !isRecordPayload(entry['payload']) ? 'payload unreadable' : ''
+      if (reason !== '') {
+        unreadable.push({ entity, id, seq, reason })
+        break
+      }
+      cursor = seq
       if (skipVia !== '' && stringField(entry['via']) === skipVia) continue
       changes.push({
-        entity,
-        id: stringField(entry['cid']),
+        entity: entity as EntityName,
+        id,
         deleted: numberField(entry['deleted']) === 1,
         stamp: stringField(entry['stamp']),
         payload: parsePayload(entry['payload']),
-        seq: cursor,
+        seq,
         ...(numberField(entry['restored']) === 1 && numberField(entry['deleted']) !== 1 ? { restore: true } : {}),
       })
     }
-    return { changes, cursor }
+    return { changes, cursor, unreadable }
   }
 
   /** A small value kept on this device only (replication cursors). */
@@ -1603,6 +1637,38 @@ function stringField(value: SQLOutputValue | undefined): string {
 
 function numberField(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/** A log entry that cannot be handed over as a change: its row is gone, its stamp is not a stamp, or its payload is not a row. */
+export interface Unreadable {
+  entity: string
+  id: string
+  seq: number
+  reason: string
+}
+
+/** What came of applying a page from another device: how many landed, and the ones that could not be read. */
+export interface AppliedRemote {
+  applied: number
+  refused: RefusedChange[]
+}
+
+/** One change this device could not apply, with the reason, so it can be asked for again and never vanish in silence. */
+export interface RefusedChange {
+  entity: string
+  id: string
+  reason: string
+}
+
+/** Whether a stored payload is a row at all (a JSON object); a NULL, a string or an array is not one. */
+function isRecordPayload(value: SQLOutputValue | undefined): boolean {
+  if (typeof value !== 'string') return false
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+  } catch {
+    return false
+  }
 }
 
 function parsePayload(value: SQLOutputValue | undefined): Record<string, unknown> {

@@ -71,3 +71,27 @@ it('a paired RPC marked local-only never forwards it again', async () => {
   expect(await get(null, '../secret.wav')).toBeNull()
   expect(forwarded).toBe(1)
 })
+
+it("fetches HIS own recording (a voice message row, no audioDevice) from a paired brain", async () => {
+  const h = fixture()
+  await h.store.upsert('device', { id: 'server', name: 'Server', kind: 'server', platform: 'linux', roles: ['brain'], urls: ['https://server.example'], fp: 'pin', revoked: false })
+  // His voice note from the phone: the row names the take, and no computer as its producer, because his phone took it
+  // and the server kept it. Before 11 Dec 2026 only the agent's own notes could be fetched, so his PC drew this as
+  // sound that was gone.
+  await h.store.upsert('chat_item', {
+    id: 'send-voice',
+    kind: 'user',
+    text: 'the words',
+    meta: JSON.stringify({ attachments: [], origin: { deviceId: 'phone-1', kind: 'phone' }, dictation: { id: '9', pending: false, failed: true }, voice: { file: 'take-9.wav' }, delivered: true }),
+  })
+  expect(await peerNoteAudio(h.store, 'take-9.wav', h.mesh)).toEqual(h.audio)
+  expect(h.calls[0]?.slice(4, 6)).toEqual(['voice.noteAudio', ['take-9.wav', true]])
+})
+
+it('still refuses a file no chat row names, even with his voice messages in the store', async () => {
+  const h = fixture()
+  await h.store.upsert('device', { id: 'server', name: 'Server', kind: 'server', platform: 'linux', roles: ['brain'], urls: ['https://server.example'], fp: 'pin', revoked: false })
+  await h.store.upsert('chat_item', { id: 'send-voice', kind: 'user', text: 'the words', meta: JSON.stringify({ voice: { file: 'take-9.wav' } }) })
+  expect(await peerNoteAudio(h.store, 'take-10.wav', h.mesh)).toBeNull()
+  expect(h.calls).toHaveLength(0)
+})

@@ -610,7 +610,7 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
     void agent.voice.takeAudio({ id: dictation.id, retry: true }).finally(() => setRetrying(false))
   }
   return (
-    <div className={`u-row${via === null ? '' : ' via'}${isBackgroundRow(item) ? ' bg' : ''}`}>
+    <div className={`u-row${via === null ? '' : ' via'}${isBackgroundRow(item) ? ' bg' : ''}${voiceFile !== '' ? ' u-voice-row' : ''}`}>
       {via === null ? null : (
         <div className="u-via">
           {via.icon === undefined ? <Icon name={viaIcon(via)} size={14} /> : <ProjectTile icon={via.icon} size={22} />}
