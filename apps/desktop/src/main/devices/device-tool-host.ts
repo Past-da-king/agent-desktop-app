@@ -4,6 +4,7 @@
  * file_receive for moving a file in one step. A command { kind: "tool", id, tool, args, chatId, deadlineMs } runs
  * here and its answer goes back with device.result. Each group can be switched off; shell is off by default.
  */
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, isAbsolute, join } from 'node:path'
 
@@ -119,6 +120,27 @@ export async function runServeFile(args: Record<string, unknown>): Promise<unkno
   return servedSource.read(path, index)
 }
 
+/**
+ * A whole file from another device, in one piece (the path for a device older than 0.2.184): written into the received
+ * files under a name that is never taken. A call with no bytes is refused instead of writing an empty file - that is
+ * how eleven 0-byte "file" entries appeared in the received folder and one of them was called a delivery
+ * (11 Dec 2026).
+ */
+export async function runFileReceive(inbox: string, args: Record<string, unknown>): Promise<string> {
+  const name = typeof args['name'] === 'string' ? args['name'] : ''
+  const encoded = args['data']
+  if (typeof encoded !== 'string') throw new Error('file_receive needs the file\'s bytes, base64, in data. Nothing was written.')
+  const data = Buffer.from(encoded, 'base64')
+  const declared = typeof args['size'] === 'number' ? args['size'] : undefined
+  if (data.length === 0 && declared !== 0) throw new Error('file_receive got no bytes, so nothing was written (an empty file is not a delivery).')
+  if (declared !== undefined && declared !== data.length) throw new Error(`file_receive got ${data.length} bytes for a file announced as ${declared}. Nothing was written.`)
+  if (data.length > MAX_INLINE_FILE) throw new Error('That file is bigger than 16 MB.')
+  mkdirSync(inbox, { recursive: true })
+  const target = uniqueTarget(inbox, name)
+  writeFileSync(target, data)
+  return JSON.stringify({ type: 'file', path: target, size: data.length, sha256: createHash('sha256').update(data).digest('hex') })
+}
+
 function fileTools(inbox: string): Tool[] {
   return [
     {
@@ -145,20 +167,7 @@ function fileTools(inbox: string): Tool[] {
           required: ['name', 'data'],
         },
       },
-      run: async (input) => {
-        const raw = typeof input['name'] === 'string' ? basename(input['name']).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() : ''
-        const name = raw === '' || raw === '.' || raw === '..' ? 'file' : raw.slice(0, 120)
-        const data = typeof input['data'] === 'string' ? Buffer.from(input['data'], 'base64') : Buffer.alloc(0)
-        if (data.length > MAX_INLINE_FILE) throw new Error('That file is bigger than 16 MB.')
-        mkdirSync(inbox, { recursive: true })
-        let target = join(inbox, name)
-        for (let n = 2; statSync(target, { throwIfNoEntry: false }) !== undefined; n += 1) {
-          const ext = extname(name)
-          target = join(inbox, `${name.slice(0, name.length - ext.length)} (${n})${ext}`)
-        }
-        writeFileSync(target, data)
-        return JSON.stringify({ type: 'file', path: target, size: data.length })
-      },
+      run: async (input) => runFileReceive(inbox, input as Record<string, unknown>),
     },
     {
       spec: {

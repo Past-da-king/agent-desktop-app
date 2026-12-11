@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { runReceiveFile, runServeFile } from './device-tool-host'
+import { runFileReceive, runReceiveFile, runServeFile } from './device-tool-host'
 import { TransferEngine } from './transfer-engine'
 import { makeTransferLink, registerTransferLink } from './transfer-link'
 import type { RequestSource } from '../../shared/request-source'
@@ -204,22 +204,36 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
     host,
     callConnected: (target, tool, args) => tools.callEphemeral(target, tool, args as JsonObject),
     // This node is a device too: the same two functions the tools below it run.
-    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : runServeFile(args)),
+    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : tool === 'file_receive' ? JSON.parse(await runFileReceive(selfInbox, args)) : runServeFile(args)),
     peers: async () => (await peerRows()).filter((row) => row.id !== host.self().id && row.urls.length > 0).map((row) => ({ id: row.id, urls: row.urls, fp: row.fp })),
     pass: deps.pass,
     selfId: () => host.self().id,
     nameOf: (id) => names.get(id) ?? null,
+    // What the device says it offers, so a device older than 0.2.184 is known before a chunk is tried on it.
+    tools: (id) => {
+      const facts = host.factsOf(id)
+      if (facts?.tools === undefined) return null
+      return facts.tools.map((item) => item.name)
+    },
+    versionOf: (id) => host.factsOf(id)?.appVersion ?? null,
     nodesReachable: () => replicator.status().some((entry) => entry.ok) || (deps.lent?.servingTo() ?? null) !== null,
     ...(deps.log === undefined ? {} : { log: deps.log }),
   })
   registerTransferLink({
     host,
     callConnected: (target, tool, args) => tools.callEphemeral(target, tool, args as JsonObject),
-    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : runServeFile(args)),
+    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : tool === 'file_receive' ? JSON.parse(await runFileReceive(selfInbox, args)) : runServeFile(args)),
     peers: async () => (await peerRows()).filter((row) => row.id !== host.self().id && row.urls.length > 0).map((row) => ({ id: row.id, urls: row.urls, fp: row.fp })),
     pass: deps.pass,
     selfId: () => host.self().id,
     nameOf: (id) => names.get(id) ?? null,
+    // What the device says it offers, so a device older than 0.2.184 is known before a chunk is tried on it.
+    tools: (id) => {
+      const facts = host.factsOf(id)
+      if (facts?.tools === undefined) return null
+      return facts.tools.map((item) => item.name)
+    },
+    versionOf: (id) => host.factsOf(id)?.appVersion ?? null,
     nodesReachable: () => replicator.status().some((entry) => entry.ok) || (deps.lent?.servingTo() ?? null) !== null,
     ...(deps.log === undefined ? {} : { log: deps.log }),
   })

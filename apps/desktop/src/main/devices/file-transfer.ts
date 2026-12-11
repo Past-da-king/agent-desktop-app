@@ -29,7 +29,7 @@ export interface TransferChunk {
 
 export type TransferReply =
   | { status: 'partial'; nextIndex: number; bytes: number }
-  | { status: 'received'; bytes: number; path: string; name?: string }
+  | { status: 'received'; bytes: number; path: string; name?: string; sha256?: string }
   | { status: 'hash_mismatch' }
 
 export function isTransferId(id: string): boolean {
@@ -128,7 +128,7 @@ export class TransferInbox {
       meta = { name: basename(chunk.name as string), size: chunk.size as number, sha256: chunk.sha256 as string, total: chunk.total as number, bytes: 0 }
       await this.saveMeta(chunk.transferId, meta)
     }
-    if (meta.saved !== undefined) return { status: 'received', bytes: meta.size, path: meta.saved, name: meta.name }
+    if (meta.saved !== undefined) return { status: 'received', bytes: meta.size, path: meta.saved, name: meta.name, sha256: meta.sha256 }
     if (chunk.index >= meta.total) throw new Error('Invalid chunk index')
     const bytes = Buffer.from(chunk.dataBase64, 'base64')
     if (bytes.length > TRANSFER_MAX_CHUNK) throw new Error('Chunk is too large')
@@ -154,7 +154,7 @@ export class TransferInbox {
     }
     meta.bytes = size
     await this.saveMeta(chunk.transferId, meta)
-    return { status: 'received', bytes: size, path: dir, name: meta.name }
+    return { status: 'received', bytes: size, path: dir, name: meta.name, sha256: meta.sha256 }
   }
 
   /** Bytes held across the chunks 0..next-1 (progress to both ends, without reading the whole file again). */
@@ -180,11 +180,11 @@ export class TransferInbox {
     if (result.status !== 'received') return result
     const meta = await this.meta(chunk.transferId)
     if (meta === null) return result
-    if (meta.saved !== undefined) return { status: 'received', bytes: meta.size, path: meta.saved, name: meta.name }
+    if (meta.saved !== undefined) return { status: 'received', bytes: meta.size, path: meta.saved, name: meta.name, sha256: meta.sha256 }
     const target = await save(meta.name, meta, this.dir(chunk.transferId))
     await this.assemble(chunk.transferId, target, meta)
     await this.markSaved(chunk.transferId, { ...meta, saved: target }, target)
-    return { status: 'received', bytes: meta.size, path: target, name: meta.name }
+    return { status: 'received', bytes: meta.size, path: target, name: meta.name, sha256: meta.sha256 }
   }
 
   /** Join the parts into one file at `path` (the receiver's own delivery step) and forget the parts. */

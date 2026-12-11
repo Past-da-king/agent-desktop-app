@@ -14,8 +14,12 @@ import { pinnedFetch } from './pinned-fetch'
 import type { DevicesHost } from './types'
 import type { TransferLink } from './transfer-engine'
 
-/** The only two things a device is ever asked to do for a transfer. */
-export const TRANSFER_TOOLS = ['receive_file', 'transfer_serve'] as const
+/**
+ * The only things a device is ever asked to do for a transfer: a chunk in (receive_file), a chunk out
+ * (transfer_serve), and - for a device older than 0.2.184, which has no chunk tools - one whole file in a single
+ * piece (file_receive, up to 16 MB).
+ */
+export const TRANSFER_TOOLS = ['receive_file', 'transfer_serve', 'file_receive'] as const
 export type TransferTool = (typeof TRANSFER_TOOLS)[number]
 
 export interface TransferPeer {
@@ -36,6 +40,10 @@ export interface TransferLinkDeps {
   selfId: () => string
   /** A device's name for the reason lines (the replicated row), or null. */
   nameOf?: (target: string) => string | null
+  /** The tools that device says it offers now (its hello), or null when this node has not been told. */
+  tools?: (target: string) => string[] | null
+  /** The app version that device reported, for a reason a person can act on. */
+  versionOf?: (target: string) => string | null
   log?: (line: string, detail?: Record<string, unknown>) => void
   timeoutMs?: number
   /** Does another node answer right now (a phone it holds can be reached through it)? */
@@ -45,7 +53,7 @@ export interface TransferLinkDeps {
 const CALL_TIMEOUT_MS = 120_000
 
 function isTransferTool(tool: unknown): tool is TransferTool {
-  return tool === 'receive_file' || tool === 'transfer_serve'
+  return tool === 'receive_file' || tool === 'transfer_serve' || tool === 'file_receive'
 }
 
 /** The engine's view of the link. */
@@ -101,6 +109,12 @@ export function makeTransferLink(deps: TransferLinkDeps): TransferLink {
     },
     name(target: string): string {
       return deps.nameOf?.(target) ?? (target === deps.selfId() ? 'this computer' : 'the other device')
+    },
+    tools(target: string): string[] | null {
+      return deps.tools?.(target) ?? null
+    },
+    versionOf(target: string): string | null {
+      return deps.versionOf?.(target) ?? null
     },
   }
 }

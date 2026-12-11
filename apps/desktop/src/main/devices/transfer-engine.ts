@@ -30,6 +30,8 @@ import {
   type TransferReply,
 } from './file-transfer'
 
+/** The largest file an older peer can take in one piece: its file_receive tool's own 16 MB limit (11 Dec 2026). */
+export const LEGACY_MAX_BYTES = 16 * 1024 * 1024
 /** A transfer nothing happened on for this long is expired with a reason (the "queued forever" complaint). */
 export const TRANSFER_TTL_MS = 30 * 60_000
 const RETRY_BASE_MS = 1_000
@@ -79,6 +81,10 @@ export interface TransferLink {
   call(target: string, tool: string, args: Record<string, unknown>): Promise<unknown>
   /** A device's name, for the reason lines. */
   name?(target: string): string
+  /** The tools that device says it offers right now, or null when this node does not know (a peer it has not asked). */
+  tools?(target: string): string[] | null
+  /** The app version that device reported (its hello), for a reason a person can act on. */
+  versionOf?(target: string): string | null
 }
 
 export interface TransferEngineDeps {
@@ -140,13 +146,68 @@ export function normalize(reply: unknown): TransferReply {
     return { status: 'partial', nextIndex: value['nextIndex'], bytes: typeof value['bytes'] === 'number' ? value['bytes'] : 0 }
   }
   if (status === 'received' && typeof value['bytes'] === 'number') {
-    return { status: 'received', bytes: value['bytes'], path: typeof value['path'] === 'string' ? value['path'] : '', ...(typeof value['name'] === 'string' ? { name: value['name'] } : {}) }
+    return {
+      status: 'received',
+      bytes: value['bytes'],
+      path: typeof value['path'] === 'string' ? value['path'] : '',
+      ...(typeof value['name'] === 'string' ? { name: value['name'] } : {}),
+      ...(typeof value['sha256'] === 'string' ? { sha256: value['sha256'] } : {}),
+    }
   }
   if (status === 'hash_mismatch') return { status: 'hash_mismatch' }
   if (typeof value['error'] === 'string') throw new Error(value['error'])
   throw new Error('The other device answered ' + String(status))
 }
 
+
+/**
+ * Why a receiver's "received" is not a delivery, or null when the file really is at the other end. The first case is
+ * the incident of 11 Dec 2026: a mixed-version pair wrote a 0-byte file and the sender reported it delivered.
+ */
+export function receiptProblem(record: { size: number; sha256: string }, reply: { bytes: number; path: string; sha256?: string }): string | null {
+  if (record.size > 0 && reply.bytes <= 0) return `The other device reported a 0-byte file for a ${record.size} byte source. Nothing was delivered.`
+  if (reply.bytes !== record.size) return `The receiver reported ${reply.bytes} of ${record.size} bytes.`
+  if (record.size > 0 && reply.sha256 !== undefined && reply.sha256 !== record.sha256) return "The receiver's copy has a different sha256 from the file that was sent."
+  if (reply.path.trim() === '') return 'The receiver did not say where the file is, so this does not count as delivered.'
+  return null
+}
+
+/** The words a device (or the node carrying the call) uses when it cannot take a chunk at all. */
+export function isChunkRefusal(message: string): boolean {
+  return /does not take files over the link|is not shared on this device|does not offer receive_file|not a transfer tool|only carries file transfer|does not take files from other devices/i.test(message)
+}
+
+/** An older device's answer to a whole file in one piece: where it put it and how many bytes it wrote. */
+export function asLegacyReceipt(answer: unknown): { path: string; size: number } | null {
+  let value = answer
+  for (let depth = 0; depth < 3; depth++) {
+    if (typeof value === 'string') {
+      const text = value.trim()
+      if (!text.startsWith('{')) return null
+      try {
+        value = JSON.parse(text) as unknown
+      } catch {
+        return null
+      }
+      continue
+    }
+    if (typeof value === 'object' && value !== null) {
+      const wrapped = value as Record<string, unknown>
+      if (wrapped['type'] === 'file' || typeof wrapped['path'] === 'string') break
+      const inner = wrapped['value'] ?? wrapped['text'] ?? wrapped['result']
+      if (inner === undefined) return null
+      value = inner
+      continue
+    }
+    return null
+  }
+  if (typeof value !== 'object' || value === null) return null
+  const kept = value as Record<string, unknown>
+  const path = typeof kept['path'] === 'string' ? kept['path'] : ''
+  const size = typeof kept['size'] === 'number' ? kept['size'] : -1
+  if (path === '' || size < 0) return null
+  return { path, size }
+}
 
 /** What the tools and the hub need of the engine (one queue for every device and both directions). */
 export interface TransferQueue {
@@ -419,6 +480,85 @@ export class TransferEngine implements TransferQueue {
     await this.sleep(wait)
   }
 
+  /** What a device says it can do, or null when this node has not been told (it never guesses "old"). */
+  private peerTools(link: TransferLink, target: string): string[] | null {
+    try {
+      return link.tools?.(target) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /** "version 0.2.183", or a plain phrase when the device never said. */
+  private versionWord(link: TransferLink, target: string): string {
+    let version: string | null = null
+    try {
+      version = link.versionOf?.(target) ?? null
+    } catch {
+      version = null
+    }
+    return version === null || version === '' ? 'an older version of the Agent' : 'version ' + version
+  }
+
+  private cannotTakeChunks(link: TransferLink, target: string): boolean {
+    const tools = this.peerTools(link, target)
+    return tools === null ? false : !tools.includes('receive_file')
+  }
+
+  /**
+   * A file to a device that predates the chunk engine (0.2.183 and older): its file_receive takes the whole file in one
+   * piece, up to 16 MB, into its own received files. Anything bigger is refused with a reason naming the gap, never
+   * queued for ever and never left there as an empty file (11 Dec 2026: a helper's send_file left a 0-byte file on his
+   * PC and the person was told it was delivered).
+   */
+  private async sendLegacy(record: TransferRecord, link: TransferLink): Promise<void> {
+    const who = this.label(record)
+    if (!link.can(record.to)) {
+      record.status = 'queued'
+      record.reason = `Waiting for ${who} to come online.`
+      await this.save(record)
+      return
+    }
+    record.status = 'active'
+    record.reason = ''
+    await this.save(record)
+    if (record.size > LEGACY_MAX_BYTES) {
+      record.status = 'failed'
+      record.reason = `${who} runs ${this.versionWord(link, record.to)}, which takes a file only up to 16 MB in one piece, and this one is ${(record.size / 1048576).toFixed(1)} MB. Install 0.2.184 or newer on it and send again, or send a smaller file. Nothing was delivered.`
+      await this.save(record)
+      return
+    }
+    let answer: unknown
+    try {
+      answer = await link.call(record.to, 'file_receive', { name: record.name, data: (await readFile(record.source)).toString('base64'), size: record.size })
+    } catch (error) {
+      record.status = 'failed'
+      record.reason = `${who} could not take the file: ${error instanceof Error ? error.message : String(error)}`
+      await this.save(record)
+      return
+    }
+    const kept = asLegacyReceipt(answer)
+    if (kept === null) {
+      record.status = 'failed'
+      record.reason = `${who} answered without saying where the file went, so this does not count as delivered.`
+      await this.save(record)
+      return
+    }
+    if (kept.size !== record.size) {
+      record.status = 'failed'
+      record.reason = `${who} wrote ${kept.size} of ${record.size} bytes (${kept.path}). The file there is not usable, so nothing is reported as delivered.`
+      await this.save(record)
+      return
+    }
+    record.status = 'delivered'
+    record.reason = ''
+    record.bytes = record.size
+    record.nextIndex = record.total
+    record.savedTo = kept.path
+    await this.moved(record)
+    this.deps.log?.('file transfer delivered the one-piece way', { id: record.id, name: record.name, to: record.to, savedTo: kept.path })
+  }
+
   /** Push: read chunk `nextIndex`, hand it over, carry on from what the receiver says it holds. */
   private async send(record: TransferRecord): Promise<void> {
     const link = this.link()
@@ -431,6 +571,12 @@ export class TransferEngine implements TransferQueue {
     record.status = 'active'
     if (/^(Waiting|Link interrupted|The link)/.test(record.reason)) record.reason = ''
     await this.save(record)
+    // An older peer (before 0.2.184) has no receive_file: it can only take a whole file in one piece, up to 16 MB.
+    // Asking such a device for a chunk used to leave the file queued for ever, or end as a 0-byte file there.
+    if (this.cannotTakeChunks(link, record.to)) {
+      await this.sendLegacy(record, link)
+      return
+    }
     const handle = await open(record.source, 'r')
     try {
       // nextIndex === total means every chunk was acknowledged but the final answer was lost: the last chunk is sent
@@ -471,6 +617,12 @@ export class TransferEngine implements TransferQueue {
             await this.save(record)
             return
           }
+          // It said it takes chunks but refuses them (an older build, or its files group switched off on this node's
+          // last hello): fall back to the one-piece path rather than retrying a call that cannot ever work.
+          if (isChunkRefusal(message) && record.nextIndex === 0 && record.attempts === 0) {
+            await this.sendLegacy(record, link)
+            return
+          }
           record.attempts += 1
           record.status = 'queued'
           record.reason = `Link interrupted at ${Math.floor(record.bytes / 1024)} KB (${message}); it carries on by itself.`
@@ -490,9 +642,10 @@ export class TransferEngine implements TransferQueue {
           return
         }
         if (reply.status === 'received') {
-          if (reply.bytes !== record.size) {
+          const wrong = receiptProblem(record, reply)
+          if (wrong !== null) {
             record.status = 'failed'
-            record.reason = `The receiver reported ${reply.bytes} of ${record.size} bytes.`
+            record.reason = wrong
             await this.save(record)
             return
           }
@@ -539,7 +692,8 @@ export class TransferEngine implements TransferQueue {
       const read = await handle.read(buffer, 0, length, last * record.chunkSize)
       const chunk: TransferChunk = { transferId: record.id, index: last, dataBase64: buffer.subarray(0, read.bytesRead).toString('base64') }
       const reply = normalize(await link.call(record.to, 'receive_file', { ...chunk }))
-      if (reply.status === 'received' && reply.bytes === record.size) {
+      const problem = reply.status === 'received' ? receiptProblem(record, reply) : null
+      if (reply.status === 'received' && problem === null) {
         record.bytes = record.size
         record.status = 'delivered'
         record.reason = ''
@@ -549,7 +703,7 @@ export class TransferEngine implements TransferQueue {
         return
       }
       record.status = 'failed'
-      record.reason = 'Every chunk is at the other end but it did not confirm the file.'
+      record.reason = problem ?? 'Every chunk is at the other end but it did not confirm the file.'
       await this.save(record)
     } finally {
       await handle.close()
@@ -607,6 +761,12 @@ export class TransferEngine implements TransferQueue {
     record.status = 'active'
     if (/^(Waiting|Link interrupted|The link)/.test(record.reason)) record.reason = ''
     await this.save(record)
+    if (this.peerTools(link, record.from)?.includes('transfer_serve') === false) {
+      record.status = 'failed'
+      record.reason = `${this.label(record)} runs ${this.versionWord(link, record.from)}, which cannot serve a file to another device. Install 0.2.184 or newer on it and pull again. Nothing was copied.`
+      await this.save(record)
+      return
+    }
     const held = await this.inbox.meta(record.id)
     if (held !== null) {
       record.total = held.total
