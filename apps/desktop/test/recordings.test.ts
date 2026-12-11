@@ -458,12 +458,12 @@ describe('audio is kept until the end of its day, transcripts always', () => {
     expect(today.kept).toHaveLength(1)
   })
 
-  it('the keep setting defaults to the end of the day and takes only known values', () => {
-    expect(DEFAULT_SETTINGS.recordingAudioKeep).toBe('today')
+  it('the keep setting defaults to a week (the sound of a long take must survive to be written down again) and takes only known values', () => {
+    expect(DEFAULT_SETTINGS.recordingAudioKeep).toBe('week')
     const settings = new SettingsStore(join(root, 'settings.json'), { hostname: () => 'pc' })
-    expect(settings.get().recordingAudioKeep).toBe('today')
+    expect(settings.get().recordingAudioKeep).toBe('week')
     settings.save({ recordingAudioKeep: 'nonsense' as never })
-    expect(settings.get().recordingAudioKeep).toBe('today')
+    expect(settings.get().recordingAudioKeep).toBe('week')
     settings.save({ recordingAudioKeep: 'week' })
     expect(settings.get().recordingAudioKeep).toBe('week')
   })

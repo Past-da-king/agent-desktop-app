@@ -239,6 +239,10 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'voice.recordChunk': no('Write recorded audio to disk', MICROPHONE),
   'voice.recordEnd': no('Finish a kept recording', MICROPHONE),
   'voice.takeAudio': no('Hand over the audio of a dictated message to be written down', MICROPHONE),
+  'voice.takeStart': no('Begin handing over the audio of a dictated message in pieces', MICROPHONE),
+  'voice.takeChunk': no('Hand over one piece of a dictated message audio', MICROPHONE),
+  'voice.takeEnd': no('Finish handing over a dictated message and ask for the clean text', MICROPHONE),
+  'voice.takeState': no('Ask where the computer is with a dictated message audio', MICROPHONE),
   // Hotkeys and dictation
   'hotkeys.status': free('Hotkeys and whether each works (Settings > Hotkeys)'),
   'hotkeys.pause': free('Pause or resume the hotkeys', 'paused'),

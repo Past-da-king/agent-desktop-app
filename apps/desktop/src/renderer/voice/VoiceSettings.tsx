@@ -180,7 +180,7 @@ export function VoiceSettings(): JSX.Element {
           <select
             className="rule-sel"
             aria-label="Keep recordings' audio"
-            value={settings?.recordingAudioKeep ?? 'today'}
+            value={settings?.recordingAudioKeep ?? 'week'}
             onChange={(event) => {
               void save({ recordingAudioKeep: event.target.value as 'today' | 'week' | 'always' })
             }}
