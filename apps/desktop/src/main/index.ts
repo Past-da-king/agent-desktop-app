@@ -1560,6 +1560,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
       transfers: () => devicesState.sync?.transfers ?? null,
       resolveTarget: async (ref, chat) => devicesState.sync?.tools.resolveFileTarget(ref, chat) ?? { error: 'Devices is off.' },
       sendFile: async (path, target, name, chat) => (await devicesState.sync?.tools.sendFile(path, target, name, chat)) ?? { text: 'Transfers are unavailable while Devices is off.' },
+      pullFile: async (target, remotePath, saveTo, name, chat) => (await devicesState.sync?.tools.pullFile(target, remotePath, saveTo, name, chat)) ?? { text: 'Transfers are unavailable while Devices is off.' },
       openLocal: (url) => {
         if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
       },

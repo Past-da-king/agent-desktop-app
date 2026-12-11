@@ -11,7 +11,7 @@ import { basename, isAbsolute } from 'node:path'
 
 import { MAIN_CHAT, schema, str, type Tool } from '@agent/core'
 
-import type { TransferSender } from '../devices/transfer-sender'
+import { describeTransfer, type TransferQueue } from '../devices/transfer-engine'
 import type { DataStore } from '../runtime/data'
 import { fileUrl, type DeviceCommands } from '../devices/commands'
 import { latestOrigin } from '../devices/origin'
@@ -22,16 +22,44 @@ export interface DeviceToolDeps {
   selfId: () => string
   /** The command sender, once the node server is running; null when Devices is off. */
   commands: () => DeviceCommands | null
-  transfers?: () => TransferSender | null
+  transfers?: () => TransferQueue | null
   resolveTarget?: (ref: string, chat: string) => Promise<{ id: string; name: string } | { error: string }>
-  /** Puts the file on that device (DeviceToolHub.sendFile): the transfer queue for a phone, one message for a PC. */
-  sendFile?: (path: string, target: string, name: string, chat: string) => Promise<{ text: string }>
+  /** Puts the file on that device (DeviceToolHub.sendFile): the one chunked transfer, for any device. */
+  sendFile?: (path: string, target: string, name: string, chat: string) => Promise<{ text: string; ok?: boolean; state?: string }>
+  /** Takes a file FROM that device (DeviceToolHub.pullFile): the same engine, the other direction. */
+  pullFile?: (target: string, remotePath: string, saveTo: string, name: string, chat: string) => Promise<{ text: string }>
   /** Opens a link in the person's own browser on this computer. */
   openLocal: (url: string) => void
 }
 
 export function deviceTools(deps: DeviceToolDeps): Tool[] {
-  return [openUrlTool(deps), sendFileTool(deps), transferStatusTool(deps)]
+  return [openUrlTool(deps), sendFileTool(deps), transferPullTool(deps), transferStatusTool(deps)]
+}
+
+function transferPullTool(deps: DeviceToolDeps): Tool {
+  return {
+    spec: {
+      name: 'transfer_pull',
+      description:
+        'Take a file FROM one of the user\'s linked devices and keep it on this computer: any size, chunked and resumable (a phone, their PC, a server). Give the full path of the file on that device. It answers with a transfer id; transfer_status follows it.',
+      schema: schema(['path', 'device'], {
+        path: str('The full path of the file on that device (a phone: Download/invoice.pdf or its full path)'),
+        device: str('Optional linked device name or id; without it, the device the user is on, else their first phone'),
+        saveTo: str('Optional full path to save it as here'),
+        name: str('Optional file name to show'),
+      }),
+    },
+    run: async (input, ctx) => {
+      const path = typeof input['path'] === 'string' ? input['path'].trim() : ''
+      if (path === '') return 'transfer_pull needs the full path of the file on the other device.'
+      if (deps.pullFile === undefined) return 'Transfers are unavailable while Devices is off.'
+      const device = typeof input['device'] === 'string' ? input['device'].trim() : ''
+      const saveTo = typeof input['saveTo'] === 'string' ? input['saveTo'].trim() : ''
+      const name = typeof input['name'] === 'string' ? input['name'].trim() : ''
+      const outcome = await deps.pullFile(device, path, saveTo, name, ctx.chat ?? MAIN_CHAT)
+      return outcome.text
+    },
+  }
 }
 
 function openUrlTool(deps: DeviceToolDeps): Tool {
@@ -120,9 +148,7 @@ function transferStatusTool(deps: DeviceToolDeps): Tool {
       if (transfers === null) return 'Transfers are unavailable while Devices is off.'
       try {
         const row = await transfers.status(id)
-        const percent = row.size === 0 ? (row.nextIndex > 0 ? 100 : 0) : Math.min(100, Math.floor(row.nextIndex * row.chunkSize * 100 / row.size))
-        const stage = row.status === 'sending' ? (percent === 100 ? ' 100% uploaded, waiting for phone' : ` ${percent}% uploaded`) : ''
-        return `Transfer ${row.id}: ${row.status}${stage}${row.reason === undefined ? '' : ` (${row.reason})`}`
+        return `Transfer ${row.id} (${row.name}): ${describeTransfer(row)}`
       } catch { return 'Transfer not found.' }
     },
   }

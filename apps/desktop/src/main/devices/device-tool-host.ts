@@ -5,10 +5,11 @@
  * here and its answer goes back with device.result. Each group can be switched off; shell is off by default.
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, isAbsolute, join } from 'node:path'
 
 import type { JsonObject, Tool, ToolContext } from '@agent/core'
 
+import { TransferInbox, TransferSource, type TransferChunk, type TransferReply } from './file-transfer'
 import { contentTypeFor } from './server'
 import type { DeviceTool, DeviceToolCommand, DeviceToolGroup, DeviceToolResult } from './types'
 
@@ -44,6 +45,8 @@ const FIXED_GROUPS: Record<string, ShareGroup> = {
   files_move: 'files',
   file_send: 'files',
   file_receive: 'files',
+  receive_file: 'files',
+  transfer_serve: 'files',
   shell_run: 'shell',
   run_code: 'shell',
   // Working in his programs (agent-cursor/) acts on this computer as he would: it goes with the shell switch, so it
@@ -53,7 +56,7 @@ const FIXED_GROUPS: Record<string, ShareGroup> = {
   screen_act: 'shell',
 }
 
-const READ_ONLY = new Set(['browser_look', 'browser_read', 'browser_wait_for', 'files_list', 'files_read', 'files_find', 'file_send'])
+const READ_ONLY = new Set(['browser_look', 'browser_read', 'browser_wait_for', 'files_list', 'files_read', 'files_find', 'file_send', 'transfer_serve'])
 
 /** The group a tool of this app belongs to, or null when it is not one this node shares. */
 export function groupOf(name: string): ShareGroup | null {
@@ -71,6 +74,42 @@ export interface DeviceToolHostDeps {
   /** Where file_receive puts what it is given. */
   inbox: string
   log?: (message: string, detail?: Record<string, unknown>) => void
+}
+
+/** A file's own name in a folder, with " (2)" and on when it is taken: two transfers never overwrite each other. */
+export function uniqueTarget(directory: string, name: string): string {
+  const safe = basename(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
+  const clean = safe === '' || safe === '.' || safe === '..' ? 'file' : safe.slice(0, 120)
+  let target = join(directory, clean)
+  for (let n = 2; statSync(target, { throwIfNoEntry: false }) !== undefined; n += 1) {
+    const ext = extname(clean)
+    target = join(directory, `${clean.slice(0, clean.length - ext.length)} (${n})${ext}`)
+  }
+  return target
+}
+
+/**
+ * A chunk of a file from another device (the ONE transfer's put): kept as numbered parts, joined and checked against
+ * its sha256 when the last one arrives, then put in the received files. A repeated chunk is stored once, so a lost
+ * acknowledgement never starts a second copy, and the answer says where the sender carries on from.
+ */
+export async function runReceiveFile(inbox: string, args: Record<string, unknown>): Promise<TransferReply> {
+  const chunk = args as unknown as TransferChunk
+  mkdirSync(inbox, { recursive: true })
+  const store = new TransferInbox(join(inbox, '.chunks'))
+  return store.accept(chunk, async (name) => {
+    mkdirSync(inbox, { recursive: true })
+    return uniqueTarget(inbox, name)
+  })
+}
+
+/** A chunk of a file FROM this computer, for another device pulling it (the ONE transfer's get). */
+export async function runServeFile(args: Record<string, unknown>): Promise<unknown> {
+  const path = typeof args['path'] === 'string' ? args['path'].trim() : ''
+  const index = typeof args['index'] === 'number' ? args['index'] : Number(args['index'] ?? 0)
+  if (path === '' || !isAbsolute(path)) throw new Error('A pull needs the full path of a file on this computer.')
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error('A pull needs a chunk index.')
+  return new TransferSource().read(path, index)
 }
 
 function fileTools(inbox: string): Tool[] {
@@ -113,6 +152,22 @@ function fileTools(inbox: string): Tool[] {
         writeFileSync(target, data)
         return JSON.stringify({ type: 'file', path: target, size: data.length })
       },
+    },
+    {
+      spec: {
+        name: 'receive_file',
+        description: 'Take a file from another of the person\'s devices in 256 KB chunks (transferId, index, dataBase64; index 0 also name, size, sha256 and total). Answers nextIndex, then the path once the whole file is here and checked. Resumable: send the same index again and it is kept once.',
+        schema: { type: 'object', properties: { transferId: { type: 'string' }, index: { type: 'number' }, dataBase64: { type: 'string' }, name: { type: 'string' }, size: { type: 'number' }, sha256: { type: 'string' }, total: { type: 'number' } }, required: ['transferId', 'index', 'dataBase64'] },
+      },
+      run: async (input) => JSON.stringify(await runReceiveFile(inbox, input as Record<string, unknown>)),
+    },
+    {
+      spec: {
+        name: 'transfer_serve',
+        description: 'Give another of the person\'s devices one chunk of a file on this computer, by path and chunk index (the pull half of the ONE transfer).',
+        schema: { type: 'object', properties: { path: { type: 'string' }, index: { type: 'number' }, transferId: { type: 'string' } }, required: ['path', 'index'] },
+      },
+      run: async (input) => JSON.stringify(await runServeFile(input as Record<string, unknown>)),
     },
   ]
 }

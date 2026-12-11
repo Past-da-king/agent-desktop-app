@@ -1,5 +1,5 @@
 import { DeviceQuestions } from './device-questions'
-import type { TransferSender } from './transfer-sender'
+import type { TransferQueue } from './transfer-engine'
 import { parseRequestSource, type RequestSource } from '../../shared/request-source'
 import { requestById, requestFor } from '../runtime/request-source'
 import { compareDeviceOrder } from '@agent/core'
@@ -83,7 +83,6 @@ const SEEN_EVERY_MS = 60_000
 const MAX_RESULT_CHARS = 1_500_000
 const MAX_TEXT_TO_AGENT = 12_000
 /** A file to another computer travels in one message over its link (the link takes 48 MB; base64 adds a third). */
-export const MAX_NODE_FILE = 16 * 1024 * 1024
 /** Work that is slow or heavy on a phone: a phone is the last choice for it. */
 const HEAVY: ReadonlySet<DeviceToolGroup> = new Set(['browser', 'shell', 'files'])
 
@@ -171,7 +170,7 @@ export interface ToolOutcome {
 }
 
 export interface DeviceToolHubDeps {
-  transfers?: () => TransferSender | null
+  transfers?: () => TransferQueue | null
   store: DataStore & { onChange(listener: (change: DataChange) => void): () => void }
   selfId: () => string
   /** This node's own tools that others may use (already filtered by its share switches), run in place for "self". */
@@ -464,12 +463,13 @@ export class DeviceToolHub {
 
   /** Transfer chunks stay on the wire, not in the replicated command history. */
   async callEphemeral(target: string, tool: string, args: JsonObject): Promise<unknown> {
-    // A phone's receive_file (transfer chunks) and a computer's file_receive (a whole file, sendToNode).
-    if (tool !== 'receive_file' && tool !== 'file_receive') throw new Error('This channel is only for file reception')
+    // The ONE transfer's two halves: a chunk in (receive_file) and a chunk out (transfer_serve). file_receive is the
+    // older whole-file call, still answered by versions that have only that.
+    if (tool !== 'receive_file' && tool !== 'transfer_serve' && tool !== 'file_receive') throw new Error('This channel only carries file transfer')
     const host = this.host
-    if (host === null || !host.isConnected(target)) throw new Error('Device connection unavailable')
+    if (host === null || !host.isConnected(target)) throw new Error('The device is not connected to this computer right now')
     const facts = host.factsOf(target)
-    if (!cleanTools(facts?.tools).some((item) => item.name === tool)) throw new Error('Device does not offer receive_file')
+    if (!cleanTools(facts?.tools).some((item) => offers(item.name, tool))) throw new Error('The device does not take files over the link (its files group is off)')
     const id = `file_${randomUUID()}`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -561,29 +561,34 @@ export class DeviceToolHub {
     if ('error' in target) return { ok: false, state: 'failed', text: target.error, device: '' }
     if (target.id === this.deps.selfId()) return { ok: true, state: 'done', text: `The file is already on this computer: ${path}`, device: target.name }
     const shown = (name.trim() !== '' ? name.trim() : basename(path)).slice(0, 200)
-    const row = await this.deps.store.get('device', target.id)
-    if (row !== null && row.kind !== 'phone' && row.kind !== 'tablet') return this.sendToNode(path, row, shown)
+    // One path for every device, a phone and a computer alike: chunked, resumable, and the answer is a transfer id.
     try {
       const queued = await transfers.enqueue(path, target.id, shown)
       void transfers.tick().catch(() => undefined)
-      return { ok: true, state: 'waiting', text: `Transfer ${queued.id}: queued for ${target.name}. Use transfer_status to check progress.`, device: target.name }
+      const size = queued.size >= 1048576 ? `${(queued.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(queued.size / 1024))} KB`
+      return { ok: true, state: 'waiting', text: `Transfer ${queued.id}: ${shown} (${size}) is on its way to ${target.name}. Tell the agent transfer_status ${queued.id} if they ask how it is going.`, device: target.name }
     } catch (error) {
-      return { ok: false, state: 'failed', text: `Could not queue the file: ${error instanceof Error ? error.message : String(error)}`, device: target.name }
+      return { ok: false, state: 'failed', text: `Could not start the transfer: ${error instanceof Error ? error.message : String(error)}`, device: target.name }
     }
   }
 
-  /** A file to another computer linked here (it dialled in): one file_receive over that link, never a synced row. */
-  private async sendToNode(path: string, row: DeviceRow, name: string): Promise<ToolOutcome> {
-    const size = statSync(path).size
-    if (size > MAX_NODE_FILE) return { ok: false, state: 'failed', device: row.name, text: `${name} is ${Math.round(size / 1048576)} MB; a file to ${row.name} goes in one piece of at most ${MAX_NODE_FILE / 1048576} MB. It stays at ${path}.` }
-    if (!this.linked(row.id)) return { ok: false, state: 'failed', device: row.name, text: `${row.name} is ${this.isOnline(row) ? 'not linked to this computer right now' : this.offlineSince(row)}, so ${name} was not sent. It stays at ${path}; send it again when ${row.name} is back.` }
-    if (!cleanTools(this.host?.factsOf(row.id)?.tools).some((t) => t.name === 'file_receive')) return { ok: false, state: 'failed', device: row.name, text: `${row.name} does not take files from other devices (its files group is off).${switchedOff(row, 'file_receive')} ${name} stays at ${path}.` }
+  /**
+   * Pull a file FROM one of his devices (the same engine, the other direction): the other side serves it chunk by
+   * chunk over the link, and it lands here where the caller wants it.
+   */
+  async pullFile(ref: string, remotePath: string, saveTo: string, name: string, chat: string = MAIN_CHAT): Promise<ToolOutcome> {
+    const transfers = this.deps.transfers?.() ?? null
+    if (transfers === null) return { ok: false, state: 'failed', text: 'Transfers are unavailable while Devices is off.', device: '' }
+    const path = remotePath.trim()
+    if (path === '') return { ok: false, state: 'failed', text: 'A pull needs the full path of the file on the other device.', device: '' }
+    const target = await this.resolve(ref === '' ? 'best' : ref, 'transfer_serve', chat)
+    if ('error' in target) return { ok: false, state: 'failed', text: target.error, device: '' }
     try {
-      const value = await this.callEphemeral(row.id, 'file_receive', { name, data: readFileSync(path).toString('base64') })
-      const saved = typeof value === 'object' && value !== null && typeof (value as Record<string, unknown>)['path'] === 'string' ? String((value as Record<string, unknown>)['path']) : ''
-      return { ok: true, state: 'done', device: row.name, text: saved === '' ? `Sent ${name} to ${row.name}.` : `Sent ${name} to ${row.name}: it is at ${saved} there.` }
+      const row = await transfers.pull(target.row.id, path, saveTo, name)
+      void transfers.tick().catch(() => undefined)
+      return { ok: true, state: 'waiting', text: `Transfer ${row.id}: pulling ${row.name} from ${target.row.name}. It lands at ${row.targetPath}. Use transfer_status ${row.id} to follow it.`, device: target.row.name }
     } catch (error) {
-      return { ok: false, state: 'failed', device: row.name, text: `${row.name} did not take ${name}: ${error instanceof Error ? error.message : String(error)}. It stays at ${path}.` }
+      return { ok: false, state: 'failed', device: target.row.name, text: `${target.row.name} could not start the pull: ${error instanceof Error ? error.message : String(error)}` }
     }
   }
 
