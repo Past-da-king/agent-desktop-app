@@ -366,7 +366,7 @@ export const DEFAULT_SETTINGS: Settings = {
   quickAskHotkey: 'CommandOrControl+Alt+Left',
   dictateHotkey: 'Alt+Space',
   dictateCleanHotkey: 'CommandOrControl+Alt+C',
-  launchAtLogin: false,
+  launchAtLogin: true,
   closeToTray: true,
   notifications: true,
   grantedFolders: [],

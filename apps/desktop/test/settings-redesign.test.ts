@@ -39,11 +39,15 @@ const store = (file: string): SettingsStore => new SettingsStore(file, { hostnam
 const KEYS = Object.keys(DEFAULT_SETTINGS) as Array<keyof Settings>
 
 /** Every row's sample value, as one patch, accounts first so the AI picks have an account to point at. */
+function sampleValue(row: (typeof ROWS)[number]): unknown {
+  return row.key === 'launchAtLogin' ? !DEFAULT_SETTINGS.launchAtLogin : row.sample
+}
+
 function allSamples(): Record<string, unknown> {
   const patch: Record<string, unknown> = {}
   for (const row of ROWS) {
     if (row.key === 'ai') continue
-    patch[row.key] = row.sample
+    patch[row.key] = sampleValue(row)
   }
   patch['ai'] = ROW_BY_KEY['ai']!.sample
   return patch
@@ -109,7 +113,7 @@ describe('every setting saves and comes back', () => {
       const first = store(file)
       // The AI picks point at an account, so the account has to exist first (that is what the page does too).
       if (row.key === 'ai') first.save({ accounts: ROW_BY_KEY['accounts']!.sample } as Partial<Settings>)
-      const saved = first.save({ [row.key]: row.sample } as Partial<Settings>) as unknown as Record<string, unknown>
+      const saved = first.save({ [row.key]: sampleValue(row) } as Partial<Settings>) as unknown as Record<string, unknown>
       const value = saved[row.key]
       // It is a real change, not the default written back.
       expect(isDefault(row, value)).toBe(false)

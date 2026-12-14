@@ -27,6 +27,7 @@ describe('SettingsStore', () => {
     const settings = store.get()
 
     expect(settings).toEqual({ ...DEFAULT_SETTINGS, deviceName: 'test-machine' })
+    expect(settings.launchAtLogin).toBe(true)
     expect(existsSync(file)).toBe(true)
     expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ deviceName: 'test-machine' })
   })
@@ -40,6 +41,7 @@ describe('SettingsStore', () => {
         userName: 'Sam',
         grantedFolders: ['/tmp/one'],
         deviceName: 'kept-name',
+        launchAtLogin: false,
       }),
     )
     const store = new SettingsStore(file, { hostname: () => 'test-machine' })
@@ -49,6 +51,7 @@ describe('SettingsStore', () => {
       userName: 'Sam',
       grantedFolders: ['/tmp/one'],
       deviceName: 'kept-name',
+      launchAtLogin: false,
       agentName: DEFAULT_SETTINGS.agentName,
       shell: 'ask',
     })
