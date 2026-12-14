@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { keyNameFor } from '@agent/core'
 
 import { Store } from '../src/main/db'
+import { VaultStore } from '../src/main/vault/store'
 import { Secrets } from '../src/main/secrets'
 import { SettingsStore } from '../src/main/settings'
 import { ProfileStore } from '../src/main/apps/profiles'
@@ -56,6 +57,7 @@ function nodeState(clock: () => number) {
   const learned = new LearnedStore(join(dir, 'learned-apps.json'))
   const connected = new ConnectedAppsFile(join(dir, 'connected-apps.json'))
   const passes = passTable()
+  const vault = new VaultStore(secrets, clock)
   const sources: BundleSources = {
     settings: { get: () => settings.get(), save: (patch) => settings.save(patch), onChange: (l) => settings.onChange(() => l()) },
     secrets,
@@ -63,6 +65,7 @@ function nodeState(clock: () => number) {
     learned,
     connected,
     passes,
+    vault,
     projects: () => store.list('project'),
     local: store,
     now: clock,
@@ -70,7 +73,7 @@ function nodeState(clock: () => number) {
   const keeper = new BundleKeeper(sources)
   keeper.watch()
   closers.push(() => keeper.dispose())
-  return { store, settings, secrets, profiles, learned, connected, passes, keeper }
+  return { store, settings, secrets, profiles, learned, connected, passes, vault, keeper }
 }
 
 const KEY = 'sk-test-0123456789abcdef'
@@ -179,6 +182,25 @@ describe('state bundle', () => {
     // B's bundle is not newer than A's: A refuses it.
     const fromB = await b.keeper.build(true)
     expect(a.keeper.apply(fromB)).toBe(false)
+  })
+
+  it('replicates a newer Vault even when the receiving brain has newer settings', async () => {
+    let sourceTime = 100
+    let receiverTime = 100
+    const source = await seeded(() => sourceTime)
+    const receiver = nodeState(() => receiverTime)
+    const host = await hostWith(source)
+    await pullBundle(receiver.keeper, host.url, 'pass-b', fetch)
+
+    receiverTime = 300
+    receiver.settings.save({ userName: 'Newer settings' })
+    sourceTime = 200
+    source.vault.save({ kind: 'note', name: 'Synthetic note', fields: { text: 'synthetic' } }, 'person')
+
+    expect(await pullBundle(receiver.keeper, host.url, 'pass-b', fetch)).toBe(true)
+    expect(receiver.vault.list()).toEqual([expect.objectContaining({ name: 'Synthetic note' })])
+    expect(receiver.settings.get().userName).toBe('Newer settings')
+    expect(await pullBundle(receiver.keeper, host.url, 'pass-b', fetch)).toBe(false)
   })
 
   it('an account removed on one brain takes its key away on the other', async () => {
