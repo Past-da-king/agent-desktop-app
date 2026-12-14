@@ -1,5 +1,5 @@
 import { ownRunTree } from '../runtime/run-tree'
-import { registerChildPipeCleanup } from '../runtime/safe-pipe'
+import { nodeVisibilityArgs, registerChildPipeCleanup } from '../runtime/safe-pipe'
 /**
  * Starting a worker process for real. Node workers run on the app's own binary (ELECTRON_RUN_AS_NODE), so no
  * installed Node is assumed. Python, PowerShell and plain commands are found the same way shell_run finds them.
@@ -25,7 +25,7 @@ export const spawnWorker: WorkerSpawn = ({ manifest, dir, env }) => {
   const resolve = { platform: process.platform, env, fs: fileProbe }
   switch (manifest.runtime) {
     case 'node':
-      return owned(spawn(process.execPath, [entry, ...manifest.args], {
+      return owned(spawn(process.execPath, [...nodeVisibilityArgs(process.platform), entry, ...manifest.args], {
         ...options,
         windowsHide: true,
         env: { ...env, ELECTRON_RUN_AS_NODE: '1' },

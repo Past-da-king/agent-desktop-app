@@ -40,9 +40,10 @@ describe('chooseShell on Windows', () => {
     })
     if ('error' in plan) throw new Error(plan.error)
     expect(plan.id).toBe('powershell')
-    expect(plan.args.slice(0, 5)).toEqual([
+    expect(plan.args.slice(0, 7)).toEqual([
       '-NoProfile',
       '-NonInteractive',
+      '-WindowStyle', 'Hidden',
       '-ExecutionPolicy',
       'Bypass',
       '-Command',

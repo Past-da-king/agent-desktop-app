@@ -258,6 +258,21 @@ describe('helpers of a project that works in a folder on this computer', () => {
 })
 
 describe('helpers on another brain', () => {
+  const refusal = { status: 400, text: "The 'future' model is not supported when using Codex with a ChatGPT account." }
+  it.each([true, false])('retries an unsupported model once on a peer, peer supports it: %s', async supported => {
+    const { pc, srv } = await twoNodes({
+      pc: { mode: 'here', script: () => refusal },
+      server: { script: () => supported ? { text: 'Worked on peer.' } : refusal },
+    })
+    const id = idOf(await pc.helpers.delegate([{ label: 'Model', brief: 'Check the report' }]))
+    await waitFor(() => pc.delivered.length === 1, 8000)
+    expect(pc.delivered[0]).toContain(supported ? 'Worked on peer.' : 'not supported')
+    expect(pc.fake.requests).toHaveLength(1)
+    expect(srv.fake.requests).toHaveLength(1)
+    expect(pc.cannot.concat(srv.cannot)).toEqual([])
+    expect(JSON.parse((await pc.db.get('chat_item', id))!.meta)).toMatchObject({ modelRetry: true, runOn: 'dev_srv' })
+  })
+
   it('a helper delegated here runs on the server; its card works here and its result lands here', async () => {
     const { pc, srv } = await twoNodes({
       pc: { script: () => ({ text: 'PC should not think' }) },

@@ -182,7 +182,7 @@ export function chooseShell(options: ShellChoiceOptions): ShellPlan {
           id: 'pwsh',
           label: 'PowerShell 7',
           file: pwsh.path,
-          args: ['-NoProfile', '-NonInteractive', '-Command', utf8PowerShell(command)],
+          args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', utf8PowerShell(command)],
           windows: true,
         }
       }
@@ -195,6 +195,7 @@ export function chooseShell(options: ShellChoiceOptions): ShellPlan {
           args: [
             '-NoProfile',
             '-NonInteractive',
+            '-WindowStyle', 'Hidden',
             '-ExecutionPolicy',
             'Bypass',
             '-Command',

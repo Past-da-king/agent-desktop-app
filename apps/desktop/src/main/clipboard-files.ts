@@ -127,6 +127,7 @@ export function powerShellFileList(timeoutMs = 6000): Promise<string[]> {
       [
         '-NoProfile',
         '-NonInteractive',
+        '-WindowStyle', 'Hidden',
         '-STA',
         '-Command',
         '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }',

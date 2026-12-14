@@ -15,6 +15,7 @@ import { enumOf, resultLimitOf, schema, str, type JsonObject, type Tool } from '
 
 import { refuseRealInput } from '../agent-cursor/real-input-guard'
 import type { ProgramRef } from '../runtime/environment'
+import { nodeVisibilityArgs } from '../runtime/safe-pipe'
 import { spawnResolved } from '../runtime/spawn'
 import { killProcessTree, sanitiseEnv } from './shell'
 import { recordRun, StreamCapture } from './run-capture'
@@ -240,7 +241,7 @@ async function execute(request: ExecuteRequest): Promise<string> {
   const extra = request.appRuntime ? { ELECTRON_RUN_AS_NODE: '1' } : {}
   let child: ChildProcess
   try {
-    child = spawnResolved(request.program.path, [...request.program.prefix, script], {
+    child = spawnResolved(request.program.path, [...request.program.prefix, ...(request.language === 'javascript' ? nodeVisibilityArgs(platform) : []), script], {
       platform,
       cwd: folder,
       env: { ...sanitiseEnv(env), HOME: folder, USERPROFILE: folder, ...extra },

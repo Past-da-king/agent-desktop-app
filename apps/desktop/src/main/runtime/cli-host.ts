@@ -5,7 +5,7 @@
  * restarts, and knows whether the person has signed in on this computer.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
@@ -177,7 +177,7 @@ export function toolsForTurn(request: Pick<CliTurnRequest, 'tools' | 'thread' | 
     (tool) =>
       (request.delegates === true || threadDelegates(request.thread) || !NOT_ON_CLI.test(tool.spec.name)) &&
       // Claude brings its own (better) shell and file tools, asked through the app; Codex keeps the app's.
-      !(request.cli === 'claude' && REPLACED_BY_SDK.has(tool.spec.name)),
+      !(request.cli === 'claude' && REPLACED_BY_SDK.has(tool.spec.name) && !(process.platform === 'win32' && tool.spec.name === 'shell_run')),
   )
 }
 
@@ -200,7 +200,22 @@ interface RunningSignIn {
   replaced: boolean
 }
 
+export function newestCodex(bundled: string, override: string, version: (path: string) => string): string {
+  if (!override || override === bundled) return bundled
+  const read = (file: string): number[] => {
+    try { return version(file).match(/\d+\.\d+\.\d+/)?.[0].split('.').map(Number) ?? [] }
+    catch { return [] }
+  }
+  const a = read(bundled), b = read(override)
+  if (!b.length) return bundled
+  if (!a.length) return override
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! > b[i]! ? bundled : override
+  return override
+}
+
 export class CliHost {
+  private codexChoice?: { stamp: string; path: string }
+
   private server: ToolServer | null = null
   private readonly sessionsFile: string
   private readonly require: NodeRequire
@@ -250,6 +265,26 @@ export class CliHost {
     const exe = process.platform === 'win32' ? '.exe' : ''
     // A build without the bundled engines (the headless node) names an installed one: AGENT_CLAUDE_PATH / AGENT_CODEX_PATH.
     const override = process.env[cli === 'claude' ? 'AGENT_CLAUDE_PATH' : 'AGENT_CODEX_PATH']?.trim() ?? ''
+    if (process.platform === 'win32' && process.resourcesPath) {
+      const root = join(process.resourcesPath, 'engines')
+      if (cli === 'codex') {
+        const triple = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
+        const bundled = join(root, 'codex', 'vendor', triple + '-pc-windows-msvc', 'bin', 'codex.exe')
+        if (existsSync(bundled)) {
+          if (!override || !existsSync(override)) return bundled
+          const stamp = override + ':' + statSync(override).mtimeMs
+          if (this.codexChoice?.stamp !== stamp) {
+            const path = newestCodex(bundled, override, file =>
+              execFileSync(file, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 3000 }))
+            this.codexChoice = { stamp, path }
+          }
+          return this.codexChoice.path
+        }
+      } else if (!override || !existsSync(override)) {
+        const bundled = join(root, 'claude', 'claude.exe')
+        if (existsSync(bundled)) return bundled
+      }
+    }
     if (override !== '' && existsSync(override)) return override
     try {
       if (cli === 'claude') {

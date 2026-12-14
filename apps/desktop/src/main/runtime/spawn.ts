@@ -119,7 +119,7 @@ export function spawnResolved(
       const invocation = cmdInvocation(resolved.path, args, env)
       return spawnImpl(cmdExe ?? invocation.file, invocation.args, {
         ...common,
-        windowsHide: common.windowsHide ?? true,
+        windowsHide: true,
         windowsVerbatimArguments: true,
         shell: false,
       })
@@ -128,15 +128,15 @@ export function spawnResolved(
       const invocation = powershellInvocation(resolved.path, args, powershellExe)
       return spawnImpl(invocation.file, invocation.args, {
         ...common,
-        windowsHide: common.windowsHide ?? true,
+        windowsHide: true,
         shell: false,
       })
     }
     if (resolved.kind === 'script') {
       throw new Error(`${resolved.path} is not a program Windows can start directly.`)
     }
-    return spawnImpl(resolved.path, args, { ...common, windowsHide: common.windowsHide ?? true, shell: false })
+    return spawnImpl(resolved.path, args, { ...common, windowsHide: true, shell: false })
   }
 
-  return spawnImpl(resolved.path, args, { ...common, windowsHide: common.windowsHide ?? true, shell: false })
+  return spawnImpl(resolved.path, args, { ...common, windowsHide: true, shell: false })
 }
