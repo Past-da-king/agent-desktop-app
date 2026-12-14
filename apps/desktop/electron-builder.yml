@@ -13,6 +13,7 @@ directories:
 # Everything the app needs is bundled by electron-vite. Source maps and TypeScript sources stay out
 # of the release; the renderer, preload and main bundles are all that ship.
 asar: true
+afterPack: ../../tools/release/windows-engines.cjs
 # The AI engines the Claude Agent SDK and the Codex SDK ship are native programs: they must sit outside
 # app.asar to be started (runtime/cli-host.ts maps the path to app.asar.unpacked).
 asarUnpack:
@@ -52,6 +53,11 @@ npmRebuild: false
 buildDependenciesFromSource: false
 
 win:
+  files:
+    - out/**/*
+    - package.json
+    - '!**/node_modules/@openai/codex-{linux,darwin,win32}-*/**'
+    - '!**/node_modules/@anthropic-ai/claude-agent-sdk-{linux,darwin,win32}-*/**'
   icon: build/icon.ico
   target:
     - target: nsis

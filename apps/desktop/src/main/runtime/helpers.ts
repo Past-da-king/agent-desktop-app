@@ -58,7 +58,7 @@ import { buildSystemPrompt } from './prompt'
 import { finishRun, runStarted } from './run-detail'
 import { redactSecrets } from '../logger'
 import type { LeaseHook } from './turns'
-import { CANNOT_RUN_HERE, type JobOp, type PlaceRequest, type PlaceResult } from './offload'
+import { CANNOT_RUN_HERE, MODEL_UNSUPPORTED, type JobOp, type PlaceRequest, type PlaceResult } from './offload'
 import { helperTools } from '../tools/helpers'
 import { runEnded } from '../browser/run-tabs'
 import { promptRulesFor } from './prompt-rules'
@@ -1984,8 +1984,34 @@ export class HelperManager implements HelperHost {
     const away = link !== null && run.origin !== undefined && run.origin !== '' && !link.isSelf(run.origin) ? run.origin : ''
     // Placed here by another brain, and this brain cannot run its AI (signed out, key refused) before it did
     // anything: it goes back to the brain that placed it, which runs it itself (s12).
-    if (away !== '' && link !== null && state === 'failed' && CANNOT_RUN_HERE.test(result)) {
-      link.cannotRun?.(run.pick.account, result)
+    const unsupported = state === 'failed' && MODEL_UNSUPPORTED.test(result) && !run.lastStep &&
+      !run.lastSaid && !run.pushMessage && !run.desk && !this.closing && !run.controller?.signal.aborted
+    if (unsupported && link && !away && !run.origin && !run.images?.length && !this.inbox.get(run.id)?.length) {
+      const row = await this.store.get('chat_item', run.id)
+      const meta = parseMeta(row?.meta ?? '')
+      // Only a fresh delegation can move. A bounced run must never ping-pong.
+      if (row && !meta['modelRetry'] && !meta['pinned'] && !run.pushes && run.origin === undefined) {
+        const next = await link.place({ text: run.brief, account: run.pick.account, modelFallback: true })
+        if (next.device && !run.controller?.signal.aborted && this.runs.get(run.id) === run) {
+          await this.updateMeta(run.id, { modelRetry: true, runOn: next.device, placedBy: link.selfId(),
+            runsOnName: next.name, placerShell: this.settings.get().shell, queued: true, summary: 'Waiting its turn' })
+          this.git?.drop('helper:' + run.id)
+          this.leases?.end('job-' + run.id, 'failed')
+          this.runs.delete(run.id)
+          this.active.delete(run.id)
+          this.remote.set(run.id, { id: run.id, label: run.label, brief: run.brief, chat: run.chat,
+            profile: this.profiles?.find(run.profileId)?.name ?? this.generalProfile().name, startedAt: run.startedAt,
+            device: next.device, sentAt: this.now(), pick: run.pick, profileId: run.profileId, model: run.model })
+          try { await link.send(next.device, 'start', run.id) }
+          catch { /* takeBack handles a start without a lease */ }
+          this.pump()
+          return
+        }
+      }
+    }
+    if (away !== '' && link !== null && state === 'failed' && (CANNOT_RUN_HERE.test(result) ||
+      (unsupported && !parseMeta((await this.store.get('chat_item', run.id))?.meta ?? '')['modelRetry']))) {
+      if (!unsupported) link.cannotRun?.(run.pick.account, result)
       this.git?.drop(`helper:${run.id}`)
       this.leases?.end(`job-${run.id}`, 'failed')
       this.runs.delete(run.id)

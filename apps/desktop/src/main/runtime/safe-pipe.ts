@@ -163,6 +163,36 @@ export function terminatePipeChild(child: ChildProcess): void {
   }
 }
 
+// SDK calls may omit options entirely, or put a callback in that slot.
+export function hiddenArguments(key: string, args: unknown[]): unknown[] {
+  const index = key.startsWith('exec') && !key.startsWith('execFile') ? 1 : Array.isArray(args[1]) ? 2 : 1
+  const options = args[index]
+  const copy = args.slice()
+  copy.splice(index, typeof options === 'function' ? 0 : 1, {
+    ...(typeof options === 'object' && options !== null ? options : {}), windowsHide: true,
+  })
+  return copy
+}
+
+// A worker is a separate Node process with its own builtins. Install the same
+// options policy before its entry loads, including for ESM named imports.
+export function nodeVisibilityArgs(platform: NodeJS.Platform): string[] {
+  if (platform !== 'win32') return []
+  const source = `
+    import cp from 'node:child_process'
+    import { syncBuiltinESMExports } from 'node:module'
+    const hidden = (${hiddenArguments.toString()})
+    for (const key of ['spawn','execFile','fork','exec','spawnSync','execSync','execFileSync']) {
+      const original = cp[key]
+      cp[key] = new Proxy(original, { apply(target, receiver, args) {
+        return Reflect.apply(target, receiver, hidden(key, args))
+      } })
+    }
+    syncBuiltinESMExports()
+  `
+  return ['--import', 'data:text/javascript,' + encodeURIComponent(source)]
+}
+
 let installed = false
 /** Patch the public Node spawn boundary once, before runtime construction. syncBuiltinESMExports also
  * covers SDK ESM imports of spawn; a per-call wrapper would leave Codex's private stdin unprotected. */
@@ -170,10 +200,13 @@ export function installChildPipeGuards(): void {
   if (installed) return
   installed = true
   const cp = createRequire(import.meta.url)('node:child_process') as typeof ChildProcesses
-  for (const key of ['spawn', 'execFile', 'fork'] as const) {
+  for (const key of ['spawn', 'execFile', 'fork', 'exec', 'spawnSync', 'execSync', 'execFileSync'] as const) {
     const original = cp[key]
     Reflect.set(cp, key, new Proxy(original, {
-      apply(target, receiver, args: unknown[]) { return guardChild(Reflect.apply(target, receiver, args) as ChildProcess) },
+      apply(target, receiver, args: unknown[]) {
+        const child = Reflect.apply(target, receiver, process.platform === 'win32' ? hiddenArguments(key, args) : args)
+        return key.endsWith('Sync') ? child : guardChild(child as ChildProcess)
+      },
     }))
   }
   syncBuiltinESMExports()

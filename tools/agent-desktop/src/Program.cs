@@ -51,7 +51,7 @@ static class P {
     const uint GENERIC_ALL = 0x10000000;
     const uint WM_LBUTTONDOWN=0x201, WM_LBUTTONUP=0x202, WM_CHAR=0x102, WM_MOUSEMOVE=0x200, WM_KEYDOWN=0x100, WM_KEYUP=0x101;
     const uint PW_RENDERFULLCONTENT = 2;
-    const uint CREATE_NEW_CONSOLE = 0x10;
+    const uint CREATE_NO_WINDOW = 0x08000000;
 
     static IntPtr g_desk = IntPtr.Zero;
     static string g_deskName = null;
@@ -113,7 +113,7 @@ static class P {
         si.desktop = "WinSta0\\" + g_deskName;
         PROCESS_INFORMATION pi;
         string cmd = "\"" + app + "\"" + (string.IsNullOrEmpty(args) ? "" : " " + args);
-        bool ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, CREATE_NEW_CONSOLE, IntPtr.Zero, null, ref si, out pi);
+        bool ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, CREATE_NO_WINDOW, IntPtr.Zero, null, ref si, out pi);
         if (!ok) return Err("CreateProcess failed err=" + Marshal.GetLastWin32Error());
         g_pids.Add(pi.pid);
         return new Dictionary<string,object>{{"ok",true},{"pid",pi.pid}};

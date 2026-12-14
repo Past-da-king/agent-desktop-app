@@ -88,7 +88,7 @@ export function offences(file: string, source: string): Offence[] {
       // Skip a definition, a type position and a member of another object (`this.spawn(`, `db.exec(`).
       if (/(function\s+|\.)\s*$/.test(before) || /typeof\s+$/.test(before)) continue
       const call = callText(source, m.index + m[0].length - 1)
-      if (/windowsHide/.test(call)) continue
+      if (/windowsHide\s*:\s*true\b/.test(call)) continue
       const line = before.split('\n').length
       const prev = source.split('\n')[line - 2] ?? ''
       if (/windows-hide-ok:/.test(prev) || /windows-hide-ok:/.test(source.split('\n')[line - 1] ?? '')) continue
@@ -116,6 +116,7 @@ describe('no console windows: every child process passes windowsHide', () => {
   it('catches what it is meant to catch', () => {
     const bad = "import { spawn, execFile as ef } from 'node:child_process'\nspawn('netsh', ['x'], { stdio: 'pipe' })\nef('a', [], () => {})\n"
     expect(offences('x.ts', bad).map((o) => o.line).sort()).toEqual([2, 3])
+    expect(offences('x.ts', bad.replace("stdio: 'pipe'", 'windowsHide: false'))).toHaveLength(2)
     const alias = "import { spawn } from 'node:child_process'\nconst run = deps.spawn ?? (spawn as Like)\nrun('a', [])\n"
     expect(offences('x.ts', alias).map((o) => o.line)).toEqual([3])
     const ok = "import { spawn } from 'node:child_process'\nspawn('a', [], { windowsHide: true })\n// windows-hide-ok: posix only\nspawn('b')\n"

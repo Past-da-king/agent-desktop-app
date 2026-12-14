@@ -177,7 +177,8 @@ describe('a page is delivered or asked for again, never skipped', () => {
     await linkAtoB(a, b, (url, pass) => new SyncClient(url, pass, withRubbish, true), (line) => lines.push(line))
     await a.store.upsert('chat_item', { id: 'later', ...row('later', 'a message behind the bad page') })
     await waitFor(async () => (await b.store.list('chat_item')).some((item) => item.id === 'later'), 20_000)
-    expect(lines.some((line) => line.includes('not changes') || line.includes('could not take'))).toBe(true)
+    // Valid rows land on the first pull. The invalid item settles on a later pass.
+    await waitFor(() => lines.some(line => line.includes('could not take page:') && line.includes('not changes')), 8000)
     expect(pulls).toBeGreaterThan(SETTLE_TRIES)
   }, 30_000)
 })

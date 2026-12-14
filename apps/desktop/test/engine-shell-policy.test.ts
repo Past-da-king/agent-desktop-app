@@ -25,7 +25,7 @@ describe('the shell policy maps to every engine from one place', () => {
       expect(launch.sandboxMode).toBe('danger-full-access')
       expect(launch.approvalPolicy).toBe('never')
       expect(launch.networkAccessEnabled).toBe(true)
-      expect(launch.ownShell).toBe(true)
+      expect(launch.ownShell).toBe(platform !== 'win32')
       // No Windows sandbox setting at all: nothing is sandboxed, so nothing can refuse wsl.exe or ssh.
       expect(launch.windowsSandbox).toBeUndefined()
     }
@@ -50,7 +50,8 @@ describe('the shell policy maps to every engine from one place', () => {
         expect(thread.sandboxMode).toBe('danger-full-access')
         expect(thread.networkAccessEnabled).toBe(true)
         expect(config['windows']).toBeUndefined()
-        expect(features['shell_tool']).toBeUndefined()
+        expect(features['shell_tool']).toBe(false)
+        expect(features['unified_exec']).toBe(false)
       } else {
         expect(thread.sandboxMode).toBe('read-only')
         expect(thread.networkAccessEnabled).toBe(false)

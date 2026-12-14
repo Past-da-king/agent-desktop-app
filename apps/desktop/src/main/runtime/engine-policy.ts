@@ -35,7 +35,7 @@ export function engineAccess(shell: ShellPolicy): EngineAccess {
   return shell === 'always' ? 'free' : 'asked'
 }
 
-export function codexLaunch(access: EngineAccess, _platform: NodeJS.Platform = process.platform): CodexLaunch {
+export function codexLaunch(access: EngineAccess, platform: NodeJS.Platform = process.platform): CodexLaunch {
   const free = access === 'free'
   return {
     // Full access when free: workspace-write on Windows keeps wsl.exe, \\wsl.localhost and ssh out (E_ACCESSDENIED).
@@ -43,7 +43,8 @@ export function codexLaunch(access: EngineAccess, _platform: NodeJS.Platform = p
     // The app asks the person itself, so Codex never blocks on top.
     approvalPolicy: 'never',
     networkAccessEnabled: free,
-    ownShell: free,
+    // Native CLI grandchildren cannot be given windowsHide. Use the app's shell_run there.
+    ownShell: free && platform !== 'win32',
     windowsSandbox: undefined,
   }
 }

@@ -109,7 +109,9 @@ export function codexRules(turn: Pick<CliTurn, 'workDir' | 'folder' | 'access'>)
   const project = (turn.folder?.trim() ?? '') !== ''
   return [
     `- You work in ${cwd}${project ? " (this project's folder)" : ''}.`,
-    turn.access === 'free'
+    turn.access === 'free' && process.platform === 'win32'
+      ? '- Run commands with shell_run. It has full access on this computer under Run without asking.'
+      : turn.access === 'free'
       ? `- The person chose Run without asking: your own shell and apply_patch run with full access on this computer (any folder, WSL and \\\\wsl.localhost paths, ssh, the network), no sandbox. The agent tools shell_run and files_write run without asking too.`
       : '- Your own shell is off here and your sandbox is read-only: run commands and change files with the agent tools (shell_run, files_write, files_move), which ask the person when their settings say so. The sandbox is not a blocker.',
     '- The agent tools are your tools named mcp__agent__* (memory, tasks, browser, apps, delegate and the rest). Helpers are mcp__agent__delegate (when you have it): they run to the end and report back. Codex sub-agents are not available here.',
@@ -254,6 +256,11 @@ export async function runCliTurn(turn: CliTurn): Promise<CliResult> {
 
 // ---- Claude, through the Claude Agent SDK ---------------------------------------------------
 
+// Native shells inside a CLI start grandchildren beyond Node's spawn boundary.
+export function claudeTools(platform: NodeJS.Platform): string[] {
+  return platform === 'win32' ? SDK_TOOLS.filter(name => name !== 'Bash' && name !== 'PowerShell') : SDK_TOOLS
+}
+
 async function runClaude(turn: CliTurn): Promise<CliResult> {
   const { query } = await import('@anthropic-ai/claude-agent-sdk')
   const abortController = new AbortController()
@@ -335,10 +342,10 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
         strictMcpConfig: true,
         // Claude Code's own shell and file tools, each asking the app first (canUseTool below): the person's
         // approvals, Shell setting and granted folders decide. Nothing else of Claude Code's is offered.
-        tools: SDK_TOOLS,
+        tools: claudeTools(process.platform),
         permissionMode: claudeLaunch(turn.access === 'free' ? 'free' : 'asked').permissionMode,
         allowedTools: ['mcp__agent', 'WebSearch', 'WebFetch'],
-        disallowedTools: ['Task', 'Agent', 'KillShell', 'NotebookEdit'],
+        disallowedTools: [...(process.platform === 'win32' ? ['Bash', 'PowerShell'] : []), 'Task', 'Agent', 'KillShell', 'NotebookEdit'],
         // Every one of Claude Code's own tool calls is decided by the app BEFORE it runs. A PreToolUse hook
         // fires for every call, including the "safe-looking" commands Claude Code would otherwise auto-approve
         // without asking (canUseTool alone is skipped for those).

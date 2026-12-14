@@ -76,7 +76,12 @@ export interface SlotClaim {
 
 export type JobOp = 'start' | 'steer' | 'push' | 'stop' | 'answer' | 'decide' | 'result' | 'bounce' | 'post' | 'chatstop'
 
+// A model refusal is specific to the engine on this device. It must not
+// take the whole account out of service or cause a change of model.
+export const MODEL_UNSUPPORTED = /model is not supported when using Codex with a ChatGPT account/i
+
 export interface PlaceRequest {
+  modelFallback?: boolean
   /** What the job is: its brief (and label). */
   text: string
   /** The AI account it runs on. */
@@ -162,6 +167,11 @@ function load(candidate: PlaceCandidate): number {
  */
 export function choosePlacement(req: PlaceRequest, candidates: PlaceCandidate[], selfKind: string, mode: string): PlaceResult {
   const here = (why: string): PlaceResult => ({ device: null, name: '', why })
+  if (req.modelFallback) {
+    const next = candidates.filter(c => fits(c, req.account)).sort((a, b) =>
+      Number(b.kind === 'server') - Number(a.kind === 'server') || load(a) - load(b))[0]
+    return next ? { device: next.id, name: next.name, why: 'local engine refused this model' } : here('no other engine available')
+  }
   const named = (req.device ?? '').trim()
   const want = named === '' ? mode.trim() : named
   const lower = want.toLowerCase()
