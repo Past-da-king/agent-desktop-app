@@ -66,6 +66,7 @@ win:
       arch: [x64]
 
 nsis:
+  include: build/installer.nsh
   # Per-user install: no administrator prompt and no machine-wide changes.
   oneClick: false
   perMachine: false
