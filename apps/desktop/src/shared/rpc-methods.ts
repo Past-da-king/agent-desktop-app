@@ -108,7 +108,8 @@ export const RPC_ALLOWED: ReadonlySet<string> = new Set([
   'memory.restoreVersion',
   'devices.status',
   'devices.list',
-  // The Vault: names only. Values never go to another device (show and copy are this window's own clicks).
+  // Local reveal and copy stay private. Phone fields have a separate role and biometric gate.
+  'vault.phoneField',
   'vault.list',
   'vault.prefs',
 ])
