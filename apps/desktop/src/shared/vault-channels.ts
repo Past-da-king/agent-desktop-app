@@ -1,6 +1,7 @@
 /** IPC channels for the Vault (main/vault). Kept apart from channels.ts so the feature adds one file. */
 export const VAULT_CHANNELS = {
   list: 'agent:vault.list',
+  phoneField: 'agent:vault.phoneField',
   save: 'agent:vault.save',
   remove: 'agent:vault.remove',
   reveal: 'agent:vault.reveal',

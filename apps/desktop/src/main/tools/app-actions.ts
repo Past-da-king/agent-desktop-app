@@ -306,6 +306,7 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'workers.setSecret': ask("Set a worker's key (Workers > worker > keys)", 'workerId, name, value', [2]),
   'workers.openFolder': free("Open a worker's folder", 'workerId'),
   // The Vault (Settings > Vault): names only; values go in through vault_save and out only through vault_reveal.
+  'vault.phoneField': no('Show a field on the paired phone', 'Only a tap in the phone app may request this.'),
   'vault.list': free('What is in the Vault, without values (Settings > Vault)'),
   'vault.save': tool('Add or change a vault item (Settings > Vault)', 'vault_save'),
   'vault.remove': ask('Delete a vault item (Settings > Vault > Delete)', 'itemId'),

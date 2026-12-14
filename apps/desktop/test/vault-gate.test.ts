@@ -475,3 +475,43 @@ describe('setting up a phone', () => {
     await expect(forging.start(PHONE_ID)).rejects.toThrow(/did not sign/)
   })
 })
+
+describe('paired phone field RPC', () => {
+  async function setup() {
+    const { HandlerRegistry } = await import('../src/main/devices/registry')
+    const { callAllowed } = await import('../src/main/devices/rpc')
+    const { registerVaultIpc } = await import('../src/main/vault/ipc')
+    const registry = new HandlerRegistry()
+    registerVaultIpc({ handle: registry.record.bind(registry) } as never, { vault })
+    const session = { deviceId: PHONE_ID, roles: ['screen', 'brain'] as const, open: true,
+      origin: () => ({ deviceId: PHONE_ID, name: 'Test', kind: 'phone', platform: 'android', screenWidth: 390, canOpenLinks: true, canReceiveFiles: true } as const) }
+    const call = (args: string[], overrides = {}, method = 'vault.phoneField') =>
+      callAllowed(registry, new Map(), { ...session, ...overrides }, method, args) as Promise<{challenge: string; value: string}>
+    return call
+  }
+  it('only serves a connected screen+brain, never window methods or cards', async () => {
+    const call = await setup()
+    const args = [itemId('plain-key'), '', 'reveal']
+    for (const roles of [null, [], ['screen'], ['brain'], ['hands']]) await expect(call(args, { roles })).rejects.toThrow()
+    await expect(call(args, { open: false })).rejects.toThrow()
+    for (const method of ['vault.reveal','vault.copy']) await expect(call(args, {}, method)).rejects.toThrow()
+    await expect(call([itemId('test-card'), 'cvv', 'reveal'])).rejects.toThrow()
+    await expect(call(args)).resolves.toMatchObject({ value: expect.stringMatching(/^plain-/) })
+  })
+  it('binds a one-use signature to the item, field, phone and operation', async () => {
+    const call = await setup()
+    const args = [itemId('locked-key'), 'key', 'reveal']
+    const proof = async () => {
+      const first = await call(args)
+      expect(first.value).toBeUndefined()
+      return [JSON.parse(first.challenge.slice(GATE_PREFIX.length)).nonce, sig(first.challenge, phoneKey.privateKey)]
+    }
+    await expect(call(args,{ deviceId: 'other' })).resolves.toEqual({ needsEnrolment: true })
+    await expect(call([...args.slice(0,2),'copy',...await proof()])).rejects.toThrow()
+    await expect(call([itemId('locked-login'),'password','reveal',...await proof()])).rejects.toThrow()
+    await expect(call([...args,(await proof())[0],'invalid'])).rejects.toThrow()
+    const signed = [...args,...await proof()]
+    await expect(call(signed)).resolves.toEqual({value: KEY_SECRET})
+    await expect(call(signed)).rejects.toThrow()
+  })
+})

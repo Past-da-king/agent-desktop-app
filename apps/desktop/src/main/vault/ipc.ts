@@ -1,7 +1,7 @@
 /**
  * The window's view of the Vault: list (no values), add and edit, delete, import a password export, and the person's
  * own show and copy.
- * Show and copy are the person's clicks in this window: a paired device may only list (shared/rpc-methods.ts).
+ * Show and copy are the person's clicks in this window: paired phones use a separate gate.
  */
 import type { VaultItemInput, VaultPrefs } from '@agent/core'
 
@@ -11,6 +11,7 @@ import type { CardEnrolment } from './card-enrol'
 import { confirmUnlock, type GatePhone } from './card-gate'
 import { importFile, importText } from './import'
 import type { VaultStore } from './store'
+import { phoneFieldHandler } from './phone-field'
 
 export interface VaultIpcDeps {
   vault: VaultStore
@@ -26,6 +27,7 @@ export interface VaultIpcDeps {
 
 export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void {
   const { vault } = deps
+  ipcMain.handle(VAULT_CHANNELS.phoneField, phoneFieldHandler(vault))
   const handlers: Record<string, (...args: unknown[]) => unknown> = {
     [VAULT_CHANNELS.list]: () => vault.list(),
     [VAULT_CHANNELS.save]: (input) => {
