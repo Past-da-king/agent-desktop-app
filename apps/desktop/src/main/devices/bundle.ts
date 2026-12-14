@@ -200,22 +200,27 @@ export class BundleKeeper {
 
   /**
    * Write a bundle from another node into this node's own stores. Only a newer one is applied (by changedAt), unless
-   * `force` (joining a mesh: the brain we paired with wins). True when it was applied.
+   * `force` (joining a mesh: the brain we paired with wins). Vault snapshots have their own revision, so a newer
+   * Vault can still apply when the rest of the bundle is stale. True when any part was applied.
    */
   apply(bundle: StateBundle, force = false): boolean {
     this.check()
-    if (!force && !(bundle.changedAt > this.changedAt())) return false
+    const applySettings = force || bundle.changedAt > this.changedAt()
+    const incomingVault = bundle.secrets?.vault
+    let applied = applySettings
     this.applying = true
     this.forcing = force
     try {
-      this.write(bundle)
+      if (applySettings) this.write(bundle)
+      else if (incomingVault !== undefined) applied = this.sources.vault?.replaceAll(incomingVault) ?? false
     } finally {
       this.applying = false
       this.forcing = false
     }
-    // What we now hold is the sender's bundle as of its changedAt: not a local change to send back.
+    if (!applied) return false
+    // Remember the merged content without stamping the received update as a new local edit.
     this.sources.local.setLocalValue('bundle_hash', this.hashOf(this.content()))
-    this.sources.local.setLocalValue('bundle_changed_at', String(Math.max(bundle.changedAt, force ? this.changedAt() : 0)))
+    this.sources.local.setLocalValue('bundle_changed_at', String(Math.max(bundle.changedAt, this.changedAt())))
     return true
   }
 
