@@ -271,10 +271,10 @@ describe('the apps_* tools', () => {
     for (const ref of ['example-login', 'example-login.password']) {
       const result = await run.run({
         slug: 'SLACK_SEND_MESSAGE',
-        arguments: { channel: 'D_FIXTURE', text: '{{' + 'vault:' + ref + '}}' },
+        arguments: { channel: 'D_FIXTURE', markdown_text: 'Password: {{' + 'vault:' + ref + '}}' },
       }, testContext())
       expect(fake.state.executed.at(-1)?.body).toMatchObject({
-        arguments: { channel: 'D_FIXTURE', text: password },
+        arguments: { channel: 'D_FIXTURE', markdown_text: 'Password: ' + password },
       })
       expect(result).toContain('[vault:example-login]')
       expect(result).not.toContain(password)
