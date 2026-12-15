@@ -5,12 +5,13 @@ import { Icon } from './Icon'
 
 /** A small copy button: says Copied for a moment after it worked. */
 export function CopyButton({ text, label = 'Copy', className = '' }: { text: string; label?: string; className?: string }): JSX.Element {
-  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle')
+  const [result, setResult] = useState<{ ok: boolean } | null>(null)
+  const state = result === null ? 'idle' : result.ok ? 'done' : 'failed'
   useEffect(() => {
-    if (state === 'idle') return
-    const timer = window.setTimeout(() => setState('idle'), 1600)
+    if (result === null) return
+    const timer = window.setTimeout(() => setResult(null), 2000)
     return () => window.clearTimeout(timer)
-  }, [state])
+  }, [result])
   return (
     <button
       type="button"
@@ -18,11 +19,11 @@ export function CopyButton({ text, label = 'Copy', className = '' }: { text: str
       aria-label={state === 'done' ? 'Copied' : label}
       title={state === 'done' ? 'Copied' : label}
       onClick={() => {
-        void copyText(text).then((ok) => setState(ok ? 'done' : 'failed'))
+        void copyText(text).then((ok) => setResult({ ok }))
       }}
     >
       <Icon name={state === 'done' ? 'check' : 'copy'} size={16} />
-      <span>{state === 'done' ? 'Copied' : state === 'failed' ? 'Could not copy' : label}</span>
+      <span aria-live="polite">{state === 'done' ? 'Copied' : state === 'failed' ? 'Could not copy' : label}</span>
     </button>
   )
 }
