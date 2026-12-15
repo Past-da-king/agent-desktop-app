@@ -29,6 +29,7 @@ export interface DeviceFacts {
   screen: { width: number; height: number }
   canOpenLinks: boolean
   canReceiveFiles: boolean
+  canShowMedia?: boolean
   /** Fingerprint of the device's own node certificate (nodes only, else ''). */
   fingerprint: string
   urls: string[]
@@ -94,6 +95,7 @@ export interface MessageOrigin {
   screenWidth: number
   canOpenLinks: boolean
   canReceiveFiles: boolean
+  canShowMedia?: boolean
   /** Set for a hand-off from his Live voice assistant (shared/sender.ts LiveHandoff); never from device facts. */
   live?: { spoken: string; session: string }
 }
