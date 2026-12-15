@@ -42,11 +42,11 @@ function typeInFocused(words: string): boolean {
 }
 
 function land(message: DictationBoxText, hasChats: boolean): boolean {
-  if (message.into === 'box') return message.chat !== null && useDrafts.getState().addWords(message.chat, message.text, message.id)
+  if (message.into === 'box') return message.chat !== null && useDrafts.getState().addWords(message.chat, message.text, message.id, message.recording)
   if (useDrafts.getState().applied(message.id)) return true
   if (typeInFocused(message.text)) return true
   // The shortcut with no field in front in this window: the box of the chat on screen, never nowhere.
-  return hasChats && useDrafts.getState().addWords(currentChat(), message.text, message.id)
+  return hasChats && useDrafts.getState().addWords(currentChat(), message.text, message.id, message.recording)
 }
 
 export async function refreshUndelivered(): Promise<void> {

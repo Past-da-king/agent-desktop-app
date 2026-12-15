@@ -1258,6 +1258,8 @@ export interface Attachment {
   mime: string
   /** Bytes, when the caller knows them. The 20 MB rule uses it. */
   size?: number
+  /** Duration of a saved audio recording. */
+  durationMs?: number
 }
 
 /** What the main process pushes while the agent works. The renderer re-reads `data.list('chat_item')` on `chat_changed`. */
@@ -1353,6 +1355,7 @@ export interface DictationBoxText {
   into: 'box' | 'here'
   chat: string | null
   text: string
+  recording?: Attachment
 }
 
 /** A finished dictation whose words never reached a message box. */

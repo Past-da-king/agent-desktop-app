@@ -66,8 +66,8 @@ describe('a take that arrives in pieces', () => {
     const ended = await queue.finish('take-a')
     expect(ended.complete).toBe(true)
     expect(ended.received).toBe(audio.length)
-    expect(readFileSync(join(dir, 'take-a.pcm'))).toEqual(audio)
-    await new Promise((r) => setTimeout(r, 50))
+    expect(readFileSync(join(dir, 'take-a.pcm')).equals(audio)).toBe(true)
+    await queue.settled('take-a', 5000)
     expect(passes).toHaveLength(1)
     expect(passes[0]?.bytes).toBe(audio.length)
     expect(replaced).toEqual(['The tender pack is nearly done.'])
@@ -78,7 +78,7 @@ describe('a take that arrives in pieces', () => {
     await queue.expect({ id: 'take-b', chat: 'main', live: 'cap', names: ['Mthashana', 'LondaCorp'], languages: ['zu-ZA'] })
     await queue.append('take-b', 0, Buffer.alloc(1024, 1))
     await queue.finish('take-b')
-    await new Promise((r) => setTimeout(r, 30))
+    await queue.settled('take-b', 5000)
     expect(passes[0]?.names).toEqual(['Mthashana', 'LondaCorp'])
   })
 
@@ -91,7 +91,7 @@ describe('a take that arrives in pieces', () => {
     expect(again).toEqual({ received: 262144, duplicate: true })
     const tail = await queue.append('take-c', 262144, audio.subarray(262144))
     expect(tail.received).toBe(audio.length)
-    expect(readFileSync(join(dir, 'take-c.pcm'))).toEqual(audio)
+    expect(readFileSync(join(dir, 'take-c.pcm')).equals(audio)).toBe(true)
   })
 
   it('a piece that overlaps what is here fills the gap instead of doubling the audio', async () => {
@@ -102,7 +102,7 @@ describe('a take that arrives in pieces', () => {
     // The phone re-sends from a point it already passed (its own idea of the offset was behind).
     const answer = await queue.append('take-d', 150_000, audio.subarray(150_000, 400_000))
     expect(answer.received).toBe(400_000)
-    expect(readFileSync(join(dir, 'take-d.pcm'))).toEqual(audio.subarray(0, 400_000))
+    expect(readFileSync(join(dir, 'take-d.pcm')).equals(audio.subarray(0, 400_000))).toBe(true)
   })
 
   it('a piece from the future says where to carry on from', async () => {
@@ -128,8 +128,8 @@ describe('a take that arrives in pieces', () => {
     await queue.append('take-f', 786432, audio.subarray(786432))
     const ended = await queue.finish('take-f')
     expect(ended.complete).toBe(true)
-    await new Promise((r) => setTimeout(r, 30))
-    expect(readFileSync(join(dir, 'take-f.pcm'))).toEqual(audio)
+    await queue.settled('take-f', 5000)
+    expect(readFileSync(join(dir, 'take-f.pcm')).equals(audio)).toBe(true)
     expect(passes).toHaveLength(1)
   })
 
@@ -164,7 +164,7 @@ describe('a take that arrives in pieces', () => {
     await queue.expect({ id: 'take-i', chat: 'main', live: 'cap', bytes: audio.length })
     await queue.append('take-i', 0, audio)
     await queue.finish('take-i')
-    await new Promise((r) => setTimeout(r, 30))
+    await queue.settled('take-i', 5000)
     expect((await queue.details('take-i'))?.state).toBe('failed')
     const again = await queue.expect({ id: 'take-i', chat: 'main', live: 'cap', bytes: audio.length })
     expect(again.state).toBe('uploading')
@@ -177,7 +177,7 @@ describe('a take that arrives in pieces', () => {
     const audio = take(1)
     await upload(queue, 'take-j', audio)
     await queue.finish('take-j')
-    await new Promise((r) => setTimeout(r, 30))
+    await queue.settled('take-j', 5000)
     const again = await queue.expect({ id: 'take-j', chat: 'main', live: 'cap', bytes: audio.length })
     expect(again).toMatchObject({ state: 'done', duplicate: true })
     await queue.append('take-j', 0, audio)

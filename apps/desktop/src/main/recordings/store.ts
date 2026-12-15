@@ -668,11 +668,16 @@ export class Recordings {
     if (manifest === null) return null
     const transcript = (await readJson<TranscriptFile>(join(dir, 'transcript.json'))) ?? emptyTranscript(manifest.updatedAt)
     const wav = join(dir, 'audio.wav')
+    const takeId = manifest.source === 'phone' ? id.slice(0, 15) : id
+    const pending = join(this.root, '..', 'pending-takes', `${takeId}.wav`)
+    const draft = join(dir, 'chat-audio.wav')
+    const sent = await exists(draft) ? draft : pending
+    const sentBytes = (await fsp.stat(sent).catch(() => null))?.size ?? 0
     const hasWav = manifest.audio === 'wav' && (await exists(wav))
     const recordingNow = this.live.get(id)?.listening === true
     const hasChunks = manifest.audio === 'chunks' && (await exists(join(dir, 'chunks')))
     const status: RecordingSummary['status'] = recordingNow ? 'recording' : manifest.status === 'recording' ? 'unfinished' : manifest.status
-    const bytes = manifest.bytes
+    const bytes = sentBytes > 44 ? sentBytes - 44 : manifest.bytes
     const text = transcript.text.trim()
     const words = text === '' && transcript.interim.trim() !== '' ? transcript.interim.trim() : text
     return {
@@ -684,8 +689,8 @@ export class Recordings {
       status,
       chat: manifest.chat,
       target: manifest.target,
-      audioExists: hasWav || hasChunks,
-      audioPath: hasWav ? wav : hasChunks ? join(dir, 'chunks') : null,
+      audioExists: sentBytes > 44 || hasWav || hasChunks,
+      audioPath: sentBytes > 44 ? sent : hasWav ? wav : hasChunks ? join(dir, 'chunks') : null,
       transcriptState: recordingNow && manifest.transcript !== 'complete' ? 'live' : manifest.transcript,
       transcriptPath: join(dir, 'transcript.txt'),
       preview: words.length > 280 ? `${words.slice(0, 277)}...` : words,

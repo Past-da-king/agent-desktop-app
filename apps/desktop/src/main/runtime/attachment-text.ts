@@ -71,6 +71,9 @@ export async function prepareMessage(text: string, attachments: Attachment[]): P
 
   const lines = reads.map(({ file, kind, text: body }) => {
     const size = file.size === undefined ? '' : `, ${fileSizeLabel(file.size)}`
+    if (file.mime === 'audio/wav' && file.durationMs !== undefined) {
+      return `- ${file.name} (audio, ${(file.durationMs / 1000).toFixed(2)} s${size}) at ${file.path}`
+    }
     const what = `${file.name} (${describeKind(kind, file.name)}${size}) at ${file.path}`
     if (kind === 'image') return `- ${what}. The picture is attached for you to look at.`
     if (body !== null) return `- ${what}. Its text is below.`

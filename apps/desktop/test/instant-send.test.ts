@@ -128,7 +128,7 @@ describe('instant send: the runner', () => {
     let calls = 0
     const { db, runner, takes, close } = await rig(async () => {
       calls += 1
-      return calls === 1 ? { ok: false, error: 'busy' } : new Promise<{ ok: false; error: string }>((resolve) => (release = resolve))
+      return calls !== 3 ? { ok: false, error: 'busy' } : new Promise<{ ok: false; error: string }>((resolve) => (release = resolve))
     })
     try {
       await runner.sendDictated('caption', [], MAIN_CHAT, undefined, 'take4')
@@ -138,7 +138,7 @@ describe('instant send: the runner', () => {
       expect(await takes.retry('take4')).toBe(true)
       expect(JSON.parse((await userRow(db)).meta).dictation).toEqual({ id: 'take4', pending: true })
       expect((await userRow(db)).text).toBe('caption')
-      for (let i = 0; i < 200 && calls < 2; i += 1) await sleep(10)
+      for (let i = 0; i < 200 && calls < 3; i += 1) await sleep(10)
       release({ ok: false, error: 'busy again' })
       for (let i = 0; i < 200 && JSON.parse((await userRow(db)).meta).dictation?.pending; i += 1) await sleep(20)
       expect(JSON.parse((await userRow(db)).meta).dictation).toEqual({ id: 'take4', pending: false, failed: true })

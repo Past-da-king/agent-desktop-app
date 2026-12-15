@@ -179,7 +179,8 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     log('gemini-groq-failed', { ms: Date.now() - started, status: error instanceof GroqError ? error.status : 'error' })
     return { text: await deps.gemini(), path: 'gemini-groq-failed' }
   }
-  const reason = garbledReason(result)
+  const seconds = pcm.length / (INPUT_RATE * 2)
+  const reason = garbledReason(result) ?? (seconds >= 20 && result.text.split(/\s+/).length < seconds / 6 ? 'unexpectedly short for audio duration' : null)
   if (reason === null) {
     log('groq', { ms: Date.now() - started })
     return { text: result.text, path: 'groq' }
