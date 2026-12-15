@@ -9,6 +9,7 @@
  */
 import { Component, createContext, useContext, useMemo, useState, type ErrorInfo, type ReactNode } from 'react'
 
+import { CopyButton } from '../ui/CopyButton'
 import { Markdown } from '../ui/Markdown'
 import { ImageLightbox, MediaBlock, mediaSrcOk } from '../ui/MediaBlock'
 import { iconForAction, iconForText, navigates, type UiIcon } from './icon-words'
@@ -17,6 +18,7 @@ import {
   actionsOf,
   buttonsLayout,
   columnWidth,
+  clipboardText,
   cardTitle,
   factRows,
   factsLayout,
@@ -134,8 +136,9 @@ function Comp({ n, cx }: { n: UiNode; cx: Cx }): JSX.Element | null {
     case 'MarkDownRenderer': {
       const text = str(n, 'textMarkdown')
       return text === null ? null : (
-        <div className={`oui-text oui-md v-${str(n, 'variant') ?? 'clear'}`}>
-          <Markdown text={text} />
+        <div className={`oui-md-panel v-${str(n, 'variant') ?? 'clear'}`}>
+          <div className="oui-md-actions"><CopyButton text={clipboardText(text)} /></div>
+          <div className="oui-text oui-md"><Markdown text={text} /></div>
         </div>
       )
     }

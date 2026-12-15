@@ -21,6 +21,7 @@ import { ProjectTile } from '../ui/ProjectTile'
 import { chatTitleOf } from '../lib/chats'
 import { MAIN_CHAT } from '@agent/core'
 import { startChatTracking, useChatRunning, useChats } from '../state/useChats'
+import { clipboardText } from '../openui/lang'
 import { CopyButton } from '../ui/CopyButton'
 import { metaStrings, metaText, parseMeta } from '../lib/meta'
 import { plainPreview, reportText } from '../lib/report'
@@ -571,9 +572,10 @@ const Branchable = createContext(false)
 function MessageActions({ item, align }: { item: ChatItem; align: 'start' | 'end' }): JSX.Element {
   const [branching, setBranching] = useState(false)
   const branchable = useContext(Branchable)
+  const text = useMemo(() => item.kind === 'agent' ? clipboardText(item.text) : item.text, [item.kind, item.text])
   return (
     <div className={`msg-acts ${align}`}>
-      {item.text.trim() !== '' ? <CopyButton text={item.text} /> : null}
+      {text.trim() !== '' ? <CopyButton text={text} /> : null}
       {branchable ? (
       <button
         type="button"
@@ -666,14 +668,12 @@ const Row = memo(function Row({
     case 'agent': {
       // A visual a voice call put on screen keeps its own card; everything else is text plus OpenUI cards.
       const visual = visualFromMeta(parseMeta(item.meta))
-      return visual === null ? (
+      return (
         <div className="a-msg-wrap">
-          <AgentMessage item={item} />
+          {visual === null ? <AgentMessage item={item} /> : (
+            <div className="a-msg"><VisualCard visual={visual} compact /></div>
+          )}
           <MessageActions item={item} align="start" />
-        </div>
-      ) : (
-        <div className="a-msg">
-          <VisualCard visual={visual} compact />
         </div>
       )
     }

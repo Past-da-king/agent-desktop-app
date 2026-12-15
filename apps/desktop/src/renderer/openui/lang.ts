@@ -524,6 +524,43 @@ export function splitMessage(text: string): MessagePart[] {
   return out
 }
 
+/** Plain clipboard content keeps the original Markdown and substitutes rendered card text for OpenUI programs. */
+export function clipboardText(text: string): string {
+  const lines = text.split('\n')
+  const output: string[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? ''
+    const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/.exec(line.replace(/\r$/, ''))
+    if (fence === null) {
+      output.push(line)
+      continue
+    }
+    const marker = fence[1] ?? ''
+    const openUi = /^openui/i.test(fence[2] ?? '')
+    const end = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \t\r]*$`)
+    const body: string[] = []
+    let j = i + 1
+    while (j < lines.length && !end.test(lines[j] ?? '')) {
+      body.push(lines[j] ?? '')
+      j += 1
+    }
+    if (openUi) {
+      const blocks: string[] = []
+      const walk = (value: unknown, key = ''): void => {
+        if (isNode(value)) Object.entries(value.props).forEach(([name, child]) => walk(child, name))
+        else if (Array.isArray(value)) value.forEach((child) => walk(child, key))
+        else if (typeof value === 'string' && /^(textMarkdown|text|title|heading|subtitle|description|body|caption|label)$/.test(key)) blocks.push(value)
+      }
+      walk(renderSource(body.join('\n')).root)
+      if (blocks.length > 0) output.push(blocks.join('\n\n'))
+    } else {
+      for (let k = i; k <= j && k < lines.length; k += 1) output.push(lines[k] ?? '')
+    }
+    i = j
+  }
+  return output.join('\n')
+}
+
 /** True when a message carries at least one OpenUI block. */
 export function hasOpenUi(text: string): boolean {
   return /^\s*```openui/m.test(text)

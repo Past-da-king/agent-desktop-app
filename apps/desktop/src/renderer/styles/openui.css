@@ -54,7 +54,7 @@
 .oui-text.s-large{font-size:17px}
 .oui-text.s-small-heavy{font-size:14px;font-weight:600}
 .oui-text.s-large-heavy{font-size:18px;font-weight:600}
-.oui-text.v-card,.oui-text.v-sunk{background:var(--s-highest);border-radius:var(--r-md);padding:12px 14px}
+.oui-md-panel.v-card,.oui-md-panel.v-sunk{background:var(--s-highest);border-radius:var(--r-md);padding:12px 14px}
 .oui-text ul,.oui-text ol{padding-left:22px;display:flex;flex-direction:column;gap:4px;margin:6px 0}
 .oui-text ul{list-style:disc}
 .oui-ih{display:flex;flex-direction:column;gap:2px}
@@ -227,3 +227,6 @@
   .oui-ask .oui-card-in{padding:16px 16px 6px}
   .appr.ask .free,.appr.ask .hint{padding:0 16px}
 }
+
+.oui-md-panel { width: 100%; min-width: 0; }
+.oui-md-actions { display: flex; justify-content: flex-end; }
