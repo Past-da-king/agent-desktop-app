@@ -113,6 +113,7 @@ import { MINE_PARTITION, ProfileStore } from './apps/profiles'
 import { adoptEarlierChats } from './projects/earlier'
 import { ConnectedAppsFile, LearnedStore } from './apps/store'
 import { CliHost } from './runtime/cli-host'
+import type { CliId } from './runtime/cli-agent'
 import { Secrets } from './secrets'
 import { SettingsStore } from './settings'
 import { createTray, type TrayHandle } from './tray'
@@ -1265,7 +1266,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
   cliHost = new CliHost(join(app.getPath('userData'), 'cli'), () => settings.get(), app.getAppPath())
   const signInWindows = createSignInWindows({ BrowserWindow })
   // The engine's own word on whether each plan's login works, now and every ten minutes (a dead login is not ready).
-  const stopSignInWatch = cliHost.watchSignIn(() => accountsOf(settings.get()).filter((a) => a.kind !== 'api').map((a) => ({ cli: a.kind as 'claude' | 'codex', account: a.id })))
+  const stopSignInWatch = cliHost.watchSignIn(() => accountsOf(settings.get()).filter((a) => a.kind !== 'api').map((a) => ({ cli: a.kind as CliId, account: a.id })))
   app.once('will-quit', stopSignInWatch)
   const leaseStore = store
   leases = new TurnLeases({

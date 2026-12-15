@@ -6,6 +6,7 @@
  *
  * Off (no effect at all) while Devices is off, and while no other brain beats a node row.
  */
+import type { CliId } from '../runtime/cli-agent'
 import { MAIN_CHAT, NO_LIMIT_CAP, accountsOf, compareDeviceOrder, mainPickOf, resolvePick, type AiAccount, type Attachment, type ChatEvent, type ChatItem, type ChatRunInfo, type DataChange, type JobRow, type ProjectRow, type RunState, type Settings, type TriggerRow, type TurnLeaseRow } from '@agent/core'
 
 import { brainFor, isBrain, type ProviderFactory } from '../runtime/brains'
@@ -117,7 +118,7 @@ export interface OffloadWireDeps {
   secrets: { get(name: string): string | null }
   providerFactory: ProviderFactory
   /** Whether this build runs plans, and which ones are signed in here. */
-  cli: { signedIn(cli: 'claude' | 'codex', account?: string): boolean; onSignInChange?: ((cli: 'claude' | 'codex', usable: boolean, account?: string) => void) | null } | null
+  cli: { signedIn(cli: CliId, account?: string): boolean; onSignInChange?: ((cli: CliId, usable: boolean, account?: string) => void) | null } | null
   /** The chat runner, once made. */
   runner: () => OffloadRunner | null
   kind: 'desktop' | 'server'

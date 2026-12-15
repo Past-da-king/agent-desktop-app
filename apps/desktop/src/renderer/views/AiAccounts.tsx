@@ -54,7 +54,7 @@ export function AiAccounts(): JSX.Element {
             </div>
             <div className="rt">
               <b>No AI account yet</b>
-              <span>Add your Claude or ChatGPT plan, or a provider with an API key.</span>
+              <span>Add your Claude, ChatGPT or Gemini (Google AI Pro) plan, or a provider with an API key.</span>
             </div>
           </div>
         ) : (
@@ -198,8 +198,8 @@ export function AccountDialog({ account, onClose }: { account?: AiAccount; onClo
 
   const info = providers.find((item) => item.id === provider)
   const custom = provider === 'custom'
-  const planName = kind === 'codex' ? 'ChatGPT' : 'Claude'
-  const defaultLabel = kind === 'api' ? (info?.label ?? 'API key') : `${planName} plan`
+  const planName = kind === 'codex' ? 'ChatGPT' : kind === 'antigravity' ? 'Gemini' : 'Claude'
+  const defaultLabel = kind === 'api' ? (info?.label ?? 'API key') : kind === 'antigravity' ? 'Gemini AI Pro' : `${planName} plan`
 
   /** The row as it stands in Settings, made or updated so keys and checks have something to attach to. */
   const ensure = async (): Promise<AiAccount> => {
@@ -340,6 +340,7 @@ export function AccountDialog({ account, onClose }: { account?: AiAccount; onClo
           options={[
             { value: 'claude', label: 'Claude plan', icon: <Icon name="bolt" size={18} /> },
             { value: 'codex', label: 'ChatGPT plan', icon: <Icon name="bolt" size={18} /> },
+            { value: 'antigravity', label: 'Gemini AI Pro', icon: <Icon name="bolt" size={18} /> },
             { value: 'api', label: 'API key', icon: <Icon name="key" size={18} /> },
           ]}
         />
@@ -607,7 +608,7 @@ const ROLE_LINES: Array<{ role: AiFailoverRole; title: string; line: string }> =
  * Off until switched on.
  */
 export function FailoverCard({ settings, accounts, onChange }: { settings: Parameters<typeof failoverRule>[0]; accounts: AiAccount[]; onChange: (ai: AiPicks) => void }): JSX.Element {
-  const kinds = (['claude', 'codex'] as const).filter((kind) => accounts.filter((account) => account.kind === kind).length > 1)
+  const kinds = (['claude', 'codex', 'antigravity'] as const).filter((kind) => accounts.filter((account) => account.kind === kind).length > 1)
   const set = (role: AiFailoverRole, on: boolean, order: string[]): void =>
     onChange({ ...settings.ai, failover: { ...(settings.ai.failover ?? {}), [role]: { on, order } } })
   return (
@@ -650,7 +651,7 @@ export function FailoverCard({ settings, accounts, onChange }: { settings: Param
             {rule.on
               ? groups.map((group) => (
                   <div key={group.kind}>
-                    <div className="ai-fo-kind">{group.kind === 'claude' ? 'Claude plans' : 'ChatGPT plans'}</div>
+                    <div className="ai-fo-kind">{group.kind === 'claude' ? 'Claude plans' : group.kind === 'antigravity' ? 'Gemini plans' : 'ChatGPT plans'}</div>
                     <ol className="ai-fo-order">
                       {group.order.map((id, index) => {
                         const account = accounts.find((each) => each.id === id)
@@ -697,7 +698,7 @@ export function SignInBox({
 }): JSX.Element {
   const [pasted, setPasted] = useState('')
   const waiting = signIn.url === ''
-  const name = kind === 'codex' ? 'ChatGPT' : 'Claude'
+  const name = kind === 'codex' ? 'ChatGPT' : kind === 'antigravity' ? 'Gemini' : 'Claude'
   return (
     <div className="ai-signin" role="group" aria-label={`Signing in to ${name}`}>
       <b>Signing in to {name}</b>

@@ -34,7 +34,7 @@ function resetsIn(at: number | null): string {
 
 /** The view of a plan account (Claude or ChatGPT), from the engine's own answer. */
 function planView(account: AiAccount, status: AiAccountStatus): AccountView {
-  const name = account.kind === 'codex' ? 'ChatGPT' : 'Claude'
+  const name = account.kind === 'codex' ? 'ChatGPT' : account.kind === 'antigravity' ? 'Gemini' : 'Claude'
   if (status.signedIn) {
     const who = status.email === '' ? `Signed in to ${name} on this computer.` : `Signed in to ${name} as ${status.email}${status.plan === '' ? '' : ` (${status.plan})`}.`
     if (status.limited) {

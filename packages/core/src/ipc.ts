@@ -23,7 +23,7 @@ export type ThemePref = 'system' | 'light' | 'dark'
 export type MascotId = 'scout' | 'ghost' | 'clover' | 'bloom' | 'puff' | 'gem' | 'pebble' | 'heart' | 'bun'
 
 /** How an AI account is reached: the person's Claude plan, their ChatGPT plan through Codex, or an API key. */
-export type AiAccountKind = 'claude' | 'codex' | 'api'
+export type AiAccountKind = 'claude' | 'codex' | 'antigravity' | 'api'
 
 /**
  * One way the agent can think: a plan the person already pays for, or a provider with their API key. The main
@@ -138,7 +138,7 @@ export interface Settings {
   /** Kept for older code and onboarding; mirrors the main account (see `accounts`). */
   mode: PowerMode
   /** With mode 'subscription': the installed AI tool that does the thinking on the person's own plan. */
-  cli: 'claude' | 'codex' | ''
+  cli: 'claude' | 'codex' | 'antigravity' | ''
   /** The model on the person's plan ('' = the plan's default; Claude takes opus, sonnet, haiku, fable). */
   cliModel: string
   provider: ProviderId

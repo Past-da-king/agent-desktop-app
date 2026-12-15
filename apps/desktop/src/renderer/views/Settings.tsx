@@ -309,7 +309,7 @@ function AccountSection({ settings, put, resetRow, navigate }: SectionProps): JS
       .catch(() => toast('Could not check that account. Try again.'))
       .finally(() => setChecking(null))
   }
-  const planKinds = (['claude', 'codex'] as const).filter((kind) => accounts.filter((account) => account.kind === kind).length > 1)
+  const planKinds = (['claude', 'codex', 'antigravity'] as const).filter((kind) => accounts.filter((account) => account.kind === kind).length > 1)
   const syncLine = status.syncing
     ? 'Syncing now'
     : status.error

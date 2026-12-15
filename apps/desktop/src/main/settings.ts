@@ -26,7 +26,7 @@ const INVALID = Symbol('invalid')
 
 const STRING_ENUMS: Partial<Record<keyof Settings, readonly string[]>> = {
   mode: ['none', 'api_key', 'subscription'],
-  cli: ['claude', 'codex', ''],
+  cli: ['claude', 'codex', 'antigravity', ''],
   provider: ['anthropic', 'openai', 'gemini', 'deepseek', 'opencode_go', 'opencode_zen', 'openrouter', 'custom'],
   theme: ['system', 'light', 'dark'],
   mascot: ['scout', 'ghost', 'clover', 'bloom', 'puff', 'gem', 'pebble', 'heart', 'bun'],
@@ -300,18 +300,25 @@ function localIso(at: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}${sign}${two(Math.trunc(offset / 60))}:${two(offset % 60)}`
 }
 
+function planKindOf(cli: Settings['cli']): 'claude' | 'codex' | 'antigravity' {
+  return cli === 'codex' ? 'codex' : cli === 'antigravity' ? 'antigravity' : 'claude'
+}
+function planLabelOf(cli: Settings['cli']): string {
+  return cli === 'codex' ? 'ChatGPT plan' : cli === 'antigravity' ? 'Gemini AI Pro' : 'Claude plan'
+}
+
 /** One stored account, cleaned; null when it is not one. */
 function accountFrom(raw: unknown): AiAccount | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
   const id = typeof o['id'] === 'string' ? o['id'].replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : ''
   const kind = o['kind']
-  if (id === '' || (kind !== 'claude' && kind !== 'codex' && kind !== 'api')) return null
+  if (id === '' || (kind !== 'claude' && kind !== 'codex' && kind !== 'antigravity' && kind !== 'api')) return null
   const providers = STRING_ENUMS.provider ?? []
   const provider = typeof o['provider'] === 'string' && providers.includes(o['provider']) ? (o['provider'] as AiAccount['provider']) : undefined
   const account: AiAccount = {
     id,
-    label: clamp(typeof o['label'] === 'string' ? o['label'].trim() : '').slice(0, 60) || (kind === 'api' ? 'API key' : kind === 'codex' ? 'ChatGPT plan' : 'Claude plan'),
+    label: clamp(typeof o['label'] === 'string' ? o['label'].trim() : '').slice(0, 60) || (kind === 'api' ? 'API key' : kind === 'codex' ? 'ChatGPT plan' : kind === 'antigravity' ? 'Gemini AI Pro' : 'Claude plan'),
     kind,
     model: clamp(typeof o['model'] === 'string' ? o['model'].trim() : ''),
     hasKey: o['hasKey'] === true,
@@ -400,7 +407,7 @@ function mirrorAccounts(next: Settings, patched: string[]): void {
   if (main === null) return
   const fresh: AiAccount =
     next.mode === 'subscription'
-      ? { id: main.id, label: main.kind === (next.cli === 'codex' ? 'codex' : 'claude') ? main.label : next.cli === 'codex' ? 'ChatGPT plan' : 'Claude plan', kind: next.cli === 'codex' ? 'codex' : 'claude', model: next.cliModel.trim(), hasKey: false }
+      ? { id: main.id, label: main.kind === planKindOf(next.cli) ? main.label : planLabelOf(next.cli), kind: planKindOf(next.cli), model: next.cliModel.trim(), hasKey: false }
       : next.mode === 'api_key'
         ? { id: main.id, label: main.kind === 'api' && main.provider === next.provider ? main.label : (STRING_ENUMS.provider ?? []).includes(next.provider) ? providerLabel(next.provider) : next.provider, kind: 'api', provider: next.provider, baseUrl: next.baseUrl.trim(), model: next.model.trim(), hasKey: next.hasKey, ...(next.allowHttp ? { allowHttp: true } : {}) }
         : main

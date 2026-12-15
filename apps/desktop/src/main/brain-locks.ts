@@ -51,6 +51,6 @@ function lockFrom(raw: unknown): BrainLock | null {
   if (typeof raw !== 'object' || raw === null) return null
   const o = raw as Record<string, unknown>
   const family = o['family']
-  if (typeof o['account'] !== 'string' || (family !== 'api' && family !== 'plan:claude' && family !== 'plan:codex')) return null
+  if (typeof o['account'] !== 'string' || (family !== 'api' && family !== 'plan:claude' && family !== 'plan:codex' && family !== 'plan:antigravity')) return null
   return { account: o['account'], model: typeof o['model'] === 'string' ? o['model'] : '', family, divider: typeof o['divider'] === 'number' ? o['divider'] : 0 }
 }

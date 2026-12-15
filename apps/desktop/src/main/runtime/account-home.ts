@@ -20,13 +20,15 @@ import { dirname, join, resolve, sep } from 'node:path'
 
 import type { AiAccount, AiUsageWindow } from '@agent/core'
 
-export type PlanKind = 'claude' | 'codex'
+export type PlanKind = 'claude' | 'codex' | 'antigravity'
 
 /** The variable each engine reads its sign-in folder from. Only engineHomeEnv sets them. */
-export const HOME_VARS: Record<PlanKind, string> = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' }
+export const HOME_VARS: Record<PlanKind, string> = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', antigravity: 'HOME' }
 
 /** The folder an engine uses when nothing says otherwise: the computer's own login. */
 export function sharedHome(cli: PlanKind, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+  // Antigravity (agy) has no folder variable: its login lives in <HOME>/.gemini, so the shared home is HOME itself.
+  if (cli === 'antigravity') return home
   const set = env[HOME_VARS[cli]]?.trim() ?? ''
   if (set !== '') return set
   return join(home, cli === 'claude' ? '.claude' : '.codex')
@@ -107,7 +109,7 @@ export class AccountHomes {
     const plans = this.options.accounts().filter((account): account is AiAccount & { kind: PlanKind } => account.kind !== 'api')
     let changed = false
     if (!data.migrated && plans.length > 0) {
-      for (const cli of ['claude', 'codex'] as const) {
+      for (const cli of ['claude', 'codex', 'antigravity'] as const) {
         const first = plans.find((account) => account.kind === cli && data.entries[account.id] === undefined)
         if (first !== undefined && !Object.values(data.entries).some((entry) => entry.shared && entry.cli === cli)) {
           data.entries[first.id] = { cli, dir: sharedHome(cli, this.env, this.home), shared: true }
@@ -180,7 +182,10 @@ export function engineHomeEnv(entry: Pick<HomeEntry, 'cli' | 'dir' | 'shared'>, 
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(base)) if (typeof value === 'string') env[key] = value
   const name = HOME_VARS[entry.cli]
-  if (entry.shared) {
+  if (entry.cli === 'antigravity') {
+    // The computer's own login keeps the real HOME; a second Google account gets a home of its own (its ~/.gemini).
+    if (!entry.shared) env['HOME'] = entry.dir
+  } else if (entry.shared) {
     if ((base[name]?.trim() ?? '') === '') delete env[name]
   } else {
     env[name] = entry.dir
@@ -287,7 +292,17 @@ export function identityFromStatus(output: string): { email: string; plan: strin
   }
 }
 
+/** Gemini (agy): the login file in <HOME>/.gemini/antigravity-cli names the Google account and the plan (Google AI Pro). */
+export function antigravityIdentity(dir: string): Identity {
+  const parsed = readJson(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'))
+  if (parsed === null || typeof parsed !== 'object') return NONE
+  const o = parsed as { token?: unknown; id_token_email?: unknown; tier_display_name?: unknown }
+  if (typeof o.token !== 'string' || o.token === '') return NONE
+  return { signedIn: true, email: typeof o.id_token_email === 'string' ? o.id_token_email : '', plan: typeof o.tier_display_name === 'string' ? o.tier_display_name : '' }
+}
+
 export function identityOf(entry: HomeEntry, home: string = homedir()): Identity {
+  if (entry.cli === 'antigravity') return antigravityIdentity(entry.dir)
   return entry.cli === 'codex' ? codexIdentity(entry.dir) : claudeIdentity(entry.dir, entry.shared, home)
 }
 

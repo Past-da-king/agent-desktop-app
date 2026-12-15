@@ -240,6 +240,8 @@ function installCandidates(deps: CommandDeps, id: string): string[] {
       add(home, '.local', 'bin', 'codex')
       break
     case 'antigravity':
+      add(home, '.local', 'bin', 'agy')
+      add(local, 'Programs', 'agy', 'agy.exe')
       add(local, 'Programs', 'Antigravity', 'Antigravity.exe')
       add(local, 'Programs', 'antigravity', 'antigravity.exe')
       add(local, 'Antigravity', 'Antigravity.exe')
@@ -279,7 +281,7 @@ const AI_LOOKUPS: ToolLookup[] = [
   { id: 'opencode', label: 'OpenCode', names: ['opencode'] },
   { id: 'gemini', label: 'Gemini CLI', names: ['gemini'] },
   { id: 'codex', label: 'Codex', names: ['codex'] },
-  { id: 'antigravity', label: 'Antigravity', names: ['antigravity'] },
+  { id: 'antigravity', label: 'Antigravity', names: ['agy', 'antigravity'] },
 ]
 
 /** The Python launcher varies by machine: `py -3`, then `python`, then `python3`. */
