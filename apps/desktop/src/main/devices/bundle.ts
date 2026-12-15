@@ -365,7 +365,7 @@ export async function pullBundle(keeper: BundleKeeper, url: string, pass: string
   return bundle === null ? false : keeper.apply(bundle, force)
 }
 
-/** Give a peer this node's bundle (with secrets: only brains replicate). True when it took it (it was newer). */
+/** Give a peer this node's bundle (with secrets: only brains replicate). True when applied; false when the peer already has a newer bundle. */
 export async function pushBundle(keeper: BundleKeeper, url: string, pass: string, fetchImpl: typeof fetch): Promise<boolean> {
   const body = JSON.stringify(await keeper.build(true))
   const res = await fetchImpl(`${url.replace(/\/+$/, '')}/v1/bundle`, {
@@ -373,9 +373,10 @@ export async function pushBundle(keeper: BundleKeeper, url: string, pass: string
     headers: { Authorization: `Bearer ${pass}`, 'content-type': 'application/json' },
     body,
   })
-  if (!res.ok) return false
-  const answer = (await res.json()) as { applied?: unknown }
-  return answer.applied === true
+  if (!res.ok) throw new Error(`Device bundle push failed (HTTP ${res.status}).`)
+  const answer: unknown = await res.json()
+  if (!isRecord(answer) || typeof answer['applied'] !== 'boolean') throw new Error('Missing device bundle acknowledgement.')
+  return answer['applied']
 }
 
 /** A bundle as read off the wire, or null when it is not one. Only known shapes go further. */

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { VaultStore } from '../src/main/vault/store'
 import { Store } from '../src/main/db'
 import { Secrets } from '../src/main/secrets'
 import { SettingsStore } from '../src/main/settings'
@@ -39,9 +40,12 @@ function nodeState(clock: () => number) {
   closers.push(() => store.close())
   const settings = new SettingsStore(join(dir, 'settings.json'))
   const passes = passTable()
+  const secrets = new Secrets(join(dir, 'secrets'), plain)
+  const vault = new VaultStore(secrets, clock)
   const keeper = new BundleKeeper({
     settings: { get: () => settings.get(), save: (patch) => settings.save(patch), onChange: (l) => settings.onChange(() => l()) },
-    secrets: new Secrets(join(dir, 'secrets'), plain),
+    secrets,
+    vault,
     profiles: new ProfileStore(join(dir, 'profiles.json')),
     learned: new LearnedStore(join(dir, 'learned-apps.json')),
     connected: new ConnectedAppsFile(join(dir, 'connected-apps.json')),
@@ -51,10 +55,18 @@ function nodeState(clock: () => number) {
     now: clock,
   })
   closers.push(() => keeper.dispose())
-  return { store, settings, passes, keeper }
+  return { store, settings, passes, keeper, vault }
 }
 
 describe('pushing the bundle to a peer that cannot reach this node', () => {
+  it('distinguishes a rejected push from a valid no-change acknowledgement', async () => {
+    const { keeper } = nodeState(() => 10_000)
+    const send = async (response: Response) => pushBundle(keeper, 'https://example.test', 'fixture-pass', async () => response)
+    await expect(send(new Response(null, { status: 503 }))).rejects.toThrow('HTTP 503')
+    await expect(send(Response.json({}))).rejects.toThrow('Missing device bundle acknowledgement')
+    await expect(send(Response.json({ applied: false }))).resolves.toBe(false)
+  })
+
   it('a brain hands its newer bundle over; a screen, an old bundle or junk are refused', async () => {
     let now = 10_000
     const desk = nodeState(() => now)
@@ -72,11 +84,14 @@ describe('pushing the bundle to a peer that cannot reach this node', () => {
     // A phone pairs with the desk later: its pass hash is in the desk's bundle, the server has never seen it.
     now = 20_000
     desk.passes.set('dev_phone2', 'b'.repeat(64))
+    const login = desk.vault.save({ name: 'Assessment login', kind: 'login', profile: 'project-fixture', fields: { password: 'fixture-only' } })
     expect(desk.keeper.check()).toBe(true)
     // The desk's row has not reached the server yet; the node auth (knownPeer) let it in as a brain.
     expect(await pushBundle(desk.keeper, host.url, 'pass-desk', fetch)).toBe(true)
     expect(server.passes.all()['dev_phone2']).toBe('b'.repeat(64))
     expect(server.settings.get().agentName).toBe('Kit')
+    expect(server.vault.get(login.id)).toMatchObject({ ref: login.ref, profile: 'project-fixture', fields: ['password'] })
+    expect(server.vault.list('another-profile')).toEqual([])
     // The same again is not newer: kept as it is.
     expect(await pushBundle(desk.keeper, host.url, 'pass-desk', fetch)).toBe(false)
 

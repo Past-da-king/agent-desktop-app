@@ -164,7 +164,7 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
       if (pass === null || own === '' || own === version || pushedTo.get(peer.id) === own) return
       pushedTo.set(peer.id, own)
       void pushBundle(keeper, url, pass, pinnedFetch(peer.fp, 15_000)).catch(() => {
-        pushedTo.delete(peer.id)
+        if (pushedTo.get(peer.id) === own) pushedTo.delete(peer.id)
         return false
       })
     },
