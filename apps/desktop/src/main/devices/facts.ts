@@ -33,6 +33,7 @@ export function cleanFacts(raw: unknown): DeviceFacts | null {
     screen: { width: size(screen['width']), height: size(screen['height']) },
     canOpenLinks: value['canOpenLinks'] === true,
     canReceiveFiles: value['canReceiveFiles'] === true,
+    ...(value['canShowMedia'] === true ? { canShowMedia: true } : {}),
     fingerprint: typeof value['fingerprint'] === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value['fingerprint']) ? value['fingerprint'] : '',
     urls,
     ...(value['tools'] === undefined ? {} : { tools: cleanTools(value['tools']) }),

@@ -93,3 +93,25 @@ describe('show_media', () => {
     expect(await store.list('chat_item')).toHaveLength(1)
   })
 })
+
+it('honours the playback flag carried from an iPhone hello to its message', async () => {
+  const { cleanFacts } = await import('../src/main/devices/facts')
+  const { originFrom } = await import('../src/main/devices/origin')
+  const dir = tempDir()
+  const path = join(dir, 'clip.mp4')
+  writeFileSync(path, Buffer.from('video'))
+  const shown = new ShownMedia(join(dir, 'shown-media.json'))
+  for (const flag of [false, 'true', true]) {
+    const facts = cleanFacts({ name: 'iPhone', platform: 'ios', kind: 'phone', canShowMedia: flag })
+    if (!facts) throw new Error('Rejected device')
+    const tools = mediaTools({
+      store: new Store(':memory:'), show: file => shown.show(file), selfId: () => 'dev_pc',
+      origin: async () => originFrom('dev_phone', facts),
+    })
+    const answer = await toolNamed(tools, 'show_media').run({ path }, testContext({ chat: 'main' }))
+    if (flag === true) {
+      expect(answer).toContain('agent-media://f/')
+      expect(answer).not.toContain('back on this computer')
+    } else expect(answer).toContain('send_file')
+  }
+})
