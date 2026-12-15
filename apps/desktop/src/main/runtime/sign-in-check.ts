@@ -41,7 +41,7 @@ export function loginFileDead(file: string, now: number): boolean {
  * What `claude auth status` / `codex login status` said: true (works), false (does not), null (cannot tell).
  * Claude prints JSON with loggedIn; Codex answers by words and exit code.
  */
-export function signInVerdict(cli: 'claude' | 'codex', code: number | null, output: string): boolean | null {
+export function signInVerdict(cli: 'claude' | 'codex' | 'antigravity', code: number | null, output: string): boolean | null {
   if (cli === 'claude') {
     const start = output.indexOf('{')
     const end = output.lastIndexOf('}')
@@ -56,5 +56,6 @@ export function signInVerdict(cli: 'claude' | 'codex', code: number | null, outp
     return /not logged in|not signed in|expired/i.test(output) ? false : null
   }
   if (/not logged in|not signed in/i.test(output)) return false
+  if (cli === 'antigravity') return /signed in as/i.test(output) && code === 0 ? true : null
   return /logged in/i.test(output) && code === 0 ? true : null
 }

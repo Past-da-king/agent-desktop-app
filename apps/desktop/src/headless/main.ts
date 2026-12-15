@@ -1,3 +1,4 @@
+import type { CliId } from '../main/runtime/cli-agent'
 import { installChildPipeGuards, onPipeWarning, onPipeFault, isChildPipeError } from '../main/runtime/safe-pipe'
 import { compareDeviceOrder } from '@agent/core'
 /**
@@ -214,7 +215,7 @@ async function start(args: Args): Promise<number> {
   const runtime = await startHeadlessRuntime({ dataDir, appDir: appDir(), version: version() })
   // Ask each plan's engine whether its login works BEFORE the node says it is ready to anyone: a node that starts with a
   // dead login must not be picked by a phone for the seconds before the first watch tick.
-  const planKinds = (): Array<{ cli: 'claude' | 'codex'; account: string }> => runtime.accounts.all().filter((a) => a.kind !== 'api').map((a) => ({ cli: a.kind as 'claude' | 'codex', account: a.id }))
+  const planKinds = (): Array<{ cli: CliId; account: string }> => runtime.accounts.all().filter((a) => a.kind !== 'api').map((a) => ({ cli: a.kind as CliId, account: a.id }))
   await Promise.all(planKinds().map((each) => runtime.cli.checkSignIn(each.cli, each.account).catch(() => null)))
   let node
   try {
@@ -389,12 +390,12 @@ async function accountCommand(args: Args): Promise<number> {
     return 0
   }
   if (action !== 'add') {
-    console.error('Use: agent-node account list | add claude | add codex | add api --provider P [--base-url U] [--model M] < keyfile | remove ID')
+    console.error('Use: agent-node account list | add claude | add codex | add antigravity | add api --provider P [--base-url U] [--model M] < keyfile | remove ID')
     return 1
   }
   const kind = args.positional[1] ?? ''
-  if (kind !== 'claude' && kind !== 'codex' && kind !== 'api') {
-    console.error('Add which? claude, codex or api.')
+  if (kind !== 'claude' && kind !== 'codex' && kind !== 'antigravity' && kind !== 'api') {
+    console.error('Add which? claude, codex, antigravity or api.')
     return 1
   }
   const draft: AiAccountDraft = { kind }

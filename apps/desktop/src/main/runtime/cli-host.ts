@@ -23,7 +23,7 @@ import {
   identityOf,
   type HomeEntry,
 } from './account-home'
-import { isLimitFailure, planModels, runCliTurn, type CliId, type PlanModel } from './cli-agent'
+import { antigravityUsage, findAgy, isLimitFailure, planModels, runCliTurn, type CliId, type PlanModel } from './cli-agent'
 import { engineAccess } from './engine-policy'
 import { startToolServer, type ToolServer } from './mcp-server'
 import { HELD_STEP, type TurnMessages } from './note-tools'
@@ -264,7 +264,9 @@ export class CliHost {
   engine(cli: CliId): string | null {
     const exe = process.platform === 'win32' ? '.exe' : ''
     // A build without the bundled engines (the headless node) names an installed one: AGENT_CLAUDE_PATH / AGENT_CODEX_PATH.
-    const override = process.env[cli === 'claude' ? 'AGENT_CLAUDE_PATH' : 'AGENT_CODEX_PATH']?.trim() ?? ''
+    const override = process.env[cli === 'claude' ? 'AGENT_CLAUDE_PATH' : cli === 'antigravity' ? 'AGENT_ANTIGRAVITY_PATH' : 'AGENT_CODEX_PATH']?.trim() ?? ''
+    // Antigravity (agy) is installed by Google's own installer, never bundled: the override, else where it installs, else PATH.
+    if (cli === 'antigravity') return findAgy(override)
     if (process.platform === 'win32' && process.resourcesPath) {
       const root = join(process.resourcesPath, 'engines')
       if (cli === 'codex') {
@@ -308,6 +310,7 @@ export class CliHost {
 
   /** The file that holds this account's login. */
   private loginFile(cli: CliId, account?: string): string {
+    if (cli === 'antigravity') return join(this.entry(cli, account).dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified')
     return join(this.entry(cli, account).dir, cli === 'claude' ? '.credentials.json' : 'auth.json')
   }
 
@@ -369,7 +372,7 @@ export class CliHost {
   async checkSignIn(cli: CliId, account?: string): Promise<boolean | null> {
     const program = this.engine(cli)
     if (program === null) return null
-    const args = cli === 'claude' ? ['auth', 'status'] : ['login', 'status']
+    const args = cli === 'claude' ? ['auth', 'status'] : cli === 'antigravity' ? ['login', '--status'] : ['login', 'status']
     const env = { ...engineHomeEnv(this.entry(cli, account)), ELECTRON_RUN_AS_NODE: undefined }
     const answer = await new Promise<{ code: number | null; out: string } | null>((resolve) => {
       execFile(program, args, { timeout: 20_000, windowsHide: true, env }, (error, stdout, stderr) => {
@@ -469,7 +472,7 @@ export class CliHost {
     options: { mode?: 'window' | 'code'; timeoutMs?: number } = {},
   ): Promise<{ ok: boolean; message: string; cancelled?: boolean }> {
     const program = this.engine(cli)
-    const name = cli === 'claude' ? 'Claude' : 'ChatGPT'
+    const name = cli === 'claude' ? 'Claude' : cli === 'antigravity' ? 'Gemini' : 'ChatGPT'
     if (program === null) return Promise.resolve({ ok: false, message: `The ${name} sign-in is not available in this build.` })
     const entry = this.entry(cli, account)
     const key = account ?? ''
@@ -486,13 +489,14 @@ export class CliHost {
     const env: Record<string, string | undefined> = { ...engineHomeEnv(entry), ELECTRON_RUN_AS_NODE: undefined }
     if (cli === 'claude') env['BROWSER'] = this.noBrowser()
     return new Promise((resolve) => {
-      const child = spawn(program, cli === 'claude' ? ['auth', 'login'] : ['login', '--device-auth'], {
+      const child = spawn(program, cli === 'claude' ? ['auth', 'login'] : cli === 'antigravity' ? ['login', '--no-browser'] : ['login', '--device-auth'], {
         cwd: this.workDir,
         env,
         windowsHide: true,
-        stdio: [cli === 'claude' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        // Claude and Antigravity show an address and wait for the code the page gives (submitSignInCode).
+        stdio: [cli === 'codex' ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       })
-      const prompt: SignInPrompt = { url: '', code: '', needsPaste: cli === 'claude', startedAt: Date.now() }
+      const prompt: SignInPrompt = { url: '', code: '', needsPaste: cli !== 'codex', startedAt: Date.now() }
       const running: RunningSignIn = { prompt, child, cancelled: false, replaced: false }
       this.signIns.set(key, running)
       let opened = false
@@ -503,13 +507,13 @@ export class CliHost {
         if (output.length < 8000) output += text
         for (const match of text.matchAll(/https:\/\/[^\s"'<>]+/g)) {
           const url = match[0].replace(/[).,]+$/, '')
-          if (prompt.url === '' && /claude\.(ai|com)|anthropic\.com|openai\.com|chatgpt\.com/.test(url)) prompt.url = url
+          if (prompt.url === '' && /claude\.(ai|com)|anthropic\.com|openai\.com|chatgpt\.com|accounts\.google\.com|antigravity\.google/.test(url)) prompt.url = url
         }
         if (cli === 'codex' && prompt.code === '') {
           const code = text.replace(/https:\/\/[^\s]+/g, '').match(/\b([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\b/)
           if (code?.[1] !== undefined) prompt.code = code[1]
         }
-        if (!opened && prompt.url !== '' && options.mode === 'window' && (cli === 'claude' || prompt.code !== '')) {
+        if (!opened && prompt.url !== '' && options.mode === 'window' && (cli !== 'codex' || prompt.code !== '')) {
           opened = true
           openUrl(prompt.url)
         }
@@ -745,6 +749,18 @@ export class CliHost {
       }
       let windows: AiUsageWindow[] = []
       let at = 0
+      if (account.kind === 'antigravity' && who.signedIn) {
+        const kept0 = this.usage.get(account.id)
+        if (kept0 === null || Date.now() - kept0.at > 2 * 60_000) {
+          const asked = await antigravityUsage(this.engine('antigravity'), engineHomeEnv(entry))
+          if (asked.length > 0) this.usage.set(account.id, { windows: asked, at: Date.now() })
+        }
+        const now0 = this.usage.get(account.id)
+        if (now0 !== null) {
+          windows = now0.windows
+          at = now0.at
+        }
+      }
       if (account.kind === 'codex') {
         const seen = codexUsage(entry.dir)
         windows = seen.windows

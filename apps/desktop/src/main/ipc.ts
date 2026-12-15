@@ -309,7 +309,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     const current = deps.settings.get()
     if (current.mode === 'subscription') {
       const models = (await deps.chat.planModels?.()) ?? []
-      const name = current.cli === 'codex' ? 'ChatGPT' : 'Claude'
+      const name = current.cli === 'codex' ? 'ChatGPT' : current.cli === 'antigravity' ? 'Gemini' : 'Claude'
       return models.length > 0
         ? { ok: true, models, message: `${models.length} models on your ${name} plan.` }
         : { ok: false, models: [], message: `Could not get the models from your ${name} plan yet. Send one message first, then try again.` }
@@ -332,7 +332,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     const o = requireObject(raw, 'account')
     const out: AiAccountDraft = {}
     if (typeof o['label'] === 'string') out.label = requireString(o['label'], 'label', 60)
-    if (o['kind'] === 'claude' || o['kind'] === 'codex' || o['kind'] === 'api') out.kind = o['kind']
+    if (o['kind'] === 'claude' || o['kind'] === 'codex' || o['kind'] === 'antigravity' || o['kind'] === 'api') out.kind = o['kind']
     if (typeof o['provider'] === 'string') {
       if (!PROVIDERS.some((p) => p.id === o['provider'])) throw new Error('Unknown provider')
       out.provider = o['provider'] as ProviderId
@@ -379,7 +379,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     if (account === null) throw new Error('No such account')
     if (account.kind !== 'api') {
       const models = (await deps.chat.planModels?.(id)) ?? []
-      const name = account.kind === 'codex' ? 'ChatGPT' : 'Claude'
+      const name = account.kind === 'codex' ? 'ChatGPT' : account.kind === 'antigravity' ? 'Gemini' : 'Claude'
       return models.length > 0
         ? { ok: true, models, message: `${models.length} models on your ${name} plan.` }
         : { ok: false, models: [], message: `Could not get the models from your ${name} plan yet. Send one message first, then try again.` }

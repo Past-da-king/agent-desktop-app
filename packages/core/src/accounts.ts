@@ -19,7 +19,7 @@ import {
 import { providerInfo } from './providers/catalog'
 
 /** 'plan:claude', 'plan:codex' or 'api': a chat can switch within a family mid-way, across families only afresh. */
-export type BrainFamily = 'plan:claude' | 'plan:codex' | 'api'
+export type BrainFamily = 'plan:claude' | 'plan:codex' | 'plan:antigravity' | 'api'
 
 export function accountFamily(account: AiAccount): BrainFamily {
   return account.kind === 'api' ? 'api' : `plan:${account.kind}`
@@ -28,8 +28,8 @@ export function accountFamily(account: AiAccount): BrainFamily {
 /** The old single choice as an account, or null when none was ever set up. */
 export function legacyAccount(settings: Settings): AiAccount | null {
   if (settings.mode === 'subscription') {
-    const kind: AiAccountKind = settings.cli === 'codex' ? 'codex' : 'claude'
-    return { id: LEGACY_ACCOUNT, label: kind === 'codex' ? 'ChatGPT plan' : 'Claude plan', kind, model: settings.cliModel.trim(), hasKey: false }
+    const kind: AiAccountKind = settings.cli === 'codex' ? 'codex' : settings.cli === 'antigravity' ? 'antigravity' : 'claude'
+    return { id: LEGACY_ACCOUNT, label: kind === 'codex' ? 'ChatGPT plan' : kind === 'antigravity' ? 'Gemini AI Pro' : 'Claude plan', kind, model: settings.cliModel.trim(), hasKey: false }
   }
   if (settings.mode === 'api_key') {
     return {

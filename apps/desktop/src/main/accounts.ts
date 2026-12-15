@@ -87,7 +87,7 @@ export class AccountStore {
     for (let n = 2; list.some((account) => account.id === id); n += 1) id = `${newAccountId(this.random)}${n}`
     const account: AiAccount = {
       id,
-      label: (draft.label ?? '').trim().slice(0, 60) || (kind === 'api' ? 'API key' : kind === 'codex' ? 'ChatGPT plan' : 'Claude plan'),
+      label: (draft.label ?? '').trim().slice(0, 60) || (kind === 'api' ? 'API key' : kind === 'codex' ? 'ChatGPT plan' : kind === 'antigravity' ? 'Gemini AI Pro' : 'Claude plan'),
       kind,
       model: (draft.model ?? '').trim(),
       hasKey: false,

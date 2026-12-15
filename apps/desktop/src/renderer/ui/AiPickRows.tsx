@@ -37,7 +37,7 @@ export const SLOTS: Array<{ slot: AiSlot; title: string; line: string; icon: 'bo
 ]
 
 /** The account's glyph: a plan runs on the person's subscription, a key is billed by the provider. */
-function AccountGlyph({ kind, size = 16 }: { kind: 'claude' | 'codex' | 'api' | 'same'; size?: number }): JSX.Element {
+function AccountGlyph({ kind, size = 16 }: { kind: 'claude' | 'codex' | 'antigravity' | 'api' | 'same'; size?: number }): JSX.Element {
   return <Icon name={kind === 'api' ? 'key' : kind === 'same' ? 'sync' : 'bolt'} size={size} />
 }
 

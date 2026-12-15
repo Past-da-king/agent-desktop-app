@@ -11,9 +11,10 @@
  * (mcp-server.ts), so question cards, approvals, memory and the granted-folder rules all apply.
  * Every SDK event is mapped onto the same AgentEvents the API-key loop produces.
  */
-import { readFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 import type { AgentEvent, AiUsageWindow, JsonObject } from '@agent/core'
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
@@ -25,7 +26,7 @@ import { SDK_TOOLS } from './sdk-permissions'
 import { markReleased } from '../tools/run-capture'
 import { claudeLaunch, codexLaunch, type EngineAccess } from './engine-policy'
 
-export type CliId = 'claude' | 'codex'
+export type CliId = 'claude' | 'codex' | 'antigravity'
 
 /** True for the words explainCliFailure gives a turn that stopped on the plan's usage limit. */
 export function isLimitFailure(error: string | undefined): boolean {
@@ -190,7 +191,7 @@ const CLI_RULES = [
 
 /** A human message for an SDK failure. */
 export function explainCliFailure(cli: CliId, text: string): string {
-  const name = cli === 'claude' ? 'Claude' : 'Codex'
+  const name = cli === 'claude' ? 'Claude' : cli === 'antigravity' ? 'Gemini' : 'Codex'
   // The SDK may throw after yielding turn.failed, with only the harmless stdin banner in its error.
   // Prefer structured failure messages when present and never present the banner as the cause.
   const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
@@ -208,6 +209,8 @@ export function explainCliFailure(cli: CliId, text: string): string {
   if (/log ?in|logged out|not authenticated|authentication|invalid api key|\/login|oauth|credentials|unauthori[sz]ed|401/.test(t)) {
     return cli === 'claude'
       ? 'Claude is not signed in on this computer for this account. Open Settings > AI, choose the account and press Sign in, then try again.'
+      : cli === 'antigravity'
+      ? 'Gemini is not signed in on this computer for this account. Open Settings > AI, choose the account and press Sign in, then try again.'
       : 'Codex is not signed in on this computer for this account. Open Settings > AI, choose the account and press Sign in, then try again.'
   }
   if (/usage limit|rate limit|limit reached|quota|too many requests|429/.test(t)) {
@@ -246,7 +249,7 @@ function engineEnv(extra: Record<string, string> = {}, home?: HomeEntry): Record
 
 export async function runCliTurn(turn: CliTurn): Promise<CliResult> {
   try {
-    return turn.cli === 'claude' ? await runClaude(turn) : await runCodex(turn)
+    return turn.cli === 'claude' ? await runClaude(turn) : turn.cli === 'antigravity' ? await runAntigravity(turn) : await runCodex(turn)
   } catch (error) {
     if (turn.signal.aborted) return { sessionId: turn.sessionId, text: '' }
     const message = error instanceof Error ? error.message : String(error)
@@ -622,6 +625,226 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
   return { sessionId, text: lastSaid }
 }
 
+// ---- Gemini on Google AI Pro, through the Antigravity CLI (agy) ------------------------------------------------------
+
+/** Where agy lives: the override, else where Google's installer puts it, else the PATH. Null when it is not installed. */
+export function findAgy(override: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): string | null {
+  if (override !== '' && existsSync(override)) return override
+  const exe = platform === 'win32' ? '.exe' : ''
+  const candidates = [join(home, '.local', 'bin', `agy${exe}`)]
+  const local = env['LOCALAPPDATA'] ?? ''
+  if (platform === 'win32' && local !== '') candidates.push(join(local, 'Programs', 'agy', 'agy.exe'), join(local, 'Programs', 'Antigravity CLI', 'agy.exe'))
+  for (const dir of (env['PATH'] ?? '').split(delimiter)) if (dir !== '') candidates.push(join(dir, `agy${exe}`))
+  return candidates.find((file) => existsSync(file)) ?? null
+}
+
+/**
+ * The model families offered by default (Ayanda, 15 Dec 2026: only Neon and Hydrogen) and the effort each runs at when
+ * the person picks the family by name. agy's own ids end in the effort ("gemini-4-neon-high"): a full id is always
+ * passed through as typed, so anyone can choose another model; AGENT_ANTIGRAVITY_FAMILIES lists other families
+ * to offer ("neon,hydrogen,carbon").
+ */
+const AGY_DEFAULT_EFFORT: Record<string, string> = { neon: 'high', hydrogen: 'medium' }
+export function antigravityFamilies(env: NodeJS.ProcessEnv = process.env): string[] {
+  const set = (env['AGENT_ANTIGRAVITY_FAMILIES'] ?? '').split(',').map((part) => part.trim().toLowerCase()).filter((part) => /^[a-z0-9-]+$/.test(part))
+  return set.length > 0 ? set : ['neon', 'hydrogen']
+}
+
+/** "gemini-4-neon" -> "gemini-4-neon-high"; a full agy id, or anything else, is passed through. */
+export function antigravityModel(model: string | undefined): string {
+  const m = (model ?? '').trim()
+  const family = /^gemini-\d+-([a-z0-9]+)$/.exec(m)
+  if (family === null || family[1] === undefined) return m
+  return `${m}-${AGY_DEFAULT_EFFORT[family[1]] ?? 'medium'}`
+}
+
+/** `agy models` lines ("id<TAB>label") as the offered list: one entry per allowed family, at its default effort. */
+export function parseAntigravityModels(output: string, families: string[]): PlanModel[] {
+  const ids = new Set<string>()
+  for (const line of output.split('\n')) {
+    const id = line.split('\t')[0]?.trim() ?? ''
+    if (/^gemini-\d+-[a-z0-9]+-(?:low|medium|high|xhigh)$/.test(id)) ids.add(id)
+  }
+  const out: PlanModel[] = []
+  for (const family of families) {
+    const base = [...ids].map((id) => /^(gemini-\d+-[a-z0-9]+)-/.exec(id)?.[1] ?? '').find((id) => id.endsWith(`-${family}`))
+    if (base === undefined || base === '') continue
+    const effort = AGY_DEFAULT_EFFORT[family] ?? 'medium'
+    const name = `Gemini ${/^gemini-(\d+)-/.exec(base)?.[1] ?? ''} ${family.charAt(0).toUpperCase()}${family.slice(1)}`.replace('  ', ' ')
+    out.push({ id: base, label: name, line: `${effort} effort. Other levels: ${base}-low, -medium, -high.` })
+  }
+  return out
+}
+
+/** `agy usage` (the Gemini group) as plan windows: used percent, from the remaining it reports. */
+export async function antigravityUsage(program: string | null, env: Record<string, string>): Promise<AiUsageWindow[]> {
+  if (program === null) return []
+  const text = await new Promise<string>((resolve) =>
+    execFile(program, ['usage'], { timeout: 20_000, windowsHide: true, env }, (_error, stdout) => resolve(String(stdout ?? ''))),
+  )
+  const out: AiUsageWindow[] = []
+  for (const line of text.split('\n')) {
+    const [group, kind, remaining, resets] = line.split('\t').map((part) => part.trim())
+    if (group === undefined || !/^Gemini/i.test(group) || kind === undefined || remaining === undefined) continue
+    const left = Number.parseFloat(remaining)
+    if (!Number.isFinite(left)) continue
+    const when = resets === undefined || resets === '' ? Number.NaN : Date.parse(resets)
+    out.push({ label: /five hour/i.test(kind) ? '5 hours' : /weekly/i.test(kind) ? 'Weekly' : kind.replace(/ limit remaining/i, ''), usedPercent: Math.max(0, Math.min(100, 100 - left)), resetsAt: Number.isFinite(when) ? when : null })
+  }
+  return out
+}
+
+/** What each of agy's own tools is called in the chat. The app's tools (call_mcp_tool) show themselves. */
+const AGY_TOOL_NAMES: Record<string, { name: string; input: (p: Record<string, unknown>) => JsonObject }> = {
+  run_command: { name: process.platform === 'win32' ? 'PowerShell' : 'Bash', input: (p) => ({ command: String(p['CommandLine'] ?? '') }) },
+  view_file: { name: 'Read', input: (p) => ({ file_path: String(p['AbsolutePath'] ?? p['Path'] ?? '') }) },
+  read_file: { name: 'Read', input: (p) => ({ file_path: String(p['AbsolutePath'] ?? p['Path'] ?? '') }) },
+  list_dir: { name: 'Glob', input: (p) => ({ pattern: String(p['DirectoryPath'] ?? p['Path'] ?? '') }) },
+  find_by_name: { name: 'Glob', input: (p) => ({ pattern: String(p['Pattern'] ?? '') }) },
+  grep_search: { name: 'Grep', input: (p) => ({ pattern: String(p['Query'] ?? '') }) },
+  write_to_file: { name: 'Write', input: (p) => ({ file_path: String(p['TargetFile'] ?? '') }) },
+  replace_file_content: { name: 'Edit', input: (p) => ({ file_path: String(p['TargetFile'] ?? '') }) },
+  multi_replace_file_content: { name: 'Edit', input: (p) => ({ file_path: String(p['TargetFile'] ?? '') }) },
+  search_web: { name: 'WebSearch', input: (p) => ({ query: String(p['query'] ?? p['Query'] ?? '') }) },
+  read_url_content: { name: 'WebFetch', input: (p) => ({ url: String(p['Url'] ?? p['url'] ?? '') }) },
+}
+/** agy's bookkeeping and sub-agent tools: never shown, and the agent is told not to rely on them. */
+const AGY_QUIET = new Set(['call_mcp_tool', 'finish', 'wait', 'wait_5_seconds', 'command_status', 'manage_task', 'ask_permission', 'ask_custom_permission', 'list_resources', 'read_resource', 'list_permissions'])
+
+export function antigravityRules(turn: Pick<CliTurn, 'workDir' | 'folder' | 'access'>): string {
+  const { cwd, extra } = engineFolders(turn)
+  return [
+    `- You work in ${cwd}${extra.length > 0 ? ` and may also use ${extra.join(', ')}` : ''}.`,
+    '- The agent tools are the MCP server named "agent" (call_mcp_tool with ServerName "agent"): memory, tasks, browser, apps, delegate and the rest. List them first if you do not know a tool name, then call them. Prefer them for anything the person asked about their own data.',
+    turn.access === 'free'
+      ? '- The person chose Run without asking: your own shell and file tools run with full access on this computer.'
+      : '- Run commands and change files with the agent tools (shell_run, files_write, files_move), which ask the person when their settings say so.',
+    '- Do not start sub-agents, schedules or background tasks of your own: helpers are the agent tool delegate, and they run to the end and report back.',
+  ].join('\n')
+}
+
+async function runAntigravity(turn: CliTurn): Promise<CliResult> {
+  const program = turn.program ?? findAgy('')
+  if (program === null) return { sessionId: turn.sessionId, text: '', error: 'Gemini (Antigravity) is not installed on this computer. Install agy from antigravity.google/cli, then sign in under Settings > AI.' }
+  const { cwd, extra } = engineFolders(turn)
+  // agy has no flag for an MCP server: it reads <workspace>/.agents/mcp_config.json. The engine runs in the chat's own
+  // private folder (never a project's, so nothing is written into a person's repo) and the project's folder is added.
+  const root = turn.workDir
+  const dir = join(root, '.agents')
+  mkdirSync(dir, { recursive: true })
+  const configFile = join(dir, 'mcp_config.json')
+  writeFileSync(configFile, JSON.stringify({ mcpServers: { agent: { serverUrl: turn.mcp.url, headers: { Authorization: `Bearer ${turn.mcp.token}` }, timeoutSeconds: 6 * 60 * 60 } } }), { mode: 0o600 })
+  try { chmodSync(configFile, 0o600) } catch { /* best effort */ }
+  const dirs = [...(cwd === root ? [] : [cwd]), ...extra.filter((d) => d !== root)]
+  const model = antigravityModel(turn.model)
+  const args = [
+    '-p=',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    ...(model === '' ? [] : ['--model', model]),
+    ...(turn.sessionId === null ? [] : ['--conversation', turn.sessionId]),
+    ...dirs.flatMap((d) => ['--add-dir', d]),
+    ...(turn.access === 'free' ? ['--dangerously-skip-permissions'] : []),
+  ]
+  const first = `${turn.system}\n\n${CLI_RULES}\n${antigravityRules(turn)}\n\n---\n\n${turn.prompt}${
+    turn.images.length === 0 ? '' : `\n\nPictures attached (open them with view_file): ${turn.images.join(', ')}`
+  }`
+  const child = spawn(program, args, { cwd: root, env: engineEnv({}, turn.home), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  const send = (text: string): void => {
+    if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify({ event: 'user', message: { content: text } })}\n`)
+  }
+  let sessionId = turn.sessionId
+  let lastSaid = ''
+  let finalText = ''
+  let failure: string | undefined
+  let stderr = ''
+  const stepText = new Map<number, string>()
+  const pending = new Map<number, { id: string; name: string; input: JsonObject }>()
+  const mail = turn.messages
+  const withEngine: TurnMessage[] = []
+  const onAbort = (): void => { child.kill() }
+  turn.signal.addEventListener('abort', onAbort, { once: true })
+  child.stderr.on('data', (chunk: Buffer) => { if (stderr.length < 8000) stderr += chunk.toString('utf8') })
+
+  const done = new Promise<void>((resolve) => {
+    child.once('error', (error) => { failure = error.message; resolve() })
+    child.once('close', () => resolve())
+  })
+  const handle = async (m: Record<string, unknown>): Promise<void> => {
+    const ev = m['event']
+    if (ev === 'init') {
+      const id = String(m['conversation_id'] ?? '')
+      if (id !== '') { sessionNamed(turn, sessionId, id); sessionId = id }
+    } else if (ev === 'step_update') {
+      const s = (m['step_update'] ?? {}) as Record<string, unknown>
+      const id = String(s['conversation_id'] ?? '')
+      if (id !== '' && id !== sessionId) { sessionNamed(turn, sessionId, id); sessionId = id }
+      const index = Number(s['step_index'] ?? -1)
+      if (s['step_type'] === 'agent_response') {
+        if (typeof s['text_delta'] === 'string') stepText.set(index, (stepText.get(index) ?? '') + s['text_delta'])
+        if (s['state'] === 'DONE') {
+          const said = (stepText.get(index) ?? '').trim()
+          stepText.delete(index)
+          if (said !== '') { lastSaid = said; await turn.onEvent({ type: 'said', text: said }) }
+        }
+      } else if (s['step_type'] === 'tool') {
+        const tool = String(s['tool_name'] ?? '')
+        const info = (s['tool_info'] ?? {}) as { parameters?: Record<string, unknown>; output?: unknown }
+        const shown = AGY_TOOL_NAMES[tool]
+        if (AGY_QUIET.has(tool)) return
+        const name = shown?.name ?? tool
+        const input = shown?.input(info.parameters ?? {}) ?? {}
+        const call = pending.get(index) ?? { id: `agy-${index}`, name, input }
+        if (s['state'] === 'ACTIVE' && !pending.has(index)) {
+          pending.set(index, call)
+          await turn.onEvent({ type: 'tool_started', call: { t: 'call', id: call.id, name, input } })
+        } else if (s['state'] === 'DONE') {
+          if (!pending.has(index)) await turn.onEvent({ type: 'tool_started', call: { t: 'call', id: call.id, name, input } })
+          pending.delete(index)
+          const output = typeof info.output === 'string' ? info.output : ''
+          await turn.onEvent({ type: 'tool_finished', call: { t: 'call', id: call.id, name, input }, result: output.slice(-4000), isError: /^Command exited with code [1-9]/.test(output) })
+        }
+      }
+    } else if (ev === 'result') {
+      const r = (m['result'] ?? {}) as Record<string, unknown>
+      finalText = typeof r['response'] === 'string' ? r['response'] : ''
+      failure = undefined
+      if (r['status'] !== 'SUCCESS') failure = String(r['error'] ?? r['status'] ?? 'error') + (stderr === '' ? '' : `\n${stderr}`)
+      // A message that arrived meanwhile is the next turn of this same process; otherwise the input closes and agy ends.
+      const notes = failure === undefined ? (mail?.take() ?? []) : []
+      if (notes.length > 0) { withEngine.push(...notes); send(notes.map((n) => n.text).join('\n\n')) }
+      else child.stdin.end()
+    }
+  }
+
+  let buffer = ''
+  child.stdout.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString('utf8')
+    let at: number
+    while ((at = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, at).trim()
+      buffer = buffer.slice(at + 1)
+      if (line === '') continue
+      try { queue = queue.then(() => handle(JSON.parse(line) as Record<string, unknown>)).catch(() => undefined) } catch { /* not JSON */ }
+    }
+  })
+  let queue: Promise<void> = Promise.resolve()
+  send(first)
+  try {
+    await done
+    await queue
+  } finally {
+    turn.signal.removeEventListener('abort', onAbort)
+    if (child.exitCode === null) child.kill()
+  }
+  if (turn.signal.aborted) return { sessionId, text: lastSaid }
+  if (failure === undefined && finalText === '' && lastSaid === '' && stderr !== '') failure = stderr
+  if (failure !== undefined) return { sessionId, text: lastSaid, error: explainCliFailure('antigravity', failure) }
+  if (withEngine.length > 0) mail?.read(withEngine.splice(0).map((note) => note.id))
+  if (finalText.trim() !== '' && finalText.trim() !== lastSaid) await turn.onEvent({ type: 'said', text: finalText.trim() })
+  return { sessionId, text: finalText || lastSaid }
+}
+
 export interface PlanModel {
   id: string
   label: string
@@ -647,6 +870,16 @@ export async function planModels(cli: CliId, program: string | null, workDir: st
     } catch {
       return []
     }
+  }
+  if (cli === 'antigravity') {
+    const families = antigravityFamilies()
+    const fallback = parseAntigravityModels(families.map((f) => `gemini-4-${f}-${AGY_DEFAULT_EFFORT[f] ?? 'medium'}`).join('\n'), families)
+    if (program === null) return fallback
+    const text = await new Promise<string>((resolve) =>
+      execFile(program, ['models'], { timeout: 30_000, windowsHide: true, env: engineEnv({}, account) }, (_error, stdout) => resolve(String(stdout ?? ''))),
+    )
+    const listed = parseAntigravityModels(text, families)
+    return listed.length > 0 ? listed : fallback
   }
   const abort = new AbortController()
   // A prompt that never sends anything: the engine starts, reports what it offers, and is stopped.

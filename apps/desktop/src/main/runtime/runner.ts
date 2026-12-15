@@ -2031,7 +2031,7 @@ export class Runner {
       latestUserText: text,
       role,
       ...(routineName === undefined ? {} : { routineName }),
-      helperModel: cli === 'codex' ? 'Codex' : 'Claude',
+      helperModel: cli === 'codex' ? 'Codex' : cli === 'antigravity' ? 'Gemini' : 'Claude',
       helperModels: await this.helperModels(chat),
       liveHelpers: this.helpers?.live() ?? [],
       ...(profile === null ? {} : { profile }),
@@ -2247,7 +2247,8 @@ export class Runner {
   private cliOf(accountId?: string): CliId {
     const account = accountId === undefined ? null : accountById(this.settings.get(), accountId)
     if (account !== null && account.kind !== 'api') return account.kind
-    return this.settings.get().cli === 'codex' ? 'codex' : 'claude'
+    const legacy = this.settings.get().cli
+    return legacy === 'codex' ? 'codex' : legacy === 'antigravity' ? 'antigravity' : 'claude'
   }
 
   async planModels(accountId?: string): Promise<Array<{ id: string; label: string; line: string }>> {
