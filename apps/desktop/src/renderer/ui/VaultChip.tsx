@@ -30,22 +30,14 @@ async function vaultApi(): Promise<AgentApi['vault']> {
   return agent.vault
 }
 
-/** Items read once for every chip on the screen; the Vault changing clears it. */
-let itemsOnce: Promise<VaultItemMeta[]> | null = null
+/** Share metadata only while the request is in flight. Sync can add items while the chat is open. */
+let pendingItems: Promise<VaultItemMeta[]> | null = null
 
-async function readItems(): Promise<VaultItemMeta[]> {
-  itemsOnce ??= vaultApi()
+function readItems(): Promise<VaultItemMeta[]> {
+  pendingItems ??= vaultApi()
     .then((vault) => vault.list())
-    .catch((): VaultItemMeta[] => {
-      itemsOnce = null
-      return []
-    })
-  return itemsOnce
-}
-
-/** Forget the items that were read: the Vault changed, or a test wants a clean slate. */
-export function forgetVaultChips(): void {
-  itemsOnce = null
+    .finally(() => { pendingItems = null })
+  return pendingItems
 }
 
 /** The pure half, re-exported so a caller that has the chip can also read and name a ref (renderer/lib/vaultChip.ts). */
@@ -128,23 +120,26 @@ export function VaultChip({ itemRef, field = null, text, label }: VaultChipProps
   }, [item, field])
 
   const reveal = useCallback(async (): Promise<void> => {
-    if (item === null) {
-      setNote(`There is no vault item "${itemRef}" any more.`)
-      return
-    }
-    if (item === undefined || busy) return
+    if (busy) return
     setBusy(true)
     setNote('')
     try {
+      const current = vaultItemFor(await readItems(), token)
+      if (!alive.current) return
+      setItem(current)
+      if (current === null) {
+        setNote(`Couldn’t find “${itemRef}” in the Vault on this device.`)
+        return
+      }
       const vault = await vaultApi()
-      const shown = await vault.reveal(item.id, field ?? '')
+      const shown = await vault.reveal(current.id, field ?? '')
       if (alive.current) setValue(shown)
     } catch (cause) {
       if (alive.current) setNote(cause instanceof Error ? cause.message : 'Could not show it.')
     } finally {
       if (alive.current) setBusy(false)
     }
-  }, [item, itemRef, field, busy])
+  }, [token, itemRef, field, busy])
 
   // One press shows it; from then on a press only copies, so the value is revealed once.
   const press = (): void => {
@@ -169,7 +164,7 @@ export function VaultChip({ itemRef, field = null, text, label }: VaultChipProps
         type="button"
         className={`vc-chip${value !== null ? ' on' : ''}`}
         onClick={press}
-        disabled={item === undefined}
+        disabled={busy}
         aria-expanded={value !== null}
         aria-label={value === null ? `Show ${name} from the Vault` : `Copy ${name}`}
         title={value === null ? `Show ${name} from the Vault` : `Copy ${name}`}
