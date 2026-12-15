@@ -744,6 +744,8 @@ async function runAntigravity(turn: CliTurn): Promise<CliResult> {
     ...(model === '' ? [] : ['--model', model]),
     ...(turn.sessionId === null ? [] : ['--conversation', turn.sessionId]),
     ...dirs.flatMap((d) => ['--add-dir', d]),
+    // The app's own tools are decided by the app itself (approval cards), so agy must not block them; its own tools follow the access setting.
+    '--settings', JSON.stringify({ permissions: { allow: ['mcp(agent/*)'] } }),
     ...(turn.access === 'free' ? ['--dangerously-skip-permissions'] : []),
   ]
   const first = `${turn.system}\n\n${CLI_RULES}\n${antigravityRules(turn)}\n\n---\n\n${turn.prompt}${
