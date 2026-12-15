@@ -21,7 +21,7 @@ export interface MediaToolDeps {
   /** This node's device id, when Devices is on, so the tool can tell that the person is on their phone. */
   selfId?: () => string
   /** The device the newest message in a chat came from, when Devices is on. */
-  origin?: (chat: string) => Promise<{ deviceId: string; name: string } | null>
+  origin?: (chat: string) => Promise<{ deviceId: string; name: string; canShowMedia?: boolean } | null>
 }
 
 /** What the chat row carries. The renderer draws the card from this and nothing else. */
@@ -35,7 +35,7 @@ export function mediaTools(deps: MediaToolDeps): Tool[] {
       spec: {
         name: 'show_media',
         description:
-          'Show a video, picture or sound from this computer IN THE CHAT, where the person can play it: a card with a real player, and a picture he can click to enlarge. Use it whenever he would have to leave the app to open a file, and instead of telling him a path. The file stays where it is; nothing is copied or sent anywhere. On his phone the card cannot play yet: there, send_file puts it in his downloads.',
+          'Show a video, picture or sound from this computer IN THE CHAT, where the person can play it: a card with a real player, and a picture he can click to enlarge. Use it whenever he would have to leave the app to open a file, and instead of telling him a path. Linked devices with inline playback fetch the shown media on demand. Use send_file for a saved copy.',
         schema: schema(['path'], {
           path: str('The full path of the file on this computer, as files_find or files_list shows it'),
           caption: str('One short line to show under it, optional'),
@@ -73,6 +73,6 @@ export function mediaTools(deps: MediaToolDeps): Tool[] {
 async function awayName(deps: MediaToolDeps, chat: string): Promise<string | null> {
   if (deps.origin === undefined || deps.selfId === undefined) return null
   const origin = await deps.origin(chat)
-  if (origin === null || origin.deviceId === deps.selfId()) return null
+  if (origin === null || origin.deviceId === deps.selfId() || origin.canShowMedia === true) return null
   return origin.name === '' ? 'phone' : origin.name
 }
