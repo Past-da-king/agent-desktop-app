@@ -25,6 +25,7 @@ export function originFrom(deviceId: string, facts: DeviceFacts): MessageOrigin 
     screenWidth: facts.screen.width,
     canOpenLinks: facts.canOpenLinks,
     canReceiveFiles: facts.canReceiveFiles,
+    ...(facts.canShowMedia === true ? { canShowMedia: true } : {}),
   }
 }
 
