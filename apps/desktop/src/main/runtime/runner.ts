@@ -799,39 +799,33 @@ export class Runner {
   private async afterTake(line: ChatLine, rowId: string, take: string, caption: string, attachments: Attachment[]): Promise<void> {
     const takes = this.takes
     if (takes === null) return
-    const settled = await takes.settled(take, undefined, caption).catch(() => null)
+    const settled = await takes.settled(take, Infinity, caption)
     const clean = settled?.clean === true
     const said = (settled?.text ?? caption).trim() === '' ? caption : (settled?.text ?? caption)
-    await this.refineDictated(take, said, clean).catch(() => undefined)
     if (this.disposing) return
-    const forAgent = settled?.note ? `${said}\n(${settled.note})` : said
-    if (line.running) {
-      await this.patchMeta(rowId, QUEUED)
-      const prepared = await prepareMessage(forAgent, attachments)
-      await this.handToRun(line, rowId, prepared.text, prepared.images)
-      return
-    }
-    const prepared = await prepareMessage(forAgent, attachments)
-    // Files and all, like a typed message: the brain holding the main chat answers it (8 Dec 2026: one with a file was
-    // answered here and moved the main chat to this brain). Never handed over here, after a restart either.
-    const to = await this.elsewhere(line.chat)
-    if (to !== null && this.mainRoute !== null) {
-      await this.patchMeta(rowId, { delivered: '', answeredOn: to })
-      await this.mainRoute.post(to, rowId, prepared.text, attachments)
-      return
-    }
+    const audio = await takes.audioAttachment(take)
+    if (audio === null) return
+    const files = [...attachments.filter((file) => file.path !== audio.path), audio]
+    this.allowFiles([audio.path])
+    await this.refineDictated(take, said, clean, line.chat, files)
+    if (this.disposing) return
+    const note = clean ? 'transcript from full audio' : settled?.note
+    const prepared = await prepareMessage(note ? `${said}\n(${note})` : said, files)
+    if (line.running) await this.patchMeta(rowId, QUEUED)
+    // Keep this turn on the computer with the immutable source recording.
     if (!line.running) line.goal = said
     await this.handToRun(line, rowId, prepared.text, prepared.images)
   }
 
   /** The row of a dictated message becomes `text`, in place; `clean` false marks the take failed (Retry). */
-  async refineDictated(take: string, text: string, clean: boolean, chat: string | null = null): Promise<void> {
+  async refineDictated(take: string, text: string, clean: boolean, chat: string | null = null, attachments?: Attachment[]): Promise<void> {
     const rowId = this.takeRows.get(take) ?? (await this.rowOfTake(take, chat ?? MAIN_CHAT))
     if (rowId === null) return
     const row = await this.store.get('chat_item', rowId)
     if (row === null) return
     const meta = parseMeta(row.meta)
     meta['dictation'] = { id: take, pending: false, ...(clean ? { final: true } : { failed: true }) }
+    if (attachments !== undefined) meta['attachments'] = attachments as unknown as JsonObject[]
     await this.store.upsert('chat_item', { id: row.id, kind: row.kind, text: text === '' ? row.text : text, meta: JSON.stringify(meta) })
     this.emitFor(chatOf(row), { type: 'chat_changed' })
   }
@@ -1293,7 +1287,21 @@ export class Runner {
     }
 
     if (changed) this.emit({ type: 'chat_changed' })
-    for (const [chat, rows] of undelivered) this.redeliver(chat, rows)
+    for (const [chat, rows] of undelivered) {
+      const typed: ChatItem[] = []
+      for (const row of rows) {
+        const meta = parseMeta(row.meta)
+        const dictation = meta['dictation'] as { id?: unknown } | undefined
+        if (typeof dictation?.id !== 'string' || this.takes === null) {
+          typed.push(row)
+          continue
+        }
+        this.takeRows.set(dictation.id, row.id)
+        const attachments = Array.isArray(meta['attachments']) ? meta['attachments'] as unknown as Attachment[] : []
+        void this.afterTake(this.line(chat), row.id, dictation.id, row.text, attachments)
+      }
+      if (typed.length > 0) this.redeliver(chat, typed)
+    }
   }
 
   /** Is this message of his already in its chat's transcript (handed over before the app closed)? */

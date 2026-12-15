@@ -35,7 +35,7 @@ export interface DraftsState {
   setText(chat: string, text: string): void
   setFiles(chat: string, files: Attachment[]): void
   /** A dictation's words after what is there. True only when they were read back from storage. */
-  addWords(chat: string, words: string, recording?: string): boolean
+  addWords(chat: string, words: string, recording?: string, audio?: Attachment): boolean
   /** This recording's words are already in a draft. */
   applied(recording: string): boolean
   /** The box empties now; storage keeps the message until `accepted`. */
@@ -137,12 +137,13 @@ export function createDrafts(storage: DraftStorage | null, flush: () => void = (
       set((state) => ({ files: { ...state.files, [chat]: list } }))
     },
     applied: (recording) => appliedIds.includes(recording),
-    addWords: (chat, words, recording) => {
+    addWords: (chat, words, recording, audio) => {
       const clean = words.trim()
       if (clean === '') return false
       if (recording !== undefined && appliedIds.includes(recording)) return true
       const next = joinDraft(get().texts[chat] ?? '', clean)
-      if (!persist(chat, next, get().files[chat] ?? [])) return false
+      const files = [...(get().files[chat] ?? []), ...(audio === undefined ? [] : [audio])]
+      if (!persist(chat, next, files)) return false
       let held = false
       try {
         held = draftHolds(storage?.getItem(TEXT_KEY + chat) ?? '', clean)
@@ -158,7 +159,7 @@ export function createDrafts(storage: DraftStorage | null, flush: () => void = (
           // The words are in the draft; only the guard against adding them twice is short of a row.
         }
       }
-      set((state) => ({ texts: { ...state.texts, [chat]: next }, added: { ...state.added, [chat]: (state.added[chat] ?? 0) + 1 } }))
+      set((state) => ({ texts: { ...state.texts, [chat]: next }, files: { ...state.files, [chat]: files }, added: { ...state.added, [chat]: (state.added[chat] ?? 0) + 1 } }))
       return true
     },
     sending: (chat) => {

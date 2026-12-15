@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startFakeAi, type FakeAi } from '../../../packages/core/test/fake-ai'
 import { sleep, waitFor } from '../../../packages/core/test/helpers'
 import { FAILED_NOTE } from '../src/main/dictation/pending'
+import { Recordings } from '../src/main/recordings/store'
 import { Secrets } from '../src/main/secrets'
 import { SettingsStore } from '../src/main/settings'
 import { FileKeyCipher } from '../src/headless/file-cipher'
@@ -83,6 +84,47 @@ describe('agent-node instant send', () => {
     expect(prompt).not.toContain('construction head')
   })
 
+  it('resumes a 38-second upload and attaches every sample after retrying a short transcript', async () => {
+    fake = await startFakeAi(() => ({ text: 'Done.' }))
+    const audio = Uint8Array.from({ length: 38 * 32_000 }, (_, i) => i % 251)
+    const caption = 'I began describing the whole recording, including the words at the end.'
+    const transcript = 'I began describing the whole recording. These are the words at the end, after the interrupted upload.'
+    const transcribe = vi.spyOn(VoiceService.prototype, 'transcribe')
+      .mockResolvedValueOnce({ ok: true, text: 'I began' })
+      .mockResolvedValueOnce({ ok: true, text: transcript })
+    const dir = dataDir()
+    const runtime = await boot(dir)
+    const id = '20261215-140001'
+    const recordings = new Recordings({ root: join(dir, 'voice-notes', 'recordings') })
+    const recordingId = await recordings.fromDevice({
+      stamp: id, deviceId: 'paired-phone', deviceName: 'Phone', startedAt: Date.now(),
+      durationMs: 38_000, text: caption, state: 'done', chat: MAIN_CHAT,
+    })
+    await call(runtime, CHANNELS.chat.send, caption, [], MAIN_CHAT, { dictation: { id, pending: true } })
+    const start = () => call(runtime, CHANNELS.voice.takeStart, { id, chat: MAIN_CHAT, caption, bytes: audio.length })
+    await start()
+    const cut = 256 * 1024
+    await call(runtime, CHANNELS.voice.takeChunk, { id, offset: 0, audio: audio.slice(0, cut) })
+    expect(await call(runtime, CHANNELS.voice.takeEnd, { id, bytes: audio.length })).toMatchObject({ ok: false, received: cut })
+    expect(fake.requests).toHaveLength(0)
+    expect(await start()).toMatchObject({ ok: true, received: cut })
+    for (let at = cut; at < audio.length; at += cut) {
+      await call(runtime, CHANNELS.voice.takeChunk, { id, offset: at, audio: audio.slice(at, at + cut) })
+    }
+    expect(await call(runtime, CHANNELS.voice.takeEnd, { id, bytes: audio.length })).toMatchObject({ ok: true })
+    await waitFor(() => fake!.requests.length > 0, 10_000)
+    const row = await userRow(runtime)
+    expect(row.text).toBe(transcript)
+    const [file] = JSON.parse(row.meta).attachments
+    expect(file).toMatchObject({ mime: 'audio/wav', durationMs: 38_000, size: audio.length + 44 })
+    expect(readFileSync(file.path).subarray(44).equals(Buffer.from(audio))).toBe(true)
+    expect(await recordings.get(recordingId)).toMatchObject({ audioExists: true, audioPath: file.path, durationSeconds: 38 })
+    expect(await recordings.list()).toEqual([expect.objectContaining({ id: recordingId, audioPath: file.path })])
+    expect(transcribe.mock.calls.map(([pcm]) => pcm.equals(Buffer.from(audio)))).toEqual([true, true])
+    expect(JSON.stringify(fake.requests)).toContain('transcript from full audio')
+    expect(JSON.stringify(fake.requests)).toContain(file.path)
+  })
+
   it('a failed pass gives the agent the caption plus the note, and the row says Sent as heard', async () => {
     fake = await startFakeAi(() => ({ text: 'Done.' }))
     vi.spyOn(VoiceService.prototype, 'transcribe').mockResolvedValue({ ok: false, error: 'quota' })
@@ -91,6 +133,8 @@ describe('agent-node instant send', () => {
     await call(runtime, CHANNELS.voice.takeAudio, { id: 'take-b', chat: MAIN_CHAT, caption: 'the live caption', audio: pcm() })
     await waitFor(() => fake!.requests.length > 0, 15_000)
     expect(JSON.stringify(fake.requests)).toContain(FAILED_NOTE)
+    const [file] = JSON.parse((await userRow(runtime)).meta).attachments
+    expect(readFileSync(file.path).subarray(44)).toEqual(Buffer.from(pcm()))
     expect(JSON.parse((await userRow(runtime)).meta).dictation).toEqual({ id: 'take-b', pending: false, failed: true })
   })
 
@@ -101,7 +145,7 @@ describe('agent-node instant send', () => {
     const first = await boot(dir)
     await call(first, CHANNELS.chat.send, 'half heard', [], MAIN_CHAT, { dictation: { id: 'take-c', pending: true, caption: 'half heard' } })
     await call(first, CHANNELS.voice.takeAudio, { id: 'take-c', chat: MAIN_CHAT, caption: 'half heard', audio: pcm() })
-    expect(readdirSync(join(dir, 'voice-notes', 'pending-takes')).sort()).toEqual(['take-c.json', 'take-c.pcm'])
+    expect(readdirSync(join(dir, 'voice-notes', 'pending-takes'))).toEqual(expect.arrayContaining(['take-c.json', 'take-c.pcm']))
     // The first runtime must finish persisting its running state before it is stopped and a second resumes it.
     await waitFor(() => readFileSync(join(dir, 'voice-notes', 'pending-takes', 'take-c.json'), 'utf8').includes('"state":"running"'), 5_000)
     await closers.pop()!()

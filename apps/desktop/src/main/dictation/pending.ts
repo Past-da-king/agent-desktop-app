@@ -15,6 +15,9 @@
 import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 
+import type { Attachment } from '@agent/core'
+import { wavHeader, writeAtomic } from '../recordings/store'
+
 import type { BatchResult } from './controller'
 
 export type TakeState = 'uploading' | 'queued' | 'running' | 'done' | 'failed'
@@ -204,18 +207,13 @@ export class PendingTakes {
     const record = await this.load(id)
     if (record === null) throw new Error('That take was not started. Start it again.')
     const received = (await this.size(id)) ?? 0
-    const expected = bytes ?? record.bytes ?? null
+    const expected = record.bytes ?? bytes ?? null
+    if (bytes !== undefined && expected !== bytes) return { state: record.state, received, expected, complete: false }
     if (record.state === 'done') return { state: 'done', received, expected, complete: true }
-    if (expected !== null && received < expected) return { state: record.state, received, expected, complete: false }
-    if (expected !== null && received > expected) {
-      // More than was promised (a piece sent twice and written beyond): keep exactly the take.
-      const handle = await fsp.open(this.pcmFile(id), 'r+')
-      try {
-        await handle.truncate(expected)
-      } finally {
-        await handle.close()
-      }
+    if (received === 0 || received % 2 !== 0 || (expected !== null && received !== expected)) {
+      return { state: record.state, received, expected, complete: false }
     }
+    if (record.state === 'queued' || record.state === 'running') return { state: record.state, received, expected, complete: true }
     record.state = 'queued'
     record.completeAt = (this.deps.now ?? Date.now)()
     if (expected !== null) record.bytes = expected
@@ -255,13 +253,6 @@ export class PendingTakes {
       if (!name.endsWith('.json')) continue
       const record = await this.load(name.slice(0, -5))
       if (record === null) continue
-      if (record.state === 'uploading') {
-        // A device that was cut off mid-take asks again when it is back; one that never came back is cleared away
-        // after a day so nothing is left half-written for ever.
-        const now = (this.deps.now ?? Date.now)()
-        if (now - record.acceptedAt > 86_400_000) await this.drop(record.id)
-        continue
-      }
       if (record.state !== 'queued' && record.state !== 'running') continue
       count += 1
       this.start(record.id)
@@ -290,6 +281,28 @@ export class PendingTakes {
     return this.load(id)
   }
 
+  /** Materialise the acknowledged take as a playable attachment, including on retry or restart. */
+  async audioAttachment(id: string): Promise<Attachment | null> {
+    const record = await this.load(id)
+    if (record === null || record.state === 'uploading') return null
+    const bytes = await this.size(id)
+    if (bytes === null || bytes === 0 || bytes % 2 !== 0 ||
+        (record.bytes !== undefined && bytes !== record.bytes)) return null
+    const path = join(this.deps.dir, `${id}.wav`)
+    const size = bytes + 44
+    if ((await fsp.stat(path).catch(() => null))?.size !== size) {
+      try {
+        const pcm = await fsp.readFile(this.pcmFile(id))
+        if (pcm.length !== bytes) return null
+        await writeAtomic(path, Buffer.concat([wavHeader(bytes), pcm]))
+      } catch (error) {
+        this.deps.log('Recording attachment could not be written', { id, reason: error instanceof Error ? error.message : String(error) })
+        return null
+      }
+    }
+    return { path, name: `Recording ${id}.wav`, mime: 'audio/wav', size, durationMs: bytes / 32 }
+  }
+
   /**
    * What the agent reads for this take: waits for the clean text, at most `capMs` (default: the take's own cap). A take
    * that is already done answers at once; one that failed or timed out answers with the caption and a note.
@@ -304,9 +317,9 @@ export class PendingTakes {
     const fallback = record?.live ?? live
     return new Promise<Settled>((resolve) => {
       const list = this.waiters.get(id) ?? []
-      const timer = setTimeout(() => finish({ id, text: fallback, clean: false, note: FAILED_NOTE }), cap)
+      const timer = cap === Infinity ? undefined : setTimeout(() => finish({ id, text: fallback, clean: false, note: FAILED_NOTE }), cap)
       const finish = (settled: Settled): void => {
-        clearTimeout(timer)
+        if (timer !== undefined) clearTimeout(timer)
         const waiting = this.waiters.get(id) ?? []
         this.waiters.set(id, waiting.filter((fn) => fn !== finish))
         resolve(settled)
@@ -335,12 +348,22 @@ export class PendingTakes {
     let result: BatchResult
     try {
       const pcm = await fsp.readFile(this.pcmFile(id))
+      await this.audioAttachment(id)
       if (this.deps.keepAudio !== undefined && record.audioKept !== true) {
         // Before the pass, so the audio survives whatever the pass does (a failed take keeps it for Retry and for a later run).
         record.audioKept = (await this.deps.keepAudio(pcm, record).catch(() => null)) !== null
         await this.save(record)
       }
-      result = await this.deps.batch(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), { names: record.names ?? [], languages: record.languages ?? [] })
+      const extra = { names: record.names ?? [], languages: record.languages ?? [] }
+      const transcribe = () => this.deps.batch(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), extra)
+      result = await transcribe()
+      const tooShort = (text: string) => text.trim().length < Math.min(pcm.length / 32_000 * 3, record.live.trim().length / 2)
+      if (!result.ok || result.text.trim() === '' || tooShort(result.text)) {
+        this.deps.log('Retrying transcription from complete recording', { id, bytes: pcm.length })
+        const retry = await transcribe()
+        if (retry.ok && retry.text.trim() !== '' && !tooShort(retry.text)) result = retry
+        else if (result.ok && tooShort(result.text)) result = { ok: false, error: 'The full-audio transcript was incomplete.' }
+      }
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : 'Could not transcribe that.' }
     }

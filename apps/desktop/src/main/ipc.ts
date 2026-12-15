@@ -1222,6 +1222,9 @@ function requireAttachments(value: unknown): Attachment[] {
       ...(typeof row['size'] === 'number' && Number.isFinite(row['size'])
         ? { size: row['size'] }
         : {}),
+      ...(row['mime'] === 'audio/wav' && typeof row['durationMs'] === 'number' && Number.isFinite(row['durationMs']) && row['durationMs'] > 0
+        ? { durationMs: row['durationMs'] }
+        : {}),
     }
   })
 }

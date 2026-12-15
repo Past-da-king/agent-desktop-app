@@ -3,10 +3,12 @@
  * key, the clean-up model and the paste helper. `index.ts` only creates it and hands it the shortcut manager.
  */
 import { randomBytes } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 
 import { BrowserWindow, ClipboardItem, app, clipboard, type WebContents } from 'electron'
 
-import type { DictationView } from '@agent/core'
+import type { Attachment, DictationView } from '@agent/core'
 
 import type { HotkeyManager } from '../hotkeys'
 import { cleanSwitchAccelerator } from '../hotkeys'
@@ -15,7 +17,7 @@ import type { SocketFactory, SocketLike } from '../voice/live'
 import { LIVE_URL } from '../voice/gemini'
 import type { VoiceService } from '../voice/service'
 import { applyAliases, EMPTY_VOCABULARY, vocabularyBrief, type Vocabulary } from '../memory/vocabulary'
-import type { RecordingHandle, Recordings } from '../recordings/store'
+import { writeAtomic, type RecordingHandle, type Recordings } from '../recordings/store'
 import { CLEANUP_MODELS, cleanUp } from './cleanup'
 import { DictationController, type BatchResult } from './controller'
 import { createTakeBatch, spellNames as spellNamesShared } from './take-batch'
@@ -255,7 +257,17 @@ export function createDictation(deps: DictationSetupDeps): DictationSetup {
   async function intoWindow(target: BrowserWindow | null, into: 'box' | 'here', chat: string | null, text: string): Promise<'inserted' | 'unconfirmed'> {
     const id = recording?.id ?? `d-${randomBytes(4).toString('hex')}`
     const contents = target !== null && !target.isDestroyed() ? target.webContents : null
-    const result = contents === null ? 'gone' : await box.deliver(contents as unknown as BoxTarget, { id, into, chat, text })
+    let audio: Attachment | undefined
+    if (contents !== null && recording !== null) {
+      await recording.stop()
+      const wav = await fs.readFile(join(recording.dir, 'audio.wav')).catch(() => null)
+      if (wav !== null && wav.length > 44) {
+        const path = join(recording.dir, 'chat-audio.wav')
+        await writeAtomic(path, wav)
+        audio = { path, name: `Recording ${id}.wav`, mime: 'audio/wav', size: wav.length, durationMs: (wav.length - 44) / 32 }
+      }
+    }
+    const result = contents === null ? 'gone' : await box.deliver(contents as unknown as BoxTarget, { id, into, chat, text, ...(audio === undefined ? {} : { recording: audio }) })
     if (result === 'confirmed') {
       await confirmed(contents, recording)
       return 'inserted'
