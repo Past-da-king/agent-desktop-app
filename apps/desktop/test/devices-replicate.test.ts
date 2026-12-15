@@ -104,6 +104,30 @@ describe('replication between nodes', () => {
     await expect(new SyncClient(a.host.url, 'pass-phone', fetch, true).pull(0)).rejects.toMatchObject({ status: 401 })
   })
 
+  it('retries the same advertised bundle after a failed read', async () => {
+    const a = await node('dev_a')
+    const b = await node('dev_b')
+    mesh([a, b])
+    const reads: string[] = []
+    const replicator = new Replicator({
+      store: a.store,
+      selfId: () => a.id,
+      pass: () => a.pass,
+      peers: async () => [target(b)],
+      clientFor: (url, _peer, pass) => new CountingClient(url, pass, fetch, true),
+      waitSeconds: 0,
+      onBundleVersion: async (_peer, version) => {
+        reads.push(version)
+        return reads.length > 1
+      },
+    })
+    a.replicator = replicator
+    await replicator.syncOnce()
+    await replicator.syncOnce()
+    await replicator.syncOnce()
+    expect(reads).toEqual(['bundle-dev_b', 'bundle-dev_b'])
+  })
+
   it('long-polls: a pull waiting on an idle log answers the moment a change lands', async () => {
     const a = await node('dev_a')
     const started = Date.now()

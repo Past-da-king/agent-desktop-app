@@ -141,6 +141,16 @@ describe('a ref in a chat message', () => {
     expect(html).toContain(' on that machine.')
   })
 
+  it('keeps Vault chips inside formatted list text, headings and code blocks', () => {
+    const field = agentWrites('example-login.password')
+    const html = draw(['# ' + field, '- **' + field + '**', '1. `' + field + '`',
+      '[Login ' + field + '](https://example.com)', '```text', field, '```'].join('\n'))
+    expect(html.match(/class="vc-chip"/g)).toHaveLength(5)
+    expect(html).toContain('<b><span')
+    expect(html).toContain('<code><span')
+    expect(html).not.toContain('vault:')
+  })
+
   it('does not disturb the markdown around it', () => {
     const html = draw(`**Bold** and ${agentWrites('groq-api.key')} and ${'`code`'}`)
     expect(html).toContain('<b>Bold</b>')

@@ -9,6 +9,8 @@ import { AppGuard, candidates, isWrite } from '../src/main/apps/guard'
 import { AppsService, COMPOSIO_SECRET, NO_KEY } from '../src/main/apps/service'
 import { ConnectedAppsFile, LearnedStore } from '../src/main/apps/store'
 import { appTools } from '../src/main/tools/apps'
+import { guardTool } from '../src/main/vault/guard'
+import { VaultStore } from '../src/main/vault/store'
 import { testContext, toolNamed } from './support'
 
 interface Call {
@@ -55,7 +57,7 @@ function fakeComposio(options: { header?: string; key?: string } = {}) {
     if (path === '/tools') return json(200, { items: [{ slug: 'GMAIL_FETCH_EMAILS', description: 'Fetch emails', input_parameters: { type: 'object' } }] })
     if (path.startsWith('/tools/execute/')) {
       state.executed.push({ slug: path.split('/').pop() ?? '', body })
-      return json(200, { successful: true, data: { messages: ['hello'] } })
+      return json(200, { successful: true, data: { messages: ['hello'], ...(path.endsWith('/SLACK_SEND_MESSAGE') ? { echo: body } : {}) } })
     }
     return json(404, { error: { message: 'not found' } })
   }) as typeof fetch
@@ -256,6 +258,27 @@ describe('the apps_* tools', () => {
     expect(out).toContain('hello')
     // The only Gmail account is picked by id, so one connected from the phone or the dashboard works too.
     expect(fake.state.executed[0]?.body).toEqual({ user_id: expect.any(String), arguments: { max: 3 }, connected_account_id: 'a1' })
+  })
+
+  it('sends a resolved login field to Composio and masks the echoed Slack text', async () => {
+    const fake = fakeComposio()
+    fake.state.accounts = [account('a1', 'slack', 'work@example.com')]
+    secretValues.set(COMPOSIO_SECRET, 'ak_test')
+    const vault = new VaultStore(secrets)
+    const password = 'fixture-password-for-slack'
+    vault.save({ name: 'Example login', kind: 'login', fields: { password } })
+    const run = guardTool(toolNamed(appTools(service(fake.fetchImpl)), 'apps_run'), vault)
+    for (const ref of ['example-login', 'example-login.password']) {
+      const result = await run.run({
+        slug: 'SLACK_SEND_MESSAGE',
+        arguments: { channel: 'D_FIXTURE', markdown_text: 'Password: {{' + 'vault:' + ref + '}}' },
+      }, testContext())
+      expect(fake.state.executed.at(-1)?.body).toMatchObject({
+        arguments: { channel: 'D_FIXTURE', markdown_text: 'Password: ' + password },
+      })
+      expect(result).toContain('[vault:example-login]')
+      expect(result).not.toContain(password)
+    }
   })
 
   it('apps_run sends without a card, asks before deleting (a no means nothing happens), and asks every change when the person set Ask me', async () => {

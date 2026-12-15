@@ -353,12 +353,16 @@ export function registerBundle(host: DevicesHost, deps: BundleRouteDeps): () => 
   })
 }
 
+/** Fetch a valid bundle. A successful read can still have nothing newer to apply. */
+export async function readBundle(url: string, pass: string, fetchImpl: typeof fetch): Promise<StateBundle | null> {
+  const res = await fetchImpl(`${url.replace(/\/+$/, '')}/v1/bundle`, { headers: { Authorization: `Bearer ${pass}` } })
+  return res.ok ? parseBundle(await res.json()) : null
+}
+
 /** Read a peer's bundle and apply it. False when it could not be read or was not newer. `force` right after pairing. */
 export async function pullBundle(keeper: BundleKeeper, url: string, pass: string, fetchImpl: typeof fetch, force = false): Promise<boolean> {
-  const res = await fetchImpl(`${url.replace(/\/+$/, '')}/v1/bundle`, { headers: { Authorization: `Bearer ${pass}` } })
-  if (!res.ok) return false
-  const parsed = parseBundle(await res.json())
-  return parsed === null ? false : keeper.apply(parsed, force)
+  const bundle = await readBundle(url, pass, fetchImpl)
+  return bundle === null ? false : keeper.apply(bundle, force)
 }
 
 /** Give a peer this node's bundle (with secrets: only brains replicate). True when it took it (it was newer). */

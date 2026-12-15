@@ -20,7 +20,7 @@ import { appClock } from '../clock/app-clock'
 
 import type { DataStore } from '../runtime/data'
 import { rankedBrains, type TurnLeases } from '../runtime/turns'
-import { BundleKeeper, pullBundle, pushBundle, registerBundle, type BundleSources } from './bundle'
+import { BundleKeeper, pullBundle, pushBundle, readBundle, registerBundle, type BundleSources } from './bundle'
 import { DeviceCommands } from './commands'
 import { DeviceToolHub, DeviceToolRunner } from './device-tools'
 import { originFromFacts, originLine, latestOrigin } from './origin'
@@ -148,10 +148,13 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
     },
     ...(deps.onLinkState === undefined ? {} : { onLinkState: deps.onLinkState }),
     ...(deps.onUnreachable === undefined ? {} : { onUnreachable: deps.onUnreachable }),
-    onBundleVersion: (peer, _version, url) => {
+    onBundleVersion: async (peer, _version, url) => {
       const pass = deps.pass()
-      if (pass === null) return
-      void pullBundle(keeper, url, pass, pinnedFetch(peer.fp, 15_000)).catch(() => false)
+      if (pass === null) return false
+      const bundle = await readBundle(url, pass, pinnedFetch(peer.fp, 15_000))
+      if (bundle === null) return false
+      keeper.apply(bundle)
+      return true
     },
     // A peer whose bundle differs from ours may be one that cannot reach us to read it: give it ours. It keeps
     // whichever is newer, so this never undoes a newer change on the other side.

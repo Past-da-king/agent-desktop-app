@@ -14,7 +14,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string }): JSX.Element 
         <CopyButton text={code} label="Copy code" />
       </div>
       <pre>
-        <code>{code}</code>
+        <code>{vaultRuns(code, 'fence')}</code>
       </pre>
     </div>
   )
@@ -28,27 +28,38 @@ function CodeBlock({ code, lang }: { code: string; lang: string }): JSX.Element 
  * ref the agent writes always reads as the item and never as a bare token.
  */
 function inline(text: string, keyPrefix: string, onWikiLink?: (name: string) => void, onLink?: (url: string) => void): ReactNode[] {
-  const spans = splitVaultTokens(text)
-  if (spans.length > 1 || spans[0]?.kind === 'vault') {
-    return spans.map((span, index) =>
-      span.kind === 'vault' ? (
-        <VaultChip key={`${keyPrefix}-v${index}`} itemRef={span.token.ref} field={span.token.field} text={span.token.text} />
-      ) : (
-        <Fragment key={`${keyPrefix}-v${index}`}>{inlineMarkdown(span.text, `${keyPrefix}-v${index}`, onWikiLink, onLink)}</Fragment>
-      ),
-    )
-  }
   return inlineMarkdown(text, keyPrefix, onWikiLink, onLink)
 }
 
+function vaultRuns(text: string, keyPrefix: string): ReactNode[] {
+  return splitVaultTokens(text).map((span, index) =>
+    span.kind === 'vault' ? (
+      <VaultChip key={`${keyPrefix}-v${index}`} itemRef={span.token.ref} field={span.token.field} text={span.token.text} />
+    ) : span.text,
+  )
+}
+
 function inlineMarkdown(text: string, keyPrefix: string, onWikiLink?: (name: string) => void, onLink?: (url: string) => void): ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g)
+  // Hide Vault tokens while parsing delimiters so square-bracket refs can appear in link labels too.
+  const tokens: string[] = []
+  const marker = '\u0000'
+  const marked = splitVaultTokens(text).map((span) => {
+    if (span.kind === 'text') return span.text.replaceAll(marker, marker + marker)
+    return `${marker}${tokens.push(span.token.raw) - 1}${marker}`
+  }).join('')
+  const restore = (value: string): string => value.replace(/\u0000(\d*)\u0000/g, (_, index: string) =>
+    index === '' ? marker : tokens[Number(index)] ?? '',
+  )
+  const parts = marked.split(/(\*\*[^*]+\*\*|`[^`]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g)
   return parts.map((part, index) => {
     const key = `${keyPrefix}-${index}`
     const web = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(part)
     if (web) {
-      const label = web[1] ?? ''
-      const url = web[2] ?? ''
+      const label = restore(web[1] ?? '')
+      const url = restore(web[2] ?? '')
+      if (splitVaultTokens(label + url).some((span) => span.kind === 'vault')) {
+        return <Fragment key={key}>{vaultRuns(restore(part), key)}</Fragment>
+      }
       return onLink ? (
         <button key={key} type="button" className="linkish" title={url} onClick={() => onLink(url)}>
           {label}
@@ -58,14 +69,15 @@ function inlineMarkdown(text: string, keyPrefix: string, onWikiLink?: (name: str
       )
     }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <b key={key}>{part.slice(2, -2)}</b>
+      return <b key={key}>{vaultRuns(restore(part.slice(2, -2)), key)}</b>
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return <code key={key}>{part.slice(1, -1)}</code>
+      return <code key={key}>{vaultRuns(restore(part.slice(1, -1)), key)}</code>
     }
     const link = /^\[\[([^\]]+)\]\]$/.exec(part)
     if (link) {
-      const name = link[1]?.trim() ?? ''
+      const name = restore(link[1]?.trim() ?? '')
+      if (splitVaultTokens(name).some((span) => span.kind === 'vault')) return <Fragment key={key}>{vaultRuns(name, key)}</Fragment>
       if (onWikiLink && name !== '') {
         return (
           <button key={key} type="button" className="linkish" onClick={() => onWikiLink(name)}>
@@ -75,7 +87,7 @@ function inlineMarkdown(text: string, keyPrefix: string, onWikiLink?: (name: str
       }
       return <Fragment key={key}>{name}</Fragment>
     }
-    return <Fragment key={key}>{part}</Fragment>
+    return <Fragment key={key}>{vaultRuns(restore(part), key)}</Fragment>
   })
 }
 
@@ -168,7 +180,7 @@ export function Markdown({
     }
     // A picture on its own line: ![alt](agent-media://f/<token>) or ![alt](https://...), drawn by the media block.
     const picture = /^\s*!\[([^\]]*)\]\(\s*([^)\s]+)\s*\)\s*$/.exec(line)
-    if (picture) {
+    if (picture && !splitVaultTokens(line).some((span) => span.kind === 'vault')) {
       flushAll()
       blocks.push(<MediaBlock key={`pic-${blocks.length}`} kind="image" src={picture[2] ?? ''} name={picture[1] ?? ''} />)
       continue

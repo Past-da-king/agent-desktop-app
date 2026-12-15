@@ -185,8 +185,8 @@ export interface ReplicatorDeps {
   clientFor?: (url: string, peer: PeerTarget, pass: string) => SyncClient
   /** The peers to replicate with. Default: the device rows (brain or hands, not revoked, not us, with addresses). */
   peers?: () => Promise<PeerTarget[]>
-  /** A peer's bundle version changed (or it was seen for the first time): read its bundle. */
-  onBundleVersion?: (peer: PeerTarget, version: string, url: string) => void
+  /** A peer's bundle version changed (or it was seen for the first time): read its bundle and return whether the read succeeded. */
+  onBundleVersion?: (peer: PeerTarget, version: string, url: string) => Promise<boolean>
   /** A peer link went from working to failing or back (Settings, Home and the rail show it). */
   onLinkState?: () => void
   /**
@@ -377,6 +377,7 @@ class PeerLink {
   /** The address that last carried the link, for the one line that says it is back. */
   private lastGoodUrl = ''
   private bundleSeen: string | null = null
+  private bundlePending = false
   /** Rows this link could not take yet, and how many passes have asked for them again. */
   private readonly unsettled = new Map<string, number>()
   /** The client of the long poll in flight: a local change is pushed on it beside the poll instead of cutting it. */
@@ -630,9 +631,13 @@ class PeerLink {
         // did NOT land are the one exception: the cursor stops in front of them so the next pass asks again (11 Dec 2026).
         this.deps.store.setLocalValue(this.key('pull'), String(this.settle(pulled, this.cursorOf('pull'), done.refused)))
         const version = pulled.bundle ?? ''
-        if (version !== '' && version !== this.bundleSeen) {
-          this.bundleSeen = version
-          this.deps.onBundleVersion?.(this.peer, version, url)
+        const readBundle = this.deps.onBundleVersion
+        if (readBundle !== undefined && version !== '' && version !== this.bundleSeen && !this.bundlePending) {
+          this.bundlePending = true
+          void readBundle(this.peer, version, url)
+            .then((read) => { if (read) this.bundleSeen = version })
+            .catch(() => undefined)
+            .finally(() => { this.bundlePending = false })
         }
         this.deps.afterPull?.(this.peer, version, url)
         this.goodUrl = index
