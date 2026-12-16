@@ -916,6 +916,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
       logger.info('Stopping headless node', { stillWorking: working() ? 1 : 0 })
       // Helpers still working stay marked working: the next start ends them and tells their creators (restore).
       helpers.shutdown()
+      antigravityMedia.dispose()
       await browser?.close()
       leases.stop()
       wire.stop()

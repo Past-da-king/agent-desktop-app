@@ -16,6 +16,9 @@
  * Direct Gemini (`transcriptionProvider = 'gemini'`):
  *  - Uses Gemini API only.
  */
+import { editDistance } from '@agent/core'
+
+import { soundKey, soundsLike } from '../dictation/respell'
 import { AntigravityError } from './antigravity'
 import { wavFromPcm, INPUT_RATE } from './gemini'
 
@@ -144,6 +147,126 @@ export function garbledReason(result: GroqResult): string | null {
     const lowConf = (meanLogprob !== null && meanLogprob < -0.45) || result.segments.some((s) => typeof s.no_speech_prob === 'number' && s.no_speech_prob > 0.35)
     if (lowConf) return 'whisper hallucination'
   }
+  return null
+}
+
+/** Common English capitalized words (days, months, brands, platforms) that are NOT mangled contact names. */
+const COMMON_PROPER_NOUNS = new Set([
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+  'google', 'apple', 'microsoft', 'amazon', 'meta', 'openai', 'anthropic', 'claude', 'gemini', 'chatgpt', 'deepseek', 'groq', 'whisper',
+  'android', 'iphone', 'ipad', 'macos', 'windows', 'linux', 'ubuntu', 'docker', 'github', 'gitlab', 'vercel', 'cloudflare', 'tailscale',
+  'slack', 'whatsapp', 'teams', 'zoom', 'linkedin', 'twitter', 'instagram', 'tiktok', 'youtube', 'reddit', 'facebook', 'gmail', 'outlook', 'sharepoint', 'clickup',
+  'english', 'zulu', 'isizulu', 'xhosa', 'afrikaans', 'south', 'africa', 'african', 'durban', 'johannesburg', 'pretoria', 'cape', 'town',
+  'okay', 'yes', 'no', 'yeah', 'hey', 'hello', 'thanks', 'thank', 'please', 'sorry', 'sure', 'right', 'well', 'just', 'like', 'also', 'actually', 'basically', 'maybe', 'probably',
+])
+
+function sharesSubstring(a: string, b: string, minLen: number): boolean {
+  if (a.length < minLen || b.length < minLen) return false
+  for (let i = 0; i <= a.length - minLen; i += 1) {
+    if (b.includes(a.slice(i, i + minLen))) return true
+  }
+  return false
+}
+
+/** Sound key with aspirated consonant digraphs (th/kh/bh/dh) collapsed so Nguni names match English phonetic spellings. */
+function properNounKey(text: string): string {
+  return soundKey(text).replace(/([tkbd])h/g, '$1')
+}
+
+/**
+ * Checks whether Groq Whisper likely mangled a known person, place or company name (from memory/contacts).
+ * Returns a short reason string if a likely name came out garbled, or null when names look clean.
+ */
+export function mangledProperNounReason(result: GroqResult, names: readonly string[]): string | null {
+  const cleanNames = [...new Set(names.map((n) => n.trim()).filter((n) => n.length >= 4))]
+  if (cleanNames.length === 0 || result.text.trim() === '') return null
+
+  const exactKnown = new Set<string>()
+  const knownCandidates: string[] = []
+  const seenCand = new Set<string>()
+  const addCandidate = (value: string): void => {
+    const key = value.toLowerCase()
+    if (value.length < 4 || seenCand.has(key)) return
+    seenCand.add(key)
+    knownCandidates.push(value)
+  }
+
+  for (const name of cleanNames) {
+    exactKnown.add(name.toLowerCase())
+    addCandidate(name)
+    for (const part of name.split(/\s+/)) {
+      const clean = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+      if (clean.length >= 3) exactKnown.add(clean.toLowerCase())
+      if (clean.length >= 5) addCandidate(clean)
+    }
+  }
+
+  const wordMatches = [...result.text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)]
+  const words = wordMatches.map((m) => ({
+    word: m[0],
+    start: m.index ?? 0,
+    end: (m.index ?? 0) + m[0].length,
+  }))
+
+  // 1. Compare 1-word and 2-word spans against known memory/contact names for phonetic/spelling mangling.
+  for (let i = 0; i < words.length; i += 1) {
+    for (let size = 2; size >= 1; size -= 1) {
+      if (i + size > words.length) continue
+      const first = words[i]!
+      const last = words[i + size - 1]!
+      const span = result.text.slice(first.start, last.end)
+      if (!/^[\p{L}\p{N}'’-]+(?:[ \t]+[\p{L}\p{N}'’-]+)*$/u.test(span)) continue
+      const lower = span.toLowerCase()
+      if (exactKnown.has(lower)) continue
+      if (size === 1) {
+        if (!/^\p{Lu}/u.test(first.word)) continue
+        if (/^[A-Z0-9]{2,6}$/.test(first.word)) continue // acronym (PR, API, AI, PDF)
+        if (COMMON_PROPER_NOUNS.has(lower)) continue
+      }
+      const plainHeard = lower.replace(/[^\p{L}\p{N}]/gu, '')
+      const heardKey = properNounKey(span)
+      if (heardKey.length < 4) continue
+
+      for (const name of knownCandidates) {
+        const nameWords = name.split(/\s+/).length
+        if (nameWords > size) continue
+        const plainName = name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+        if (plainHeard === plainName || plainHeard.startsWith(plainName) || plainName.startsWith(plainHeard)) continue
+        if (soundsLike(span, name)) {
+          return `mangled name "${span}" (near ${name})`
+        }
+        if (size === 1 && nameWords === 1 && name.length >= 6 && plainHeard.length >= 5 && Math.abs(plainHeard.length - plainName.length) <= 3) {
+          const nameKey = properNounKey(name)
+          const maxDist = nameKey.length >= 8 ? 3 : 2
+          if (nameKey.length >= 6 && editDistance(heardKey, nameKey, maxDist) <= maxDist) {
+            if (maxDist <= 2 || editDistance(heardKey, nameKey, 2) <= 2 || sharesSubstring(heardKey, nameKey, 3)) {
+              return `mangled name "${span}" (near ${name})`
+            }
+          }
+          // Shared >= 5-char phonetic core catches mangled multi-syllable names (e.g. "Natasha" vs "Mthashana" sharing "tasha").
+          if (nameKey.length >= 7 && heardKey.length >= 6 && sharesSubstring(heardKey, nameKey, 5)) {
+            return `mangled name "${span}" (near ${name})`
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Flag unknown mid-sentence capitalized proper nouns in lower-confidence Whisper segments.
+  for (const seg of result.segments) {
+    if (typeof seg.avg_logprob !== 'number' || seg.avg_logprob >= -0.45) continue
+    const segText = (seg.text ?? '').trim()
+    if (segText === '') continue
+    const midCaps = segText.matchAll(/(?:[a-z][,;]?\s+)([A-Z][a-z]{3,})\b/g)
+    for (const m of midCaps) {
+      const candidate = m[1] ?? ''
+      const lower = candidate.toLowerCase()
+      if (candidate === '' || exactKnown.has(lower) || COMMON_PROPER_NOUNS.has(lower)) continue
+      return `uncertain proper noun "${candidate}" (avg_logprob ${seg.avg_logprob.toFixed(2)})`
+    }
+  }
+
   return null
 }
 
@@ -328,6 +451,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
   const wordCount = result.text.trim() === '' ? 0 : result.text.trim().split(/\s+/).length
   const reason =
     garbledReason(result) ??
+    mangledProperNounReason(result, deps.names ?? []) ??
     (seconds >= 20 && wordCount < seconds / 6 ? 'unexpectedly short for audio duration' : null)
 
   if (reason === null) {

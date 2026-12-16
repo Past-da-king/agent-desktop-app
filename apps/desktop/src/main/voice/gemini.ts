@@ -721,13 +721,13 @@ export async function describeMediaWithGemini(
   const models = [
     ...(options.model !== undefined && options.model.trim() !== '' && !/transcribe/i.test(options.model) ? [options.model.trim()] : []),
     ...(choice.transcribe && !/transcribe/i.test(choice.transcribe) ? [choice.transcribe] : []),
-    'gemini-2.5-flash',
+    'gemini-3.5-flash-lite',
   ].filter((m, idx, arr) => m !== '' && arr.indexOf(m) === idx)
   let uploaded: { uri: string; name: string } | null = null
   const useUpload = mimeType.startsWith('video/') || bytes.length > INLINE_MAX_WAV_BYTES
   if (useUpload) uploaded = await uploadMedia(deps, bytes, mimeType, 'media-describe', options.signal)
   try {
-    let usedModel = models[0] ?? 'gemini-2.5-flash'
+    let usedModel = models[0] ?? 'gemini-3.5-flash-lite'
     const text = await eachModel(models, [404, 429, 503], async (model) => {
       usedModel = model
       const body = await post(

@@ -10,7 +10,10 @@ import { SettingsStore } from '../src/main/settings'
 import { READ_ONLY_TOOLS } from '../src/main/runtime/read-only'
 import { mediaDescribeTool, runMediaDescribe } from '../src/main/tools/media-describe'
 import {
+  ANTIGRAVITY_AUDIO_MODEL,
   ANTIGRAVITY_MEDIA_MODEL,
+  ANTIGRAVITY_VIDEO_MODEL,
+  AntigravityError,
   AntigravityQuota,
   createAntigravityMedia,
   describeMediaWithAntigravity,
@@ -22,7 +25,7 @@ import {
   transcribeWithAntigravity,
   type AgyRunInput,
 } from '../src/main/voice/antigravity'
-import { garbledReason, LONG_AUDIO_SECONDS, routeTranscription, type GroqResult } from '../src/main/voice/groq'
+import { garbledReason, LONG_AUDIO_SECONDS, mangledProperNounReason, routeTranscription, type GroqResult } from '../src/main/voice/groq'
 import { VoiceService } from '../src/main/voice/service'
 import { testContext } from './support'
 
@@ -143,6 +146,9 @@ describe('Antigravity isolated runner, usage logging and quota cooldown', () => 
 
     expect(result.text).toBe('Testing, ngicela ukubuza.')
     expect(result.gloss).toBe('Testing, may I ask.')
+    expect(result.model).toBe(ANTIGRAVITY_AUDIO_MODEL)
+    expect(ANTIGRAVITY_AUDIO_MODEL).toBe('gemini-4-hydrogen-low')
+    expect(ANTIGRAVITY_VIDEO_MODEL).toBe('gemini-4-hydrogen-medium')
     expect(result.model).toBe(ANTIGRAVITY_MEDIA_MODEL)
     expect(result.usage?.totalTokens).toBe(1280)
     expect(seen).toHaveLength(1)
@@ -478,5 +484,137 @@ describe('media_describe tool (video and audio understanding)', () => {
 
     // Also prove describeMediaWithAntigravity rejects cleanly when agy unavailable
     await expect(describeMediaWithAntigravity({ access: () => null, quota: new AntigravityQuota() }, txt, 'audio')).rejects.toThrow(/not installed or signed in/i)
+  })
+})
+
+describe('ACP persistent inline-audio transport and proper-noun mangling detection', () => {
+  it('uses warm ACP inline audio first, logs cached tokens, and falls back to CLI on ACP failure', async () => {
+    const logs: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const acpCalls: string[] = []
+    const cliCalls: string[] = []
+    const quota = new AntigravityQuota()
+    const access = () => ({ program: '/usr/local/bin/agy', env: {}, email: 'u@e.com', plan: 'Google AI Pro' })
+
+    // 1. ACP succeeds directly with inline audio (no CLI spawned)
+    const okRes = await transcribeWithAntigravity(
+      {
+        access,
+        quota,
+        log: (m, f) => void logs.push({ message: m, fields: f }),
+        acp: {
+          transcribeInline: async ({ model, wav }) => {
+            acpCalls.push(`${model}:${wav.length}`)
+            return {
+              response: JSON.stringify({ transcript: 'Ngicela ukubuza uyangizwa yini?', gloss: 'May I ask, can you hear me?' }),
+              usage: { inputTokens: 2900, outputTokens: 200, cacheReadTokens: 9400, totalTokens: 12500 },
+            }
+          },
+          dispose: () => undefined,
+        },
+        runner: async () => {
+          cliCalls.push('cli')
+          return { code: 0, stdout: '{}', stderr: '', timedOut: false }
+        },
+      },
+      SHORT_PCM,
+    )
+    expect(okRes.transport).toBe('acp')
+    expect(okRes.model).toBe('gemini-4-hydrogen-low')
+    expect(okRes.text).toBe('Ngicela ukubuza uyangizwa yini?')
+    expect(acpCalls).toHaveLength(1)
+    expect(cliCalls).toHaveLength(0)
+    expect(logs.some((l) => l.message === 'Antigravity media usage' && l.fields['transport'] === 'acp' && l.fields['cacheReadTokens'] === 9400)).toBe(true)
+
+    // 2. Non-rate-limit ACP failure transparently falls back to CLI
+    const fbRes = await transcribeWithAntigravity(
+      {
+        access,
+        quota,
+        log: (m, f) => void logs.push({ message: m, fields: f }),
+        acp: {
+          transcribeInline: async () => {
+            throw new AntigravityError('ACP pipe broke')
+          },
+          dispose: () => undefined,
+        },
+        runner: async () => {
+          cliCalls.push('cli-fallback')
+          return {
+            code: 0,
+            stdout: JSON.stringify({ status: 'SUCCESS', response: JSON.stringify({ transcript: 'From CLI fallback', gloss: '' }) }),
+            stderr: '',
+            timedOut: false,
+          }
+        },
+      },
+      SHORT_PCM,
+    )
+    expect(fbRes.transport).toBe('cli')
+    expect(fbRes.text).toBe('From CLI fallback')
+    expect(cliCalls).toEqual(['cli-fallback'])
+
+    // 3. ACP rate-limit enters cooldown immediately and does NOT retry via CLI
+    await expect(
+      transcribeWithAntigravity(
+        {
+          access,
+          quota,
+          acp: {
+            transcribeInline: async () => {
+              throw new AntigravityError('429 quota exceeded', { rateLimited: true })
+            },
+            dispose: () => undefined,
+          },
+          runner: async () => {
+            cliCalls.push('should-not-run')
+            return { code: 0, stdout: '{}', stderr: '', timedOut: false }
+          },
+        },
+        SHORT_PCM,
+      ),
+    ).rejects.toMatchObject({ rateLimited: true })
+    expect(quota.isRateLimited()).toBe(true)
+    expect(cliCalls).toEqual(['cli-fallback'])
+  })
+
+  it('catches mangled proper nouns from memory/contacts and re-transcribes via Antigravity', async () => {
+    const names = ['Vuyisani', 'Mthashana', 'Phumzile Motau', 'Siphelele', 'Mokoena', 'Ruan Palvie', 'Northwind']
+
+    // Direct phonetic / spelling near-misses
+    expect(mangledProperNounReason({ ...GOOD_GROQ, text: 'Draft a follow up to Vuisani please.' }, names)).toMatch(/Vuisani.*Vuyisani/)
+    expect(mangledProperNounReason({ ...GOOD_GROQ, text: 'Check the Natasha MoU status.' }, names)).toMatch(/Natasha.*Mthashana/)
+    expect(mangledProperNounReason({ ...GOOD_GROQ, text: 'Send the file to Pumzile today.' }, names)).toMatch(/Pumzile.*Phumzile/)
+    expect(mangledProperNounReason({ ...GOOD_GROQ, text: 'Call Mo Kena this afternoon.' }, names)).toMatch(/Mo Kena.*Mokoena/)
+
+    // Unknown mid-sentence proper noun in lower-confidence segment
+    expect(
+      mangledProperNounReason(
+        {
+          ...GOOD_GROQ,
+          text: 'Ask Fabridge to check the build.',
+          segments: [{ avg_logprob: -0.55, text: 'Ask Fabridge to check the build.' }],
+        },
+        names,
+      ),
+    ).toMatch(/uncertain proper noun "Fabridge"/)
+
+    // Exact known names and ordinary English stay fast on Groq
+    expect(mangledProperNounReason({ ...GOOD_GROQ, text: 'Inform Ruan about PR 42 and send the PDF to Phumzile.' }, names)).toBeNull()
+    expect(mangledProperNounReason({ ...GOOD_GROQ, text: 'This looks great, send it on Monday via Slack.' }, names)).toBeNull()
+
+    // End-to-end router check: Groq mangles "Vuisani" -> smart router re-runs on Antigravity
+    const groqMangled = fakeGroqFetch({ ...GOOD_GROQ, text: 'Can you draft a follow up to Vuisani please.' })
+    const out = await routeTranscription(
+      {
+        provider: 'groq',
+        key: () => 'gsk_test',
+        fetchImpl: groqMangled.fetchImpl,
+        names,
+        antigravity: { available: () => true, transcribe: async () => 'Can you draft a follow up to Vuyisani please.' },
+        gemini: async () => 'from gemini',
+      },
+      SHORT_PCM,
+    )
+    expect(out).toEqual({ text: 'Can you draft a follow up to Vuyisani please.', path: 'antigravity-garbled' })
   })
 })

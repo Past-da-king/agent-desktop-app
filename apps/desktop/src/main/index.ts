@@ -1325,6 +1325,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     homes: () => (cliHost === null ? [] : settings.get().accounts.filter((account) => account.kind === 'antigravity').map((account) => cliHost!.entry('antigravity', account.id))),
     log: (message, fields) => logger.info(message, fields),
   })
+  app.once('will-quit', () => antigravityMedia.dispose())
   const mediaDescribe = {
     antigravity: antigravityMedia,
     geminiDescribe: (bytes: Buffer, mime: string, prompt: string, signal?: AbortSignal) =>
