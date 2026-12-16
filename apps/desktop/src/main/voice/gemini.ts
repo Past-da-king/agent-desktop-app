@@ -644,6 +644,17 @@ export const INLINE_MAX_WAV_BYTES = 12 * 1024 * 1024
 
 /** Upload a recording (resumable upload, then wait until Google has processed it). Throws a GeminiError. */
 async function uploadAudio(deps: GeminiDeps, wav: Buffer, signal?: AbortSignal): Promise<{ uri: string; name: string }> {
+  return uploadMedia(deps, wav, 'audio/wav', 'dictation', signal)
+}
+
+/** Upload a media file (audio or video) via the Gemini Files API and poll until ACTIVE. Throws a GeminiError. */
+export async function uploadMedia(
+  deps: GeminiDeps,
+  bytes: Buffer,
+  mimeType: string,
+  displayName: string,
+  signal?: AbortSignal,
+): Promise<{ uri: string; name: string }> {
   const key = deps.key()
   if (key === null || key.trim() === '') throw new GeminiError(401, 'No key')
   const fetcher = deps.fetchImpl ?? fetch
@@ -664,11 +675,11 @@ async function uploadAudio(deps: GeminiDeps, wav: Buffer, signal?: AbortSignal):
         ...headers,
         'x-goog-upload-protocol': 'resumable',
         'x-goog-upload-command': 'start',
-        'x-goog-upload-header-content-length': String(wav.length),
-        'x-goog-upload-header-content-type': 'audio/wav',
+        'x-goog-upload-header-content-length': String(bytes.length),
+        'x-goog-upload-header-content-type': mimeType,
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ file: { display_name: 'dictation' } }),
+      body: JSON.stringify({ file: { display_name: displayName } }),
       ...(signal === undefined ? {} : { signal }),
     }),
   )
@@ -677,15 +688,15 @@ async function uploadAudio(deps: GeminiDeps, wav: Buffer, signal?: AbortSignal):
   const sent = await guard(() =>
     fetcher(target, {
       method: 'POST',
-      headers: { 'x-goog-upload-offset': '0', 'x-goog-upload-command': 'upload, finalize', 'content-length': String(wav.length) },
-      body: new Blob([wav as unknown as BlobPart]),
+      headers: { 'x-goog-upload-offset': '0', 'x-goog-upload-command': 'upload, finalize', 'content-length': String(bytes.length) },
+      body: new Blob([bytes as unknown as BlobPart]),
       ...(signal === undefined ? {} : { signal }),
     }),
   )
   const sentText = await sent.text().catch(() => '')
   if (!sent.ok) throw new GeminiError(sent.status, errorMessage(sentText))
   let file = fileOf(sentText)
-  for (let wait = 0; file !== null && file.state === 'PROCESSING' && wait < 30; wait += 1) {
+  for (let wait = 0; file !== null && file.state === 'PROCESSING' && wait < 60; wait += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1000))
     if (signal?.aborted === true) throw new GeminiError(-1, 'cancelled')
     const poll = await guard(() => fetcher(`${GEMINI_BASE}/v1beta/${file?.name ?? ''}`, { headers, ...(signal === undefined ? {} : { signal }) }))
@@ -693,6 +704,57 @@ async function uploadAudio(deps: GeminiDeps, wav: Buffer, signal?: AbortSignal):
   }
   if (file === null || file.state === 'FAILED' || file.uri === '') throw new GeminiError(502, 'upload failed')
   return { uri: file.uri, name: file.name }
+}
+
+/**
+ * Fallback media understanding (video or audio) through the Gemini API when Antigravity (`agy`) is unavailable or
+ * rate-limited. Uploads larger files (and all videos) via Files API, then deletes the upload afterwards.
+ */
+export async function describeMediaWithGemini(
+  deps: GeminiDeps,
+  bytes: Buffer,
+  mimeType: string,
+  prompt: string,
+  choice: ModelChoice,
+  options: { model?: string; signal?: AbortSignal } = {},
+): Promise<{ text: string; model: string }> {
+  const models = [
+    ...(options.model !== undefined && options.model.trim() !== '' && !/transcribe/i.test(options.model) ? [options.model.trim()] : []),
+    ...(choice.transcribe && !/transcribe/i.test(choice.transcribe) ? [choice.transcribe] : []),
+    'gemini-2.5-flash',
+  ].filter((m, idx, arr) => m !== '' && arr.indexOf(m) === idx)
+  let uploaded: { uri: string; name: string } | null = null
+  const useUpload = mimeType.startsWith('video/') || bytes.length > INLINE_MAX_WAV_BYTES
+  if (useUpload) uploaded = await uploadMedia(deps, bytes, mimeType, 'media-describe', options.signal)
+  try {
+    let usedModel = models[0] ?? 'gemini-2.5-flash'
+    const text = await eachModel(models, [404, 429, 503], async (model) => {
+      usedModel = model
+      const body = await post(
+        deps,
+        model,
+        {
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: prompt },
+                uploaded === null
+                  ? { inlineData: { mimeType, data: bytes.toString('base64') } }
+                  : { fileData: { mimeType, fileUri: uploaded.uri } },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0 },
+        },
+        options.signal,
+      )
+      return textOf(body)
+    })
+    return { text, model: usedModel }
+  } finally {
+    if (uploaded !== null) void deleteFile(deps, uploaded.name)
+  }
 }
 
 function fileOf(text: string): { uri: string; name: string; state: string } | null {

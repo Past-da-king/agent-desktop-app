@@ -66,6 +66,7 @@ import { calendarTools, type CalendarReader } from '../tools/calendar'
 import { miniAppTools, type MiniAppUi } from '../tools/miniapps'
 import { gitTools, type GitToolDeps } from '../tools/git'
 import { mediaTools, type MediaToolDeps } from '../tools/media'
+import { mediaDescribeTool, type MediaDescribeDeps } from '../tools/media-describe'
 
 export interface ToolsetDeps extends CoreToolDeps {
   /** The live settings. Without them the tools fall back to the defaults (tests, browser preview). */
@@ -125,6 +126,8 @@ export interface ToolsetDeps extends CoreToolDeps {
   miniappUi?: () => MiniAppUi | null
   /** The desktop window's list of files an agent has shown (media/shown.ts): show_media. Absent on a headless node. */
   media?: Omit<MediaToolDeps, 'store'>
+  /** Video and audio understanding (tools/media-describe.ts): media_describe via Antigravity / Gemini API / Groq. */
+  mediaDescribe?: MediaDescribeDeps
   /** Show me how (showme/service.ts): screen_guide, a guided ring on whatever window he is on. Absent on a headless node. */
   showMe?: () => ScreenGuideHost | null
   /** Working in other programs without his mouse, keyboard or focus (agent-cursor/): screen_windows, screen_read, screen_act. */
@@ -349,6 +352,7 @@ function workerTools(deps: ToolsetDeps, final: { tools: Tool[] } = { tools: [] }
     ...(deps.decisions === undefined ? [] : [decideTool(deps.decisions)]), // decide: yes/no, choice and score questions, answered with probabilities
     ...(deps.git === undefined ? [] : gitTools({ ...deps.git, store: deps.store })), // git_status_report, git_autocommit_log
     ...(deps.media === undefined ? [] : mediaTools({ ...deps.media, store: deps.store })), // show_media: play a local file in the chat
+    ...(deps.mediaDescribe === undefined ? [] : [mediaDescribeTool(deps.mediaDescribe)]), // media_describe: watch video / listen to audio
     ...miniAppTools({ store: deps.store, knownTools: () => names, ...(deps.miniappUi === undefined ? {} : { ui: deps.miniappUi }), ...(deps.devices === undefined ? {} : { devices: deps.devices }) }), // miniapp_guide, miniapp_create, miniapp_update, miniapp_list, miniapp_get, miniapp_open, miniapp_pin, miniapp_unpin, miniapp_undo, miniapp_check, miniapp_delete
   ]
   names = new Set(list.map((tool) => tool.spec.name))

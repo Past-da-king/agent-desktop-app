@@ -186,10 +186,11 @@ export interface Settings {
   /** Which Gemini model writes a dictated take down (one pass over the whole audio; see DICTATION_MODELS). */
   dictationModel: string
   /**
-   * Who writes a recording down first: 'groq' (Whisper on Groq with the person's own key, fast; a garbled or non-English
-   * result goes to Gemini) or 'gemini'. Without a Groq key it is Gemini either way.
+   * Who writes a recording down: 'groq' (default smart routing: Whisper on Groq first, then Gemini AI Pro via
+   * Antigravity or Gemini API when garbled, non-English or over 60 s), 'antigravity' (Gemini AI Pro directly,
+   * falling back to Gemini API / Groq on quota), or 'gemini' (Gemini API only).
    */
-  transcriptionProvider: 'groq' | 'gemini'
+  transcriptionProvider: 'groq' | 'antigravity' | 'gemini'
   /** The Groq model for transcription. Empty means the default (whisper-large-v3-turbo). */
   groqModel: string
   /** Speak each finished agent reply aloud with Gemini TTS. */
@@ -1808,6 +1809,8 @@ export interface DictationModelList {
   models: DictationModelOption[]
   /** True when the list came from the key's own model list (GET /v1beta/models). */
   live: boolean
+  /** True when the Antigravity CLI (agy) is installed and signed in on this computer. */
+  antigravityAvailable?: boolean
 }
 
 /**

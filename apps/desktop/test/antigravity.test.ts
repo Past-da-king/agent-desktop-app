@@ -42,6 +42,11 @@ describe('Gemini on Google AI Pro (agy)', () => {
     mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
     writeFileSync(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'), JSON.stringify({ token: 'x', id_token_email: 'a@b.c', tier_display_name: 'Google AI Pro' }))
     expect(antigravityIdentity(dir)).toEqual({ signedIn: true, email: 'a@b.c', plan: 'Google AI Pro' })
+    writeFileSync(
+      join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'),
+      JSON.stringify({ token: { access_token: 'ya29.test', refresh_token: '1//test', token_type: 'Bearer' }, id_token_email: 'a@b.c' }),
+    )
+    expect(antigravityIdentity(dir)).toEqual({ signedIn: true, email: 'a@b.c', plan: '' })
     expect(engineHomeEnv({ cli: 'antigravity', dir, shared: true }, { HOME: '/real' })['HOME']).toBe('/real')
     expect(engineHomeEnv({ cli: 'antigravity', dir, shared: false }, { HOME: '/real' })['HOME']).toBe(dir)
   })

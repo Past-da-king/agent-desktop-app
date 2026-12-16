@@ -297,7 +297,13 @@ export function antigravityIdentity(dir: string): Identity {
   const parsed = readJson(join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'))
   if (parsed === null || typeof parsed !== 'object') return NONE
   const o = parsed as { token?: unknown; id_token_email?: unknown; tier_display_name?: unknown }
-  if (typeof o.token !== 'string' || o.token === '') return NONE
+  const hasStringToken = typeof o.token === 'string' && o.token !== ''
+  const tokenObj = typeof o.token === 'object' && o.token !== null ? (o.token as { access_token?: unknown; refresh_token?: unknown }) : null
+  const hasObjectToken =
+    tokenObj !== null &&
+    ((typeof tokenObj.access_token === 'string' && tokenObj.access_token !== '') ||
+      (typeof tokenObj.refresh_token === 'string' && tokenObj.refresh_token !== ''))
+  if (!hasStringToken && !hasObjectToken) return NONE
   return { signedIn: true, email: typeof o.id_token_email === 'string' ? o.id_token_email : '', plan: typeof o.tier_display_name === 'string' ? o.tier_display_name : '' }
 }
 

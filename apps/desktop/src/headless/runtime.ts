@@ -43,6 +43,7 @@ import { guardTools } from '../main/vault/guard'
 import { VAULT_EVENTS } from '../shared/vault-channels'
 import { registerVoiceIpc } from '../main/voice/ipc'
 import { HelperFeed } from '../main/devices/helper-feed'
+import { createAntigravityMedia } from '../main/voice/antigravity'
 import { VoiceService, transcribeLimitMs } from '../main/voice/service'
 import { createInstantSend, takePiecesOf } from '../main/dictation/instant'
 import { passLimitMs } from '../main/dictation/pending'
@@ -392,7 +393,19 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   // Recordings a linked device's mic makes here are written to disk as they happen (recordings/store.ts).
   const shownMedia = new ShownMedia(join(dir, 'shown-media.json'))
   const media = { show: (path: string) => shownMedia.show(path), selfId: () => devicesState.sync?.selfId() ?? '', origin: (chat: string) => latestOrigin(store, chat) }
+  const antigravityMedia = createAntigravityMedia({
+    homes: () => settings.get().accounts.filter((account) => account.kind === 'antigravity').map((account) => cliHost.entry('antigravity', account.id)),
+    log: (message, fields) => logger.info(message, fields),
+  })
   let voice: VoiceService | null = null
+  const mediaDescribe = {
+    antigravity: antigravityMedia,
+    geminiDescribe: (bytes: Buffer, mime: string, prompt: string, signal?: AbortSignal) =>
+      voice === null ? Promise.resolve(null) : voice.describeMediaWithGemini(bytes, mime, prompt, signal),
+    groqKey: () => vaultGroqKey(vault),
+    groqModel: () => settings.get().groqModel,
+    log: (message: string, fields: Record<string, unknown>) => logger.info(message, fields),
+  }
   const voiceNotes = () => voice
   const recordings = new Recordings({ root: join(dir, 'voice-notes', 'recordings'), log: (message, fields) => logger.info(message, fields) })
   // calendar_events reads the presence calendar cache, started below.
@@ -401,6 +414,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   const workerToolList = guardTools([
     ...browserTools(buildWorkerToolset({
       media,
+      mediaDescribe,
       git: { kv: gitKv, hook: () => gitHook },
         voiceNotes,
       appControl, store, settings, ...browserDep, deviceHub,
@@ -506,6 +520,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   const tools = guardTools(browserTools([
     ...buildToolset({
       media,
+      mediaDescribe,
       voiceNotes,
       cards: { waiting: () => acts.waiting(), answer: (args) => acts.answer(args) },
       git: { kv: gitKv, hook: () => gitHook },
@@ -729,6 +744,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     // The Vault's backup voice keys: when one key runs out of allowance the next note speaks with the next key.
     backupKeys: () => vaultBackupKeys(vault),
     groqKey: () => vaultGroqKey(vault),
+    antigravity: antigravityMedia,
     log: (message, fields) => logger.info(message, fields),
     remoteNoteAudio: (file) => peerNoteAudio(store!, file),
     remoteNoteLive: (file, from) => peerNoteLive(store!, file, from),

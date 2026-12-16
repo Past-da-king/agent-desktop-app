@@ -1,33 +1,59 @@
 /**
- * Groq Whisper first, Gemini when it is garbled (9 Dec 2026).
+ * Smart transcription router: Groq Whisper first (fast), Gemini AI Pro via Antigravity (`agy`) or
+ * Gemini API when the result is garbled, non-English, or long (> 60 s).
  *
- * Groq's whisper-large-v3-turbo wrote a 13 s clip in about 0.7 s and matched Gemini word for word, so every transcription
- * (message box mic, dictation shortcut, recordings, a linked phone's audio: they all share VoiceService.transcribe) asks
- * Groq first when the person has a Groq key of their own. The key is never part of the app: it is read at runtime from
- * the person's Vault (or the GROQ_API_KEY of the environment on a headless node). No key, or Groq failing for any
- * reason, quietly means Gemini, as before.
+ * Every transcription (message box mic, dictation shortcut, recordings, a linked phone's audio:
+ * they all share VoiceService.transcribe) goes through `routeTranscription`.
  *
- * Whisper is shaky on isiZulu and on speech that mixes languages, and it does not know it: it writes plausible nonsense.
- * Its verbose_json answer carries the signals that tell, and `garbledReason` reads them. When it trips, the WHOLE audio
- * goes to the Gemini dictation model instead.
+ * Default (`transcriptionProvider = 'groq'`):
+ *  - Audio > 60 s: routes to Antigravity (`gemini-4-hydrogen-medium`) when signed in and not rate-limited.
+ *  - Audio <= 60 s: tries Groq Whisper first; if garbled, non-English, looping, or Groq fails / no Groq key,
+ *    re-transcribes with Antigravity (falling back to Gemini API when Antigravity is unavailable or rate-limited).
+ *
+ * Direct Antigravity (`transcriptionProvider = 'antigravity'`):
+ *  - Uses Antigravity directly; falls back to Gemini API or Groq if rate-limited or unavailable.
+ *
+ * Direct Gemini (`transcriptionProvider = 'gemini'`):
+ *  - Uses Gemini API only.
  */
+import { AntigravityError } from './antigravity'
 import { wavFromPcm, INPUT_RATE } from './gemini'
 
 export const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
 export const GROQ_DEFAULT_MODEL = 'whisper-large-v3-turbo'
 
-/** Thresholds of the garble check (Ayanda's spec, 9 Dec 2026). */
+/** Audio longer than this routes straight to Gemini AI Pro (Antigravity) in smart routing mode. */
+export const LONG_AUDIO_SECONDS = 60
+
+/** Thresholds of the garble check (Ayanda's spec, 9 Dec 2026, extended 16 Dec 2026). */
 export const GARBLE = {
   meanAvgLogprobBelow: -0.8,
+  segmentAvgLogprobBelow: -0.9,
   compressionRatioAbove: 2.4,
   noSpeechProbAbove: 0.6,
 } as const
 
-/** A Groq call has this long before Gemini takes over; a recording is short and Groq answers in about a second. */
+/** A Groq call has this long before fallback takes over; a recording is short and Groq answers in about a second. */
 export const GROQ_TIMEOUT_MS = 20_000
 
 /** Groq's file upload limit on the free tier is 25 MB; a wav of 16 kHz mono PCM16 is 32 KB a second. */
 const GROQ_MAX_WAV_BYTES = 24 * 1024 * 1024
+
+/** Non-Latin scripts that Whisper hallucinates when it fails on accented or code-switched speech. */
+const NON_LATIN_SCRIPT = /[\u0400-\u04FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/
+
+/** Same 1-to-3-word phrase repeated 4+ times in a row (classic Whisper hallucination loop). */
+const REPETITION_LOOP = /\b([a-z0-9']+(?:\s+[a-z0-9']+){0,2})(?:[\s,.;:!?]+\1){3,}\b/i
+
+/** Unambiguous isiZulu / Nguni / South African non-English words or Whisper-garbled forms. */
+const NON_ENGLISH_WORDS =
+  /\b(ngicela|ngiyabonga|ngikhuluma|uyangizwa|ngizwa|gizwa|sawubona|yebo|kanjani|kunjani|ngifuna|ngiyazi|uyazi|sizokwenza|khona|manje|kakhulu|kancane|futhi|kodwa|ngoba|ukuze|ukuthi|phela|wena|mina|thina|yini|mfowethu|mzala|eish|hawu|hayi|bheka|hamba|woza|tshela|ukubuza|isizulu|izulu|kugrok|kugroq)\b/i
+
+/** Unambiguous Nguni stem prefixes (zero English false positives). */
+const NGUNI_STEMS = /(?:^|\s)(?:ng[aeiou][a-z]{2,}|uyang[a-z]{2,}|ngiy[a-z]{2,}|sizok[a-z]{2,}|bazok[a-z]{2,}|ukub[a-z]{2,}|ukukh[a-z]{2,}|ukw[a-z]{3,})\b/i
+
+/** Well-known Whisper boilerplate hallucinations on silence or non-English audio. */
+const WHISPER_BOILERPLATE = /^(?:thank you(?: for watching)?|thanks for watching|subtitles by\b.*|amara\.org|mbc news)[.!?\s]*$/i
 
 export interface GroqSegment {
   avg_logprob?: number
@@ -43,7 +69,20 @@ export interface GroqResult {
   segments: GroqSegment[]
 }
 
-export type TranscriptionPath = 'groq' | 'gemini-garbled' | 'gemini-groq-failed' | 'gemini-no-groq-key' | 'gemini-chosen'
+export type TranscriptionPath =
+  | 'groq'
+  | 'gemini-garbled'
+  | 'gemini-groq-failed'
+  | 'gemini-no-groq-key'
+  | 'gemini-chosen'
+  | 'antigravity-chosen'
+  | 'antigravity-garbled'
+  | 'antigravity-long'
+  | 'antigravity-groq-failed'
+  | 'antigravity-no-groq-key'
+  | 'gemini-antigravity-fallback'
+  | 'groq-antigravity-fallback'
+  | 'groq-garbled-fallback'
 
 export class GroqError extends Error {
   readonly status: number
@@ -66,17 +105,24 @@ function isEnglish(language: string): boolean {
 }
 
 /**
- * Why a Groq result cannot be trusted, or null when it can. Garbled when: the text is empty; the mean avg_logprob of the
- * segments is below -0.8; any segment has a compression_ratio above 2.4 (a loop of repeated words); any segment with
- * words has a no_speech_prob above 0.6; or the language heard is not English (isiZulu and mixed speech).
+ * Why a Groq result cannot be trusted, or null when it can. Garbled when:
+ * - the text is empty;
+ * - the language heard is not English (isiZulu and mixed speech);
+ * - the mean avg_logprob of the segments is below -0.8, or any multi-word segment is below -0.9;
+ * - any segment has a compression_ratio above 2.4 (a loop of repeated words);
+ * - any segment with words has a no_speech_prob above 0.6;
+ * - the text contains non-Latin script, a 4x phrase repetition loop, isiZulu/Nguni words or stems,
+ *   a trailing dangling comma fragment, or low-confidence Whisper boilerplate.
  */
 export function garbledReason(result: GroqResult): string | null {
-  if (result.text.trim() === '') return 'empty text'
+  const text = result.text.trim()
+  if (text === '') return 'empty text'
   if (!isEnglish(result.language)) return `language ${result.language.trim() === '' ? 'unknown' : result.language.trim()}`
   const logprobs = result.segments.map((segment) => segment.avg_logprob).filter((value): value is number => typeof value === 'number')
+  let meanLogprob: number | null = null
   if (logprobs.length > 0) {
-    const mean = logprobs.reduce((sum, value) => sum + value, 0) / logprobs.length
-    if (mean < GARBLE.meanAvgLogprobBelow) return `mean avg_logprob ${mean.toFixed(2)}`
+    meanLogprob = logprobs.reduce((sum, value) => sum + value, 0) / logprobs.length
+    if (meanLogprob < GARBLE.meanAvgLogprobBelow) return `mean avg_logprob ${meanLogprob.toFixed(2)}`
   }
   for (const segment of result.segments) {
     if (typeof segment.compression_ratio === 'number' && segment.compression_ratio > GARBLE.compressionRatioAbove) {
@@ -85,22 +131,35 @@ export function garbledReason(result: GroqResult): string | null {
     if (typeof segment.no_speech_prob === 'number' && segment.no_speech_prob > GARBLE.noSpeechProbAbove && (segment.text ?? '').trim() !== '') {
       return `no_speech_prob ${segment.no_speech_prob.toFixed(2)}`
     }
+    const segWords = (segment.text ?? '').trim().split(/\s+/).filter(Boolean).length
+    if (typeof segment.avg_logprob === 'number' && segWords >= 3 && segment.avg_logprob < GARBLE.segmentAvgLogprobBelow) {
+      return `segment avg_logprob ${segment.avg_logprob.toFixed(2)}`
+    }
+  }
+  if (NON_LATIN_SCRIPT.test(text)) return 'non-latin script'
+  if (REPETITION_LOOP.test(text)) return 'repeated phrase loop'
+  if (NON_ENGLISH_WORDS.test(text) || NGUNI_STEMS.test(text)) return 'non-english words detected'
+  if (text.length >= 12 && text.endsWith(',')) return 'trailing comma fragment'
+  if (WHISPER_BOILERPLATE.test(text)) {
+    const lowConf = (meanLogprob !== null && meanLogprob < -0.45) || result.segments.some((s) => typeof s.no_speech_prob === 'number' && s.no_speech_prob > 0.35)
+    if (lowConf) return 'whisper hallucination'
   }
   return null
 }
 
-/** One recording through Groq: whole audio, verbose_json, no language given so Whisper detects it. Throws a GroqError. */
-export async function transcribeWithGroq(
+/** Transcribes a raw encoded audio buffer (wav, mp3, m4a, ogg, etc.) via Groq Whisper. Throws a GroqError. */
+export async function transcribeAudioBufferWithGroq(
   deps: GroqDeps,
-  pcm: Buffer,
+  audio: Buffer,
+  filename: string,
+  mimeType: string,
   options: { model?: string; names?: string[]; signal?: AbortSignal } = {},
 ): Promise<GroqResult> {
   const key = deps.key()
   if (key === null || key.trim() === '') throw new GroqError(401, 'No Groq key')
-  const wav = wavFromPcm(pcm, INPUT_RATE)
-  if (wav.length > GROQ_MAX_WAV_BYTES) throw new GroqError(413, 'Too long for one Groq request')
+  if (audio.length > GROQ_MAX_WAV_BYTES) throw new GroqError(413, 'Too long for one Groq request')
   const form = new FormData()
-  form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'audio.wav')
+  form.append('file', new Blob([new Uint8Array(audio)], { type: mimeType }), filename)
   form.append('model', (options.model ?? '').trim() || GROQ_DEFAULT_MODEL)
   form.append('response_format', 'verbose_json')
   form.append('temperature', '0')
@@ -135,13 +194,32 @@ export async function transcribeWithGroq(
   }
 }
 
+/** One recording (16 kHz mono PCM16) through Groq: whole audio, verbose_json, no language given so Whisper detects it. */
+export async function transcribeWithGroq(
+  deps: GroqDeps,
+  pcm: Buffer,
+  options: { model?: string; names?: string[]; signal?: AbortSignal } = {},
+): Promise<GroqResult> {
+  const wav = wavFromPcm(pcm, INPUT_RATE)
+  return transcribeAudioBufferWithGroq(deps, wav, 'audio.wav', 'audio/wav', options)
+}
+
+export interface AntigravityRouteDep {
+  available: () => boolean
+  transcribe: () => Promise<string>
+}
+
 export interface RouterDeps extends GroqDeps {
-  /** Groq first (true) or Gemini only (false): Settings > Voice > Transcription. */
-  provider: 'groq' | 'gemini'
+  /** 'groq' = smart routing (default), 'antigravity' = Gemini AI Pro directly, 'gemini' = Gemini API only. */
+  provider: 'groq' | 'antigravity' | 'gemini'
   model?: string
   names?: string[]
   /** The caller's own cancel or deadline: when it fires, nothing more is tried. */
   signal?: AbortSignal
+  /** Gemini AI Pro via Antigravity CLI (`agy`), when installed, signed in and not rate-limited. */
+  antigravity?: AntigravityRouteDep
+  /** Whether a Gemini API key is configured for fallback. Defaults to true when omitted. */
+  hasGeminiKey?: () => boolean
   /** The Gemini dictation model over the whole audio, as before. */
   gemini: () => Promise<string>
   /** One log line: which path was used. Never audio, never a key. */
@@ -150,41 +228,124 @@ export interface RouterDeps extends GroqDeps {
 
 /**
  * The router every transcription goes through. Returns the text and the path it came from.
- * Groq is only asked when the person chose it and has a key; a Groq error or a garbled result sends the whole audio to Gemini.
  */
 export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise<{ text: string; path: TranscriptionPath }> {
   const log = (path: TranscriptionPath, fields: Record<string, unknown> = {}): void => deps.log?.('Transcription path', { path, bytes: pcm.length, ...fields })
-  if (deps.provider !== 'groq') {
-    log('gemini-chosen')
-    return { text: await deps.gemini(), path: 'gemini-chosen' }
+  const hasGemini = (): boolean => deps.hasGeminiKey?.() ?? true
+  const hasGroqKey = (): boolean => {
+    const key = deps.key()
+    return key !== null && key.trim() !== ''
   }
-  const key = deps.key()
-  if (key === null || key.trim() === '') {
-    log('gemini-no-groq-key')
-    return { text: await deps.gemini(), path: 'gemini-no-groq-key' }
-  }
-  const started = Date.now()
-  let result: GroqResult | null = null
-  try {
+
+  const callGroq = async (): Promise<GroqResult> => {
     const timeout = AbortSignal.timeout(GROQ_TIMEOUT_MS)
     const signal = deps.signal === undefined ? timeout : AbortSignal.any([deps.signal, timeout])
-    result = await transcribeWithGroq(deps, pcm, {
+    return transcribeWithGroq(deps, pcm, {
       ...(deps.model === undefined ? {} : { model: deps.model }),
       ...(deps.names === undefined ? {} : { names: deps.names }),
       signal,
     })
+  }
+
+  const tryAntigravity = async (
+    path: 'antigravity-chosen' | 'antigravity-garbled' | 'antigravity-long' | 'antigravity-groq-failed' | 'antigravity-no-groq-key',
+    fields: Record<string, unknown> = {},
+  ): Promise<{ ok: true; text: string; path: TranscriptionPath } | { ok: false; rateLimited: boolean; error: unknown }> => {
+    if (deps.antigravity === undefined || !deps.antigravity.available()) {
+      return { ok: false, rateLimited: false, error: new AntigravityError('Antigravity unavailable') }
+    }
+    const started = Date.now()
+    try {
+      const text = await deps.antigravity.transcribe()
+      log(path, { ms: Date.now() - started, ...fields })
+      return { ok: true, text, path }
+    } catch (error) {
+      if (deps.signal?.aborted === true) throw error
+      const rateLimited = error instanceof AntigravityError && error.rateLimited
+      deps.log?.('Antigravity transcription fallback', {
+        path,
+        ms: Date.now() - started,
+        rateLimited,
+        reason: error instanceof Error ? error.message.slice(0, 160) : String(error),
+      })
+      return { ok: false, rateLimited, error }
+    }
+  }
+
+  // ---- Mode 1: Gemini API only ----
+  if (deps.provider === 'gemini') {
+    log('gemini-chosen')
+    return { text: await deps.gemini(), path: 'gemini-chosen' }
+  }
+
+  // ---- Mode 2: Gemini AI Pro (Antigravity) directly, with Gemini API / Groq fallback ----
+  if (deps.provider === 'antigravity') {
+    const attempt = await tryAntigravity('antigravity-chosen')
+    if (attempt.ok) return { text: attempt.text, path: attempt.path }
+    if (hasGemini()) {
+      log('gemini-antigravity-fallback', { rateLimited: attempt.rateLimited })
+      return { text: await deps.gemini(), path: 'gemini-antigravity-fallback' }
+    }
+    if (hasGroqKey()) {
+      const started = Date.now()
+      const groq = await callGroq()
+      log('groq-antigravity-fallback', { ms: Date.now() - started, rateLimited: attempt.rateLimited })
+      return { text: groq.text, path: 'groq-antigravity-fallback' }
+    }
+    throw attempt.error
+  }
+
+  // ---- Mode 3 (DEFAULT): Smart routing (Groq fast first, Antigravity on garbled/non-English/>60s, Gemini API fallback) ----
+  const seconds = pcm.length / (INPUT_RATE * 2)
+
+  // Long audio (> 60 s): route to Antigravity when available; fall through to Groq / Gemini API if it fails or is rate-limited.
+  if (seconds > LONG_AUDIO_SECONDS && deps.antigravity?.available() === true) {
+    const attempt = await tryAntigravity('antigravity-long', { seconds: Math.round(seconds) })
+    if (attempt.ok) return { text: attempt.text, path: attempt.path }
+  }
+
+  if (!hasGroqKey()) {
+    const attempt = await tryAntigravity('antigravity-no-groq-key')
+    if (attempt.ok) return { text: attempt.text, path: attempt.path }
+    log('gemini-no-groq-key')
+    return { text: await deps.gemini(), path: 'gemini-no-groq-key' }
+  }
+
+  const started = Date.now()
+  let result: GroqResult | null = null
+  try {
+    result = await callGroq()
   } catch (error) {
-    // The caller gave up: no Gemini call on top of it.
+    // The caller gave up: no fallback call on top of it.
     if (deps.signal?.aborted === true) throw error
-    log('gemini-groq-failed', { ms: Date.now() - started, status: error instanceof GroqError ? error.status : 'error' })
+    const groqStatus = error instanceof GroqError ? error.status : 'error'
+    const attempt = await tryAntigravity('antigravity-groq-failed', { groqMs: Date.now() - started, status: groqStatus })
+    if (attempt.ok) return { text: attempt.text, path: attempt.path }
+    log('gemini-groq-failed', { ms: Date.now() - started, status: groqStatus })
     return { text: await deps.gemini(), path: 'gemini-groq-failed' }
   }
-  const seconds = pcm.length / (INPUT_RATE * 2)
-  const reason = garbledReason(result) ?? (seconds >= 20 && result.text.split(/\s+/).length < seconds / 6 ? 'unexpectedly short for audio duration' : null)
+
+  const wordCount = result.text.trim() === '' ? 0 : result.text.trim().split(/\s+/).length
+  const reason =
+    garbledReason(result) ??
+    (seconds >= 20 && wordCount < seconds / 6 ? 'unexpectedly short for audio duration' : null)
+
   if (reason === null) {
     log('groq', { ms: Date.now() - started })
     return { text: result.text, path: 'groq' }
   }
-  log('gemini-garbled', { ms: Date.now() - started, reason })
-  return { text: await deps.gemini(), path: 'gemini-garbled' }
+
+  const agy = await tryAntigravity('antigravity-garbled', { groqMs: Date.now() - started, reason })
+  if (agy.ok) return { text: agy.text, path: agy.path }
+
+  if (hasGemini()) {
+    log('gemini-garbled', { ms: Date.now() - started, reason })
+    return { text: await deps.gemini(), path: 'gemini-garbled' }
+  }
+
+  if (result.text.trim() !== '') {
+    log('groq-garbled-fallback', { ms: Date.now() - started, reason })
+    return { text: result.text, path: 'groq-garbled-fallback' }
+  }
+  throw agy.error
 }
