@@ -9,7 +9,9 @@ export function phoneFieldHandler(vault: VaultStore) {
   return (event: unknown, id: unknown, field: unknown, action: unknown, nonce?: unknown, signature?: unknown) => {
     const wire = (event as WireEvent | undefined)?.wire
     const denied = new Error('Vault field unavailable.')
-    if (!wire?.isOpen?.() || wire.origin.platform !== 'android' || !['phone', 'tablet'].includes(wire.origin.kind)) throw denied
+    if (!wire?.isOpen?.()) throw denied
+    const { platform, kind } = wire.origin
+    if ((platform !== 'android' && platform !== 'ios') || (kind !== 'phone' && kind !== 'tablet')) throw denied
     if (typeof id !== 'string' || !/^v_[a-f0-9]{4,24}$/.test(id) || typeof field !== 'string' ||
       (field !== '' && !/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(field)) || (action !== 'reveal' && action !== 'copy')) throw denied
     const target = vault.locate(id, field || undefined)
@@ -24,7 +26,7 @@ export function phoneFieldHandler(vault: VaultStore) {
     if (!target.gated && nonce === undefined && signature === undefined) return read()
     const key = vault.gateKeys().find(k => k.deviceId === wire.deviceId)
     if (!key) return { needsEnrolment: true }
-    const detail = { action, host: 'Android', requester, fields: [target.field], device: key.deviceName }
+    const detail = { action, host: platform === 'ios' ? 'iOS' : 'Android', requester, fields: [target.field], device: key.deviceName }
     if (nonce === undefined && signature === undefined) {
       const pending = challenges.issue({ kind: 'use', itemId: id, itemName: target.name, fields: detail.fields,
         action, host: detail.host, requester, merchant: '', currency: '', amount: '', purpose: '' }, key)
