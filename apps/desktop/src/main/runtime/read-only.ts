@@ -54,6 +54,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'app_actions',
   'recordings_list',
   'recordings_get',
+  'media_describe',
   'calendar_events',
   'decide',
   'git_status_report',

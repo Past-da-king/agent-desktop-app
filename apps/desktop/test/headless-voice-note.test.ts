@@ -76,7 +76,7 @@ it('desktop helper composition supplies the shared voice service', () => {
 it('node main and helper expose safe media and git tools', async () => {
   runtime = await startHeadlessRuntime({ dataDir: temp(), appDir: process.cwd(), version: 'test', quiet: true, chromium: null })
   for (const tools of [runtime.mainTools, runtime.devicesHooks.localTools()]) {
-    for (const name of ['show_media', 'git_status_report', 'git_autocommit_log']) expect(tools.map(t => t.spec.name)).toContain(name)
+    for (const name of ['show_media', 'media_describe', 'git_status_report', 'git_autocommit_log']) expect(tools.map(t => t.spec.name)).toContain(name)
   }
 })
 

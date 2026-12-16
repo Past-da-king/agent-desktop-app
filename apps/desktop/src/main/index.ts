@@ -132,6 +132,7 @@ import { UpkeepFile } from './memory/upkeep-log'
 import { dailyRoutineSlot, ensureDailyRoutine, recordDailyRun, resultLine } from './memory/routine'
 import { MEMORY_EVENTS } from '../shared/memory-channels'
 import { allowMicrophone } from './voice/permissions'
+import { createAntigravityMedia } from './voice/antigravity'
 import { VoiceService } from './voice/service'
 import { EventRouter } from './workers/router'
 import { registerWorkersIpc } from './workers/ipc'
@@ -1320,8 +1321,21 @@ async function startServices(win: BrowserWindow): Promise<void> {
   // His recordings and dictations, written to disk as they happen and recovered after a crash (recordings/store.ts).
   const recordings = new Recordings({ root: join(dir, 'voice-notes', 'recordings'), log: (message, fields) => logger.info(message, fields) })
   recordingsStore = recordings
+  const antigravityMedia = createAntigravityMedia({
+    homes: () => (cliHost === null ? [] : settings.get().accounts.filter((account) => account.kind === 'antigravity').map((account) => cliHost!.entry('antigravity', account.id))),
+    log: (message, fields) => logger.info(message, fields),
+  })
+  const mediaDescribe = {
+    antigravity: antigravityMedia,
+    geminiDescribe: (bytes: Buffer, mime: string, prompt: string, signal?: AbortSignal) =>
+      voice === null ? Promise.resolve(null) : voice.describeMediaWithGemini(bytes, mime, prompt, signal),
+    groqKey: () => vaultGroqKey(vault),
+    groqModel: () => settings.get().groqModel,
+    log: (message: string, fields: Record<string, unknown>) => logger.info(message, fields),
+  }
   const helperToolset = buildWorkerToolset({
     media: { show: (path) => shownMedia.show(path), selfId: () => devicesState.sync?.selfId() ?? '', origin: (chat) => latestOrigin(store!, chat) },
+    mediaDescribe,
     voiceNotes: () => voice,
     appControl,
     deviceHub: () => devicesState.sync?.tools ?? null,
@@ -1538,6 +1552,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
       selfId: () => devicesState.sync?.selfId() ?? '',
       origin: async (chat) => (store === null ? null : latestOrigin(store, chat)),
     },
+    mediaDescribe,
     presence,
     store,
     settings,
@@ -2064,6 +2079,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     noteDevice: () => devicesState.sync?.selfId() ?? '',
     backupKeys: () => vaultBackupKeys(vault),
     groqKey: () => vaultGroqKey(vault),
+    antigravity: antigravityMedia,
     log: (message, fields) => logger.info(message, fields),
     remoteNoteAudio: (file) => peerNoteAudio(store!, file),
     remoteNoteLive: (file, from) => peerNoteLive(store!, file, from),

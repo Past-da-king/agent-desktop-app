@@ -38,6 +38,7 @@ import {
   LIVE_URL,
   mintLiveToken,
   checkKey,
+  describeMediaWithGemini as geminiDescribeMedia,
   explain,
   listDictationModels,
   speak as speakText,
@@ -48,6 +49,7 @@ import {
   type GeminiDeps,
   type ModelChoice,
 } from './gemini'
+import type { AntigravityMediaClient } from './antigravity'
 import { VoiceKeyring } from './keyring'
 import { routeTranscription } from './groq'
 import { LiveSession, type SocketFactory, type SocketLike } from './live'
@@ -92,6 +94,8 @@ export interface VoiceDeps {
   backupKeys?: () => string[]
   /** The person's own Groq key for transcription, read on every call (voice/groq.ts); null or absent means Gemini. */
   groqKey?: () => string | null
+  /** Gemini AI Pro via Antigravity CLI (`agy`), for transcription and video/audio understanding (voice/antigravity.ts). */
+  antigravity?: AntigravityMediaClient
   /** One line per transcription naming the path it took. Never audio, never a key. */
   log?: (message: string, fields: Record<string, unknown>) => void
   /** Device that owns a saved note, and read-only fallback for replicated notes. */
@@ -209,8 +213,9 @@ export class VoiceService {
    * fixed DICTATION_MODELS (not kept, so the next look tries again). A known price stays on its model; no price is guessed.
    */
   async dictationModels(): Promise<DictationModelList> {
-    if (this.dictationList !== null) return this.dictationList
-    const fallback: DictationModelList = { models: DICTATION_MODELS.map((model) => ({ ...model })), live: false }
+    const agyFlag = this.deps.antigravity?.signedIn() === true ? { antigravityAvailable: true as const } : {}
+    if (this.dictationList !== null) return { ...this.dictationList, ...agyFlag }
+    const fallback: DictationModelList = { models: DICTATION_MODELS.map((model) => ({ ...model })), live: false, ...agyFlag }
     if (!this.anyKey()) return fallback
     const listed = await listDictationModels(this.gemini(), AbortSignal.timeout(15_000))
     if (listed === null) return fallback
@@ -219,7 +224,7 @@ export class VoiceService {
       return cents === undefined ? { id: model.id, label: model.label } : { id: model.id, label: model.label, centsPerMinute: cents }
     })
     this.dictationList = { models, live: true }
-    return this.dictationList
+    return { ...this.dictationList, ...agyFlag }
   }
 
   async check(): Promise<{ ok: boolean; message: string }> {
@@ -245,25 +250,45 @@ export class VoiceService {
       timeoutMs?: number
     } = {},
   ): Promise<VoiceResult<{ text: string }>> {
-    const groqReady = this.deps.settings.get().transcriptionProvider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null
-    if (!this.anyKey() && !groqReady) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
+    const settings = this.deps.settings.get()
+    const provider = settings.transcriptionProvider
+    const agy = this.deps.antigravity
+    const agyReady = provider !== 'gemini' && (agy?.available() ?? false)
+    const groqReady = provider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null
+    if (!this.anyKey() && !groqReady && !agyReady) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
     if (pcm.length === 0) return { ok: true, text: '' }
     if (pcm.length > MAX_DICTATION_BYTES) return { ok: false, error: 'That recording is too long. Keep it under ten minutes.' }
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? transcribeLimitMs(pcm.length))
+    const timeoutMs = options.timeoutMs ?? transcribeLimitMs(pcm.length)
+    const timeout = AbortSignal.timeout(timeoutMs)
     const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
     try {
-      const settings = this.deps.settings.get()
-      // Every transcription goes through the router: Groq Whisper first (own key), the Gemini dictation model when Groq
-      // is unavailable or its answer is garbled (voice/groq.ts).
+      // Every transcription goes through the router: smart routing (Groq fast first, Antigravity on garbled /
+      // non-English / > 60 s, Gemini API fallback), direct Antigravity, or Gemini API only (voice/groq.ts).
       const { text } = await routeTranscription(
         {
-          provider: settings.transcriptionProvider === 'gemini' ? 'gemini' : 'groq',
+          provider,
           key: () => this.deps.groqKey?.() ?? null,
           ...(this.deps.fetchImpl === undefined ? {} : { fetchImpl: this.deps.fetchImpl }),
           model: settings.groqModel,
           names: options.names ?? [],
           signal,
           ...(this.deps.log === undefined ? {} : { log: this.deps.log }),
+          hasGeminiKey: () => this.anyKey(),
+          ...(agy === undefined
+            ? {}
+            : {
+                antigravity: {
+                  available: () => agy.available(),
+                  transcribe: async () =>
+                    (
+                      await agy.transcribe(pcm, {
+                        names: options.names ?? [],
+                        signal,
+                        timeoutMs,
+                      })
+                    ).text,
+                },
+              }),
           gemini: () =>
             transcribeAudio(this.gemini(), pcm, this.choice, {
               names: options.names ?? [],
@@ -281,13 +306,32 @@ export class VoiceService {
     }
   }
 
+  /** Fallback video/audio understanding via Gemini API when Antigravity (`agy`) is unavailable or rate-limited. */
+  async describeMediaWithGemini(
+    bytes: Buffer,
+    mimeType: string,
+    prompt: string,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; model: string } | null> {
+    if (!this.anyKey()) return null
+    const settings = this.deps.settings.get()
+    return geminiDescribeMedia(this.gemini(), bytes, mimeType, prompt, this.choice, {
+      model: settings.dictationModel,
+      ...(signal === undefined ? {} : { signal }),
+    })
+  }
+
   hasKey(): boolean {
     return this.key() !== null
   }
 
-  /** Something can write a recording down: the Gemini voice key, or the person's own Groq key (voice/groq.ts). */
+  /** Something can write a recording down: Gemini key, Antigravity (`agy`), or the person's own Groq key. */
   canTranscribe(): boolean {
-    return this.key() !== null || (this.deps.settings.get().transcriptionProvider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null)
+    const provider = this.deps.settings.get().transcriptionProvider
+    return (
+      this.key() !== null ||
+      (provider !== 'gemini' && ((this.deps.groqKey?.() ?? null) !== null || (this.deps.antigravity?.available() ?? false)))
+    )
   }
 
   /** A voice note: the agent's own script said in `style`, saved as a WAV under notesDir. */

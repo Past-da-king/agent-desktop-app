@@ -817,12 +817,15 @@ function VoiceSection({ settings, put, resetRow }: SectionProps): JSX.Element {
   const dictationModel = settings?.dictationModel || DICTATION_MODELS[0]?.id || ''
   // The picker lists what Google offers this key (9 Dec 2026), so a new model shows up without a new build.
   const [dictationModels, setDictationModels] = useState<DictationModelOption[]>(DICTATION_MODELS)
+  const [antigravityAvailable, setAntigravityAvailable] = useState(false)
   useEffect(() => {
     let alive = true
     void agent.voice
       .dictationModels()
       .then((list) => {
-        if (alive && list.models.length > 0) setDictationModels(list.models)
+        if (!alive) return
+        if (list.models.length > 0) setDictationModels(list.models)
+        setAntigravityAvailable(list.antigravityAvailable === true)
       })
       .catch(() => undefined)
     return () => {
@@ -865,10 +868,18 @@ function VoiceSection({ settings, put, resetRow }: SectionProps): JSX.Element {
           ariaLabel="Transcription provider"
           value={settings?.transcriptionProvider ?? 'groq'}
           onChange={(next) => put({ transcriptionProvider: next })}
-          options={[
-            { value: 'groq', label: 'Groq, then Gemini' },
-            { value: 'gemini', label: 'Gemini only' },
-          ]}
+          options={
+            antigravityAvailable || settings?.transcriptionProvider === 'antigravity'
+              ? [
+                  { value: 'groq', label: 'Smart (Groq + Gemini AI Pro)' },
+                  { value: 'antigravity', label: 'Gemini AI Pro (Antigravity)' },
+                  { value: 'gemini', label: 'Gemini API only' },
+                ]
+              : [
+                  { value: 'groq', label: 'Groq, then Gemini' },
+                  { value: 'gemini', label: 'Gemini only' },
+                ]
+          }
         />
       </SettingRow>
       {(settings?.transcriptionProvider ?? 'groq') === 'groq' ? (
