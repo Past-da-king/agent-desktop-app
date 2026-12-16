@@ -31,6 +31,7 @@ import { mergeTurn, sessionOf, type LiveTurn } from '../runtime/live-calls'
 import { promptRulesFor } from '../runtime/prompt-rules'
 import { callVia, senderLine, viaFromMeta, type ChatVia } from '../../shared/sender'
 import { listWhere, type DataStore } from '../runtime/data'
+import { vocabularyFrom } from '../memory/vocabulary'
 import { visualMarkdown, voiceTools } from '../tools/voice'
 import {
   DEFAULT_CHOICE,
@@ -262,15 +263,23 @@ export class VoiceService {
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
     try {
+      let names = options.names ?? []
+      if (names.length === 0 && typeof (this.deps.store as Partial<DataStore> | undefined)?.list === 'function') {
+        try {
+          names = vocabularyFrom(await this.deps.store.list('memory')).names
+        } catch {
+          // Best-effort memory vocabulary lookup; never blocks transcription.
+        }
+      }
       // Every transcription goes through the router: smart routing (Groq fast first, Antigravity on garbled /
-      // non-English / > 60 s, Gemini API fallback), direct Antigravity, or Gemini API only (voice/groq.ts).
+      // mangled proper nouns / non-English / > 60 s, Gemini API fallback), direct Antigravity, or Gemini API only.
       const { text } = await routeTranscription(
         {
           provider,
           key: () => this.deps.groqKey?.() ?? null,
           ...(this.deps.fetchImpl === undefined ? {} : { fetchImpl: this.deps.fetchImpl }),
           model: settings.groqModel,
-          names: options.names ?? [],
+          names,
           signal,
           ...(this.deps.log === undefined ? {} : { log: this.deps.log }),
           hasGeminiKey: () => this.anyKey(),
@@ -282,7 +291,7 @@ export class VoiceService {
                   transcribe: async () =>
                     (
                       await agy.transcribe(pcm, {
-                        names: options.names ?? [],
+                        names,
                         signal,
                         timeoutMs,
                       })
@@ -291,7 +300,7 @@ export class VoiceService {
               }),
           gemini: () =>
             transcribeAudio(this.gemini(), pcm, this.choice, {
-              names: options.names ?? [],
+              names,
               ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
               ...(options.mode === undefined ? {} : { mode: options.mode }),
               model: settings.dictationModel,
