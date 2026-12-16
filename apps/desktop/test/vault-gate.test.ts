@@ -477,20 +477,20 @@ describe('setting up a phone', () => {
 })
 
 describe('paired phone field RPC', () => {
-  async function setup() {
+  async function setup(platform: 'android' | 'ios' = 'android') {
     const { HandlerRegistry } = await import('../src/main/devices/registry')
     const { callAllowed } = await import('../src/main/devices/rpc')
     const { registerVaultIpc } = await import('../src/main/vault/ipc')
     const registry = new HandlerRegistry()
     registerVaultIpc({ handle: registry.record.bind(registry) } as never, { vault })
     const session = { deviceId: PHONE_ID, roles: ['screen', 'brain'] as const, open: true,
-      origin: () => ({ deviceId: PHONE_ID, name: 'Test', kind: 'phone', platform: 'android', screenWidth: 390, canOpenLinks: true, canReceiveFiles: true } as const) }
+      origin: () => ({ deviceId: PHONE_ID, name: 'Test', kind: 'phone', platform, screenWidth: 390, canOpenLinks: true, canReceiveFiles: true } as const) }
     const call = (args: string[], overrides = {}, method = 'vault.phoneField') =>
       callAllowed(registry, new Map(), { ...session, ...overrides }, method, args) as Promise<{challenge: string; value: string}>
     return call
   }
-  it('only serves a connected screen+brain, never window methods or cards', async () => {
-    const call = await setup()
+  it.each(['android', 'ios'] as const)('only serves a connected %s screen+brain, never window methods or cards', async (platform) => {
+    const call = await setup(platform)
     const args = [itemId('plain-key'), '', 'reveal']
     for (const roles of [null, [], ['screen'], ['brain'], ['hands']]) await expect(call(args, { roles })).rejects.toThrow()
     await expect(call(args, { open: false })).rejects.toThrow()
@@ -498,8 +498,8 @@ describe('paired phone field RPC', () => {
     await expect(call([itemId('test-card'), 'cvv', 'reveal'])).rejects.toThrow()
     await expect(call(args)).resolves.toMatchObject({ value: expect.stringMatching(/^plain-/) })
   })
-  it('binds a one-use signature to the item, field, phone and operation', async () => {
-    const call = await setup()
+  it.each(['android', 'ios'] as const)('binds a %s one-use signature to the item, field, phone and operation', async (platform) => {
+    const call = await setup(platform)
     const args = [itemId('locked-key'), 'key', 'reveal']
     const proof = async () => {
       const first = await call(args)
