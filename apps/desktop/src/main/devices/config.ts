@@ -180,8 +180,8 @@ export function isAdvertisable(address: string, family: string | number, interna
 }
 
 /** The addresses this node advertises: interface addresses plus the person's extra addresses (protocol s2). */
-/** Adapters that are a virtual switch on this machine (containers, VMs), which other devices rarely reach. */
-const VIRTUAL_ADAPTER = /^(docker|br-|veth|virbr|vmnet|vboxnet|vethernet|hyper-v|lxc|lxd|podman|cni|flannel)/i
+/** Adapters that are a virtual switch on this machine (containers, VMs), which other devices cannot reach. */
+const VIRTUAL_ADAPTER = /^(docker|br-|veth|virbr|vmnet|vboxnet|vethernet|hyper-v|lxc|lxd|podman|cni|flannel|kube|cali|cilium|weave)/i
 
 /**
  * How likely another device reaches this address, best first: a VPN or overlay range (100.64.0.0/10, RFC 6598, and
@@ -221,6 +221,7 @@ export function advertisedUrls(config: DevicesConfig, interfaces: InterfaceMap =
   if (!loopbackOnly) {
     const found: Array<{ url: string; rank: number; order: number }> = []
     for (const [adapter, list] of Object.entries(interfaces)) {
+      if (VIRTUAL_ADAPTER.test(adapter.trim())) continue
       for (const entry of list ?? []) {
         if (!isAdvertisable(entry.address, entry.family, entry.internal)) continue
         const v6 = entry.family === 'IPv6' || (entry.family as unknown) === 6

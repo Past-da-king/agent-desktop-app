@@ -20,11 +20,14 @@ afterEach(() => {
 const entry = (address: string, family: 'IPv4' | 'IPv6') => ({ address, family, internal: false, netmask: '', mac: '', cidr: null, ...(family === 'IPv6' ? { scopeid: 0 } : {}) })
 
 describe('the addresses a node advertises', () => {
-  it('puts the VPN ranges first, then the LAN, then other private ranges, and a virtual switch last', () => {
+  it('puts the VPN ranges first, then LAN and public addresses, and excludes Docker/VM virtual bridges', () => {
     const interfaces = {
       'vEthernet (Default Switch)': [entry('172.20.16.1', 'IPv4')],
       docker0: [entry('172.17.0.1', 'IPv4')],
+      'br-a347b9e4f170': [entry('192.168.192.1', 'IPv4')],
+      'br-23f0e41a7f7c': [entry('172.20.0.1', 'IPv4')],
       Ethernet: [entry('192.168.1.35', 'IPv4'), entry('fe80::1', 'IPv6')],
+      eth0: [entry('159.195.109.117', 'IPv4'), entry('2a0a:4cc0:60:109::1', 'IPv6')],
       Tailscale: [entry('fd7a:115c:a1e0::1', 'IPv6'), entry('100.64.0.10', 'IPv4')],
       'Wi-Fi': [entry('10.0.0.7', 'IPv4')],
     } as unknown as Parameters<typeof advertisedUrls>[1]
@@ -34,8 +37,8 @@ describe('the addresses a node advertises', () => {
       'https://[fd7a:115c:a1e0::1]:7787',
       'https://192.168.1.35:7787',
       'https://10.0.0.7:7787',
-      'https://172.20.16.1:7787',
-      'https://172.17.0.1:7787',
+      'https://159.195.109.117:7787',
+      'https://[2a0a:4cc0:60:109::1]:7787',
     ])
     // The person's own address still goes first.
     expect(advertisedUrls({ ...config, extraUrls: ['https://my-node.example.net:7787'] }, interfaces)[0]).toBe('https://my-node.example.net:7787')
