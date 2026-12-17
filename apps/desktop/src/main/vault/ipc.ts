@@ -5,16 +5,18 @@
  */
 import type { VaultItemInput, VaultPrefs } from '@agent/core'
 
-import { VAULT_CHANNELS } from '../../shared/vault-channels'
+import { AUTHENTICATOR_CHANNELS, VAULT_CHANNELS } from '../../shared/vault-channels'
 import type { IpcMainLike } from '../ipc'
 import type { CardEnrolment } from './card-enrol'
 import { confirmUnlock, type GatePhone } from './card-gate'
 import { importFile, importText } from './import'
 import type { VaultStore } from './store'
+import { totpHandlers } from './totp-rpc'
 import { phoneFieldHandler } from './phone-field'
 
 export interface VaultIpcDeps {
   vault: VaultStore
+  approveAuthenticatorEnrollment?: (summary: string, details: string, deviceId: string) => Promise<boolean>
   /** The system clipboard (absent on a headless node). */
   clipboard?: { write(text: string): void; read(): string | Promise<string> }
   /** How long a copied value stays on the clipboard. */
@@ -27,6 +29,10 @@ export interface VaultIpcDeps {
 
 export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void {
   const { vault } = deps
+  const authenticator = totpHandlers(vault, deps.approveAuthenticatorEnrollment)
+  for (const action of Object.keys(AUTHENTICATOR_CHANNELS) as Array<keyof typeof AUTHENTICATOR_CHANNELS>) {
+    ipcMain.handle(AUTHENTICATOR_CHANNELS[action], authenticator(action))
+  }
   ipcMain.handle(VAULT_CHANNELS.phoneField, phoneFieldHandler(vault))
   const handlers: Record<string, (...args: unknown[]) => unknown> = {
     [VAULT_CHANNELS.list]: () => vault.list(),

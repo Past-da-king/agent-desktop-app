@@ -23,3 +23,11 @@ export const VAULT_CHANNELS = {
 export const VAULT_EVENTS = {
   changed: 'agent:evt:vault.changed',
 } as const
+
+export const AUTHENTICATOR_CHANNELS = {
+  enrol: 'agent:vault.totp.enrol',
+  list: 'agent:vault.totp.list',
+  add: 'agent:vault.totp.add',
+  remove: 'agent:vault.totp.remove',
+  rename: 'agent:vault.totp.rename',
+} as const

@@ -73,6 +73,7 @@ import type { SettingsStore } from './settings'
 import { CHANNELS, EVENTS } from '../shared/channels'
 import { messageOrigin, originWithLive } from './devices/origin'
 import { dismissCard } from './runtime/card-dismiss'
+import { parseMeta } from './runtime/chat-lines'
 import type { MessageOrigin } from './devices/types'
 
 export interface IpcMainLike {
@@ -637,7 +638,14 @@ export function registerIpc(deps: IpcDeps): () => void {
       throw new Error('decision must be approve or decline')
     }
     // Who decided is kept on the card (decisionBy): the first decision wins and a later one is told by whom.
-    await chat.decide(id, rawDecision, messageOrigin(event)?.name ?? 'this computer')
+    const origin = messageOrigin(event)
+    if (origin && rawDecision === 'approve') {
+      const row = await store.get('chat_item', id)
+      if (row && parseMeta(row.meta)['authenticatorEnrolDevice'] === origin.deviceId) {
+        throw new Error('Approve Authenticator setup on another linked device.')
+      }
+    }
+    await chat.decide(id, rawDecision, origin?.name ?? 'this computer')
   })
 
   handle(CHANNELS.chat.dismiss, async (event, rawIds) => {
