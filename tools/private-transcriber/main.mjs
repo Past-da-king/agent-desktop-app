@@ -85,17 +85,43 @@ async function transcribe(cwd, filename, length, signal) {
   }
 }
 
+const announced = new Set();
+const active = new Set();
+
+async function exists(path) {
+  return lstat(path).then(() => true, (error) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+}
+
+function announce(id, file) {
+  if (announced.has(id)) return;
+  const kind = /^[a-f0-9]{24}~/.test(file.split('/').at(-1)) ? 'phone' : 'other';
+  emit({ type: 'event', source: 'private-transcriber', event: 'transcript.saved',
+    dedupeKey: id, payload: { id, kind }, seenAt: Date.now() });
+  announced.add(id);
+}
+
 async function processFile(file, signal) {
   if (!(await lstat(file)).isFile()) return;
   const id = await digest(file);
   const target = join(archive, id + '.json');
-  const tombstone = join(archive, id + '.deleted');
-  for (const path of [target, tombstone]) {
-    if (await lstat(path).then(() => true, (error) => {
-      if (error.code === 'ENOENT') return false;
-      throw error;
-    })) return;
+  if (await exists(join(archive, id + '.deleted'))) return;
+  if (await exists(target)) {
+    if (await exists(join(summaries, id + '.json'))) announce(id, file);
+    return;
   }
+  if (active.has(id)) return;
+  active.add(id);
+  try {
+    await transcribeFile(file, id, target, signal);
+  } finally {
+    active.delete(id);
+  }
+}
+
+async function transcribeFile(file, id, target, signal) {
   const cwd = await mkdtemp(join(work, 'audio-'));
   try {
     const { stdout } = await run('ffprobe', [
@@ -141,8 +167,7 @@ async function processFile(file, signal) {
     }, null, 2) + '\n', { mode: 0o600 });
     await rename(staged, target);
     for (const { offset } of segments) await rm(join(work, `${id}.${offset}.json`), { force: true });
-    emit({ type: 'event', source: 'private-transcriber', event: 'transcript.saved',
-      dedupeKey: id, payload: { id, kind: /^[a-f0-9]{24}~/.test(file.split('/').at(-1)) ? 'phone' : 'other' }, seenAt: Date.now() });
+    announce(id, file);
   } finally {
     await rm(cwd, { force: true, recursive: true });
   }
