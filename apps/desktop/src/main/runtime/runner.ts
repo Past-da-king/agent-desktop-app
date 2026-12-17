@@ -1189,6 +1189,48 @@ export class Runner {
   }
 
   /**
+   * Dismiss one or more approval or question cards so the dismissal syncs across every linked device.
+   * Never approves anything: an undecided card is closed with `closedReason = 'dismissed'` and any active waiter
+   * resolves as declined/null. An already-decided card keeps its recorded decision and adds `dismissedAt`.
+   */
+  async dismiss(itemIds: string[], by = THIS_DEVICE): Promise<number> {
+    const now = this.now()
+    let count = 0
+    const touchedChats = new Set<string>()
+    for (const itemId of itemIds) {
+      const row = await this.store.get('chat_item', itemId)
+      if (row === null || (row.kind !== 'approval' && row.kind !== 'question')) continue
+      const meta = parseMeta(row.meta)
+      const decided =
+        (row.kind === 'approval' && typeof meta['decision'] === 'string' && meta['decision'] !== '') ||
+        (row.kind === 'question' && typeof meta['answer'] === 'string' && meta['answer'] !== '')
+      const closed = typeof meta['closedAt'] === 'number' && meta['closedAt'] > 0
+      const nextMeta: Record<string, unknown> = { ...meta, dismissedAt: now, dismissedBy: by }
+      if (!decided && !closed) {
+        nextMeta['closedAt'] = now
+        nextMeta['closedReason'] = 'dismissed'
+        nextMeta['closedWhy'] = `Dismissed by ${by}`
+      }
+      await this.store.upsert('chat_item', { id: row.id, kind: row.kind, text: row.text, meta: JSON.stringify(nextMeta) })
+      this.waiting.delete(itemId)
+      const decWaiter = this.decisionWaiters.get(itemId)
+      if (decWaiter !== undefined) {
+        this.decisionWaiters.delete(itemId)
+        decWaiter(false)
+      }
+      const askWaiter = this.askWaiters.get(itemId)
+      if (askWaiter !== undefined) {
+        this.askWaiters.delete(itemId)
+        askWaiter(null)
+      }
+      touchedChats.add(chatOf(row))
+      count += 1
+    }
+    for (const chat of touchedChats) this.emitFor(chat, { type: 'chat_changed' })
+    return count
+  }
+
+  /**
    * A tap on a button the agent drew (OpenUI). It goes to the agent quietly: no bubble from the person, the model
    * is told it was a button tap, and the message remembers the tap so the button keeps saying Sent. As on the
    * phone (AgentRuntime.sendQuiet). While a run is active it is handed to that run at its next step.

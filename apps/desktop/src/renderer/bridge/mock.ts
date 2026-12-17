@@ -1037,6 +1037,11 @@ export const mockAgent: AgentApi = {
       if (failing('decide')) throw new Error('The preview refused it.')
       patchCard(itemId, { decision })
     },
+    async dismiss(itemIds: string[]) {
+      const now = Date.now()
+      for (const id of itemIds) patchCard(id, { dismissedAt: now, closedAt: now, closedReason: 'dismissed' })
+      return itemIds.length
+    },
     async tap(itemId, label, message) {
       // A button on the agent's card: no bubble from the person, the button remembers it went, and the agent answers.
       const row = rows.chat_item.find((item) => item.id === itemId)
