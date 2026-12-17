@@ -292,6 +292,8 @@ function classifyUnrequested(facts: CardFacts): Verdict {
     case 'vault_passkey':
     case 'vault_login':
     case 'vault_fill':
+    case 'vault.totp.enrol':
+      return HIM('hands', 'Compare the setup code on the phone and approve enrollment yourself.')
     case 'worker_secret_set':
       return HIM('hands', 'A secret or a passkey.')
     case 'browser_upload':
