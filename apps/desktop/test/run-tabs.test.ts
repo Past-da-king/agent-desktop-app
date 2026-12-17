@@ -280,16 +280,18 @@ describe('browser_close and new_tab', () => {
     vi.useFakeTimers()
     try {
       const browser = new HeadlessBrowser({ dir: '/tmp/none', executable: '/bin/false' })
-      const tabs = (browser as unknown as { tabs: Map<string, unknown> }).tabs
+      const partitions = (browser as unknown as {
+        partitions: Map<string, { tabs: Map<string, unknown> }>
+      }).partitions
       const tab = (id: string): unknown => ({ id, url: '', cdp: {}, socket: { detach: () => undefined, isAttached: () => true } })
-      tabs.set('helper:h9', tab('x1'))
-      tabs.set('main', tab('x2'))
+      browser.withPartition('work', () => partitions.get('work')!.tabs.set('helper:h9', tab('x1')))
+      browser.withPartition('personal', () => partitions.get('personal')!.tabs.set('main', tab('x2')))
       runEnded('helper:h9')
-      expect(tabs.has('helper:h9')).toBe(false)
+      expect(partitions.get('work')?.tabs.has('helper:h9')).toBe(false)
       runEnded('main', MAIN_IDLE_MS)
-      expect(tabs.has('main')).toBe(true)
+      expect(partitions.get('personal')?.tabs.has('main')).toBe(true)
       vi.advanceTimersByTime(MAIN_IDLE_MS + 10)
-      expect(tabs.has('main')).toBe(false)
+      expect(partitions.get('personal')?.tabs.has('main')).toBe(false)
       browser.dispose()
     } finally {
       vi.useRealTimers()
