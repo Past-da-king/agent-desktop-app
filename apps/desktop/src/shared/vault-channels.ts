@@ -31,3 +31,9 @@ export const AUTHENTICATOR_CHANNELS = {
   remove: 'agent:vault.totp.remove',
   rename: 'agent:vault.totp.rename',
 } as const
+
+/** Passwords tab of the phone Authenticator: logins without secrets, and a fingerprint-signed reveal. */
+export const LOGIN_CHANNELS = {
+  list: 'agent:vault.login.list',
+  reveal: 'agent:vault.login.reveal',
+} as const

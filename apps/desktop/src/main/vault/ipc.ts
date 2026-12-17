@@ -5,13 +5,14 @@
  */
 import type { VaultItemInput, VaultPrefs } from '@agent/core'
 
-import { AUTHENTICATOR_CHANNELS, VAULT_CHANNELS } from '../../shared/vault-channels'
+import { AUTHENTICATOR_CHANNELS, LOGIN_CHANNELS, VAULT_CHANNELS } from '../../shared/vault-channels'
 import type { IpcMainLike } from '../ipc'
 import type { CardEnrolment } from './card-enrol'
 import { confirmUnlock, type GatePhone } from './card-gate'
 import { importFile, importText } from './import'
 import type { VaultStore } from './store'
 import { totpHandlers } from './totp-rpc'
+import { loginHandlers } from './login-rpc'
 import { phoneFieldHandler } from './phone-field'
 
 export interface VaultIpcDeps {
@@ -32,6 +33,10 @@ export function registerVaultIpc(ipcMain: IpcMainLike, deps: VaultIpcDeps): void
   const authenticator = totpHandlers(vault, deps.approveAuthenticatorEnrollment)
   for (const action of Object.keys(AUTHENTICATOR_CHANNELS) as Array<keyof typeof AUTHENTICATOR_CHANNELS>) {
     ipcMain.handle(AUTHENTICATOR_CHANNELS[action], authenticator(action))
+  }
+  const logins = loginHandlers(vault)
+  for (const action of Object.keys(LOGIN_CHANNELS) as Array<keyof typeof LOGIN_CHANNELS>) {
+    ipcMain.handle(LOGIN_CHANNELS[action], logins(action))
   }
   ipcMain.handle(VAULT_CHANNELS.phoneField, phoneFieldHandler(vault))
   const handlers: Record<string, (...args: unknown[]) => unknown> = {

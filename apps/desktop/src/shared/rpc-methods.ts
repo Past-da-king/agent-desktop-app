@@ -8,7 +8,7 @@ import { DEVICE_RPC_CHANNELS } from './device-channels'
 import { DEVICES_CHANNELS, DEVICES_EVENTS } from './devices-channels'
 import { MEMORY_CHANNELS, MEMORY_EVENTS } from './memory-channels'
 import { MEMORY_HISTORY_CHANNELS } from './memory-history-channels'
-import { AUTHENTICATOR_CHANNELS, VAULT_CHANNELS, VAULT_EVENTS } from './vault-channels'
+import { AUTHENTICATOR_CHANNELS, LOGIN_CHANNELS, VAULT_CHANNELS, VAULT_EVENTS } from './vault-channels'
 
 type Tree = { readonly [key: string]: string | Tree }
 
@@ -23,7 +23,7 @@ function flatten(tree: Tree, prefix: string, out: Record<string, string>): Recor
 
 /** Dotted method name to IPC channel, for every method the main process serves. */
 export const RPC_CHANNELS: Readonly<Record<string, string>> = {
-  ...flatten({ ...CHANNELS, memory: { ...MEMORY_CHANNELS, ...MEMORY_HISTORY_CHANNELS }, devices: DEVICES_CHANNELS, vault: { ...VAULT_CHANNELS, totp: AUTHENTICATOR_CHANNELS } }, '', {}),
+  ...flatten({ ...CHANNELS, memory: { ...MEMORY_CHANNELS, ...MEMORY_HISTORY_CHANNELS }, devices: DEVICES_CHANNELS, vault: { ...VAULT_CHANNELS, totp: AUTHENTICATOR_CHANNELS, login: LOGIN_CHANNELS } }, '', {}),
   ...DEVICE_RPC_CHANNELS,
 }
 
@@ -112,6 +112,7 @@ export const RPC_ALLOWED: ReadonlySet<string> = new Set([
   // Local reveal and copy stay private. Phone fields have a separate role and biometric gate.
   'vault.phoneField',
   ...Object.keys(AUTHENTICATOR_CHANNELS).map(action => 'vault.totp.' + action),
+  ...Object.keys(LOGIN_CHANNELS).map(action => 'vault.login.' + action),
   'vault.list',
   'vault.prefs',
 ])
