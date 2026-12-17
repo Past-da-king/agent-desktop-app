@@ -223,7 +223,8 @@ const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
 /** Does a device with these roles may call this allowlisted method? Acting for the person needs `screen` or `brain`. */
 export function roleMayCall(roles: readonly DeviceRole[] | null | undefined, method: string): boolean {
   if (roles === null || roles === undefined) return false
-  if (method === 'vault.phoneField' || method.startsWith('vault.totp.')) return roles.includes('screen') && roles.includes('brain')
+  if (method.startsWith('vault.totp.')) return roles.includes('screen')
+  if (method === 'vault.phoneField') return roles.includes('screen') && roles.includes('brain')
   if (READ_ONLY_METHODS.has(method)) return roles.length > 0
   return roles.includes('screen') || roles.includes('brain')
 }

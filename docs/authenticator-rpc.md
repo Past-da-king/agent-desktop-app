@@ -1,6 +1,6 @@
 # Authenticator paired-device RPC
 
-Call on the same paired node for the whole flow. Arguments are a one-element RPC argument array containing the object below. Accept codes only from the node the phone is paired to.
+Call as a paired phone or tablet with the screen role, on the same node for the whole flow. Arguments are a one-element RPC argument array containing the object below. Accept codes only from the node the phone is paired to.
 
 ## Signing and enrollment
 

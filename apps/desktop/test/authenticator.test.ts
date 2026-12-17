@@ -56,7 +56,7 @@ it('requires a paired phone, approved P-256 enrollment and fresh proof for locke
   const origin: MessageOrigin = {
     deviceId, kind: 'phone', platform: 'ios', name: 'iPhone', screenWidth: 390, canOpenLinks: true, canReceiveFiles: true,
   }
-  const roles: DeviceRole[] = ['screen', 'brain']
+  const roles: DeviceRole[] = ['screen']
   const paired = { deviceId, origin: () => origin, open: true, roles }
   const call = (action: string, params = {}, session = paired) =>
     callAllowed(registry, new Map(), session, 'vault.totp.' + action, [params])
