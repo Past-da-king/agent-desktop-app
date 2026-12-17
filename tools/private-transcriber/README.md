@@ -9,3 +9,22 @@ Read archive/<sha256>.json for the untouched spoken text, English gloss, speaker
 For erasure, first stop the worker and confirm the exact ID and source file. Create an empty archive/<sha256>.deleted marker, remove the matching inbox copies and archive/<sha256>.json, and restart the worker. The marker prevents a replay of the same bytes from recreating the transcript. The source recorder and any backups need separate handling.
 
 Phone upload, contact attribution, meeting acquisition and memory/task filing are separate integrations. The inbox accepts audio from any of these sources once an authorized connector delivers it.
+
+## Samsung phone imports
+
+Install pull.mjs into the private transcriber directory on the same node. The
+Import A35 call recordings routine reads the phone's configured folders with the
+existing file tool and hands its listing to pull.mjs as base64 UTF-8. The importer
+keeps a private transfer manifest keyed on source path, reported size and mtime.
+It uses the Agent node's resumable transfer service, and promotes each completed
+file into the watched inbox with an atomic rename. The phone control service is
+not required for import. The folder listing reports size and time at display
+precision. A replacement with the same name, minute and size text can collide.
+
+The worker writes extracted summaries separately under summaries/. The File
+private call summaries event routine reads only those summaries, merges a dated
+entry into the matching memory page and files explicit outstanding Ayanda tasks.
+It skips ambiguous identity matches and keeps raw audio and transcript outside
+chat and memory. Erasing a call also requires removing its summary file, any
+remaining unfinished checkpoints, and any call-derived memory or task entries
+that the owner selects after reviewing them.
