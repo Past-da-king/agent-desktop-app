@@ -459,12 +459,28 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     return { text: result.text, path: 'groq' }
   }
 
+  // A fallback that comes back far too short for the audio (a 43 s note that became one word, 15 Dec 2026) must not
+  // replace the first pass. The best of what we have wins, and when nothing is long enough the whole audio is written
+  // down again in pieces, so no part of it is dropped.
+  const words = (text: string): number => (text.trim() === '' ? 0 : text.trim().split(/\s+/).length)
+  const tooShort = (text: string): boolean => seconds >= 20 && words(text) < seconds / 6
+  const settle = async (text: string, path: TranscriptionPath): Promise<{ text: string; path: TranscriptionPath }> => {
+    if (!tooShort(text)) return { text, path }
+    let best = words(result.text) > words(text) ? result.text : text
+    if (tooShort(best)) {
+      const pieces = await transcribeInPieces(deps, pcm).catch(() => '')
+      if (words(pieces) > words(best)) best = pieces
+    }
+    deps.log?.('Transcription fallback was too short for the audio', { path, bytes: pcm.length, words: words(text), kept: words(best) })
+    return { text: best, path }
+  }
+
   const agy = await tryAntigravity('antigravity-garbled', { groqMs: Date.now() - started, reason })
-  if (agy.ok) return { text: agy.text, path: agy.path }
+  if (agy.ok) return settle(agy.text, agy.path)
 
   if (hasGemini()) {
     log('gemini-garbled', { ms: Date.now() - started, reason })
-    return { text: await deps.gemini(), path: 'gemini-garbled' }
+    return settle(await deps.gemini(), 'gemini-garbled')
   }
 
   if (result.text.trim() !== '') {
@@ -472,4 +488,21 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     return { text: result.text, path: 'groq-garbled-fallback' }
   }
   throw agy.error
+}
+
+/** The whole audio written down by Groq in 30 s pieces, joined in order. */
+export async function transcribeInPieces(deps: RouterDeps, pcm: Buffer): Promise<string> {
+  const piece = INPUT_RATE * 2 * 30
+  const parts: string[] = []
+  for (let at = 0; at < pcm.length; at += piece) {
+    const timeout = AbortSignal.timeout(GROQ_TIMEOUT_MS)
+    const signal = deps.signal === undefined ? timeout : AbortSignal.any([deps.signal, timeout])
+    const out = await transcribeWithGroq(deps, pcm.subarray(at, Math.min(pcm.length, at + piece)), {
+      ...(deps.model === undefined ? {} : { model: deps.model }),
+      ...(deps.names === undefined ? {} : { names: deps.names }),
+      signal,
+    })
+    if (out.text.trim() !== '') parts.push(out.text.trim())
+  }
+  return parts.join(' ')
 }
