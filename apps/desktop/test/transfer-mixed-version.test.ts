@@ -197,3 +197,25 @@ it('the one-piece receiver refuses a call with no bytes instead of writing an em
   const empty = JSON.parse(await runFileReceive(inbox, { name: 'empty.txt', data: '', size: 0 })) as { size: number }
   expect(empty.size).toBe(0)
 })
+
+it('uses advertised chunk reception on an iPhone reporting desktop version 0.2.0', async () => {
+  const dir = await scratch('mixed-ios-')
+  const peer = new OldPeer(join(dir, 'phone'), ['receive_file'], '0.2.0')
+  const source = join(dir, 'note.txt')
+  const payload = bytesOf(1024)
+  await writeFile(source, payload)
+  const calls: string[] = []
+  const link = linkTo(peer)
+  const engine = await engineFor(dir, {
+    ...link,
+    call: async (_target, tool, args) => {
+      calls.push(tool)
+      expect(Buffer.from(String(args['dataBase64']), 'base64')).toEqual(payload)
+      return { status: 'received', path: '/received/note.txt', bytes: payload.length, sha256: await sha256OfFile(source) }
+    },
+  })
+  const record = await engine.push(source, 'phone', 'note.txt')
+  await engine.tick()
+  expect(calls).toEqual(['receive_file'])
+  expect(await engine.status(record.id)).toMatchObject({ status: 'delivered', bytes: payload.length })
+})

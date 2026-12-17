@@ -2674,6 +2674,10 @@ export class Runner {
     return null
   }
 
+  approveAuthenticatorEnrollment(summary: string, details: string): Promise<boolean> {
+    return this.approve(summary, details, AbortSignal.timeout(120_000), undefined, MAIN_CHAT, { tool: 'vault.totp.enrol', input: {} }, { asker: 'device', key: 'authenticator', request: undefined })
+  }
+
   private async approve(
     summary: string,
     details: string | undefined,

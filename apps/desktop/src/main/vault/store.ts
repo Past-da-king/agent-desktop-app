@@ -6,6 +6,7 @@
  * Only this module and the vault guard ever hold a value. meta() and list() never carry one.
  */
 import { randomBytes } from 'node:crypto'
+import { parseTotp, totpAt } from './totp'
 
 import { GATE_PREFIX, isGated, isPaymentCard, keyCode, takeFromGrant, verifyGateSignature, type GateKey } from './card-gate'
 
@@ -43,7 +44,7 @@ export const MIN_REDACT = 6
 const SECRET_FIELDS: Readonly<Record<VaultKind, readonly string[]>> = {
   login: ['password', 'totp'],
   api_key: ['key', 'secret'],
-  token: ['token', 'secret'],
+  token: ['token', 'secret', 'totp'],
   note: [],
   passkey: ['privatekey'],
 }
@@ -279,7 +280,44 @@ export class VaultStore {
       if ('error' in taken) return taken
       this.logGate(hit.item.id, 'gate-use', { ...taken.entry.detail, fields: [hit.field], decision: 'used' }, taken.entry.detail.requester)
     }
+    if (hit.field === 'totp' && (hit.item.kind === 'login' || hit.item.kind === 'token')) {
+      try {
+        const { code, remaining_s } = totpAt(parseTotp(hit.value), this.now())
+        this.usedTotpCodes.set(code, { expiresAt: this.now() + (remaining_s + 120) * 1000, ref: hit.item.ref })
+        return { ...hit, value: code }
+      } catch {
+        return { error: 'Invalid authenticator setup in the Vault.' }
+      }
+    }
     return hit
+  }
+
+  /** Internal Authenticator view. Paired-device authorization takes place before this method is called. */
+  authenticatorDetails(id: string, now: number, locked: boolean) {
+    const item = this.file().items.find(entry => entry.id === id)
+    if (!item?.values.totp || isPaymentCard(item)) return null
+    try {
+      const { issuer, account, period, digits, ...key } = parseTotp(item.values.totp)
+      const current = locked ? { code: '', remaining_s: 0 } : totpAt({ issuer, account, period, digits, ...key }, now)
+      return { issuer, account: account || item.username, period, digits, ...current }
+    } catch {
+      return null
+    }
+  }
+
+  authenticatorKey(deviceId: string): GateKey | undefined {
+    const enrolled = this.gateKeys().find(key => key.deviceId === deviceId)
+    if (enrolled) return enrolled
+    const raw = this.secrets.get('authenticator-phone-keys')
+    return cardKeysOf(raw ? JSON.parse(raw) : []).find(key => key.deviceId === deviceId)
+  }
+
+  setAuthenticatorKey(deviceId: string, deviceName: string, publicKey: string): void {
+    if (this.authenticatorKey(deviceId)) throw new Error('This phone already has an Authenticator key.')
+    const raw = this.secrets.get('authenticator-phone-keys')
+    const keys = cardKeysOf(raw ? JSON.parse(raw) : [])
+    keys.push({ deviceId, deviceName, publicKey, code: keyCode(publicKey), enrolledAt: this.now() })
+    this.secrets.set('authenticator-phone-keys', JSON.stringify(keys))
   }
 
   /** Whether an item needs his fingerprint for each use. */
@@ -400,11 +438,18 @@ export class VaultStore {
     return this.redactList
   }
 
+  private readonly usedTotpCodes = new Map<string, { expiresAt: number; ref: string }>()
+
   /** Take every vault value out of a text. */
   redact(text: string): string {
     if (text === '') return text
     let result = text
     for (const { needle, label } of this.redactions()) if (result.includes(needle)) result = result.split(needle).join(label)
+    const now = this.now()
+    for (const [code, { expiresAt, ref }] of this.usedTotpCodes) {
+      if (expiresAt < now) this.usedTotpCodes.delete(code)
+      else result = result.replace(new RegExp(`(?<!\\d)${code}(?!\\d)`, 'g'), `[vault:${ref}.totp]`)
+    }
     return result
   }
 

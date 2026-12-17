@@ -521,9 +521,9 @@ export class TransferEngine implements TransferQueue {
   }
 
   private cannotTakeChunks(link: TransferLink, target: string): boolean {
-    // Judge an old peer by its VERSION, never by a tool list that arrives in pieces after a reconnect (11 Dec 2026: a
-    // fresh node restart made a 0.15.120 phone look like a pre-0.2.184 device and a 20 MB file was refused outright).
-    // Unknown version: try the chunk path, whose refusal falls back to the one-piece way.
+    // An explicit capability wins over a marketing version (iOS reports 0.2.0).
+    // If the catalogue has not arrived yet, the version still identifies old desktop peers.
+    if (link.tools?.(target)?.includes('receive_file')) return false
     let version = ''
     try {
       version = link.versionOf?.(target) ?? ''
