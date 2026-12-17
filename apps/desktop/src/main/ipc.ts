@@ -120,6 +120,8 @@ export interface ChatRunner {
   /** `by`: the device the answer came from (devices/origin.ts name), kept on the card as who answered first. */
   answer(itemId: string, answer: string, by?: string): Promise<void>
   decide(itemId: string, decision: Decision, by?: string): Promise<void>
+  /** Dismiss one or more approval/question cards without approving them; syncs across devices. */
+  dismiss?(itemIds: string[], by?: string): Promise<number>
   /** A button tap on an agent card, heard by the agent quietly. `tapId`: the client's id for this one tap (retries repeat it). */
   tap(itemId: string, label: string, message: string, tapId?: string): Promise<void>
   /** Optional: only the real runner can drive an installed AI tool. */
@@ -636,6 +638,13 @@ export function registerIpc(deps: IpcDeps): () => void {
     }
     // Who decided is kept on the card (decisionBy): the first decision wins and a later one is told by whom.
     await chat.decide(id, rawDecision, messageOrigin(event)?.name ?? 'this computer')
+  })
+
+  handle(CHANNELS.chat.dismiss, async (event, rawIds) => {
+    if (!Array.isArray(rawIds)) throw new Error('card ids must be a list')
+    const ids = rawIds.slice(0, 500).map((raw) => requireString(raw, 'card id', MAX_STRING))
+    if (chat.dismiss === undefined) return 0
+    return chat.dismiss(ids, messageOrigin(event)?.name ?? 'this computer')
   })
 
   handle(CHANNELS.chat.tap, async (_event, rawId, rawLabel, rawMessage, rawTapId) => {
