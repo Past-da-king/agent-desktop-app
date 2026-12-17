@@ -142,7 +142,7 @@ async function processFile(file, signal) {
     await rename(staged, target);
     for (const { offset } of segments) await rm(join(work, `${id}.${offset}.json`), { force: true });
     emit({ type: 'event', source: 'private-transcriber', event: 'transcript.saved',
-      dedupeKey: id, payload: { id }, seenAt: Date.now() });
+      dedupeKey: id, payload: { id, kind: /^[a-f0-9]{24}~/.test(file.split('/').at(-1)) ? 'phone' : 'other' }, seenAt: Date.now() });
   } finally {
     await rm(cwd, { force: true, recursive: true });
   }
@@ -156,21 +156,24 @@ for (const directory of [root, inbox, archive, summaries, work]) {
 const controller = new AbortController();
 const signal = controller.signal;
 const failures = new Map();
-let busy = false;
-let pending = false;
+const lanes = [
+  { matches: (name) => /^[a-f0-9]{24}~/.test(name) || name === 'samsung-existing.m4a' },
+  { matches: (name) => !/^[a-f0-9]{24}~/.test(name) && name !== 'samsung-existing.m4a' },
+];
 let settle;
 const retryTimers = new Set();
 
-async function reconcile() {
-  pending = true;
-  if (busy) return;
-  busy = true;
+async function reconcile(lane) {
+  lane.pending = true;
+  if (lane.busy) return;
+  lane.busy = true;
   try {
-    while (pending && !signal.aborted) {
-      pending = false;
+    while (lane.pending && !signal.aborted) {
+      lane.pending = false;
       for (const name of await readdir(inbox)) {
         if (signal.aborted) break;
-        if (!audioTypes.has(extname(name).toLowerCase()) || failures.get(name)?.until > Date.now()) continue;
+        if (!lane.matches(name) || !audioTypes.has(extname(name).toLowerCase()) ||
+            failures.get(name)?.until > Date.now()) continue;
         try {
           await processFile(join(inbox, name), signal);
           failures.delete(name);
@@ -188,18 +191,22 @@ async function reconcile() {
       }
     }
   } finally {
-    busy = false;
+    lane.busy = false;
   }
+}
+
+function reconcileAll() {
+  return Promise.all(lanes.map(reconcile));
 }
 
 function schedule() {
   if (signal.aborted) return;
   clearTimeout(settle);
-  settle = setTimeout(() => reconcile().catch(() => process.exit(1)), 750);
+  settle = setTimeout(() => reconcileAll().catch(() => process.exit(1)), 750);
 }
 
 if (process.env.AGENT_WORKER_TEST === '1') {
-  await reconcile();
+  await reconcileAll();
   process.exit(failures.size ? 1 : 0);
 }
 
@@ -223,4 +230,4 @@ process.stdin.on('data', (chunk) => {
   }
 });
 emit({ type: 'ready' });
-await reconcile();
+await reconcileAll();
