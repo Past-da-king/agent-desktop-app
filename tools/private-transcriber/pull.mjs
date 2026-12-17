@@ -66,6 +66,13 @@ for (const line of listing.split('\n')) {
   const key = createHash('sha256').update(JSON.stringify([path, size, modified])).digest('hex').slice(0, 24);
   if (state[key]?.done || state[key]?.transfer) continue;
   const staged = join(incoming, key + extname(name));
+  const now = Date.now();
+  if (!state[key]) {
+    state[key] = { key, name, staged, firstSeenAt: now, transfer: null, done: false };
+    await save();
+    continue;
+  }
+  if (now - (state[key].firstSeenAt ?? 0) < 60_000) continue;
   const transfer = await call('pull', '--from', device, '--path', path, '--save', staged);
   state[key] = { key, name, staged, transfer: transfer.id, done: false };
   await save();

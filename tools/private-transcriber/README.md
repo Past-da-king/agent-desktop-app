@@ -16,7 +16,7 @@ Install pull.mjs into the private transcriber directory on the same node. The
 Import A35 call recordings routine reads the phone's configured folders with the
 existing file tool and hands its listing to pull.mjs as base64 UTF-8. The importer
 keeps a private transfer manifest keyed on source path, reported size and mtime.
-It uses the Agent node's resumable transfer service, and promotes each completed
+It waits for a second matching listing at least one minute later before it starts a new pull. It uses the Agent node's resumable transfer service, and promotes each completed
 file into the watched inbox with an atomic rename. The phone control service is
 not required for import. The folder listing reports size and time at display
 precision. A replacement with the same name, minute and size text can collide.
