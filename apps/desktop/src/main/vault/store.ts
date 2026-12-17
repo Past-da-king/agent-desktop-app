@@ -293,13 +293,15 @@ export class VaultStore {
   }
 
   /** Internal Authenticator view. Paired-device authorization takes place before this method is called. */
-  authenticatorDetails(id: string, now: number, locked: boolean) {
+  authenticatorDetails(id: string, now: number, locked: boolean, includeNext = false) {
     const item = this.file().items.find(entry => entry.id === id)
     if (!item?.values.totp || isPaymentCard(item)) return null
     try {
-      const { issuer, account, period, digits, ...key } = parseTotp(item.values.totp)
-      const current = locked ? { code: '', remaining_s: 0 } : totpAt({ issuer, account, period, digits, ...key }, now)
-      return { issuer, account: account || item.username, period, digits, ...current }
+      const config = parseTotp(item.values.totp)
+      const { issuer, account, period, digits } = config
+      const current = locked ? { code: '', remaining_s: 0 } : totpAt(config, now)
+      const next = includeNext ? { next_code: locked ? '' : totpAt(config, now + period * 1000).code } : {}
+      return { issuer, account: account || item.username, period, digits, ...current, ...next }
     } catch {
       return null
     }

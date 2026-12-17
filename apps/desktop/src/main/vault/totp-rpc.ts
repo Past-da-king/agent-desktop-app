@@ -45,7 +45,9 @@ export function totpHandlers(
       vault.setAuthenticatorKey(wire.deviceId, platform, publicKey)
       return { enrolled: true }
     }
-    if (!key) return { needsEnrolment: true }
+    const pairedList = action === 'list' && params.paired === true && params.ref === undefined
+    const pairedAdd = action === 'add' && params.paired === true
+    if (!key && !pairedList && !pairedAdd) return { needsEnrolment: true }
     const items = eligible()
     const target = items.find(item => item.ref === params.ref)
     if ((params.ref !== undefined || action === 'remove' || action === 'rename') && !target) {
@@ -61,17 +63,17 @@ export function totpHandlers(
       const now = Date.now()
       return items.filter(item => ref === undefined || item.ref === ref).flatMap(item => {
         const locked = vault.gated(item.id) && ref === undefined
-        const details = vault.authenticatorDetails(item.id, now, locked)
+        const details = vault.authenticatorDetails(item.id, now, locked, pairedList)
         if (!details) return []
         return [{ id: item.id, ref: item.ref, name: item.name, ...details }]
       })
     }
 
     const session = sessions.get(wire.deviceId)
-    const unlocked = session && session.expiresAt > Date.now() && session.key === key.publicKey && params.session === session.nonce
-    if (action === 'list' && target === undefined && unlocked) return render()
+    const unlocked = session && session.expiresAt > Date.now() && session.key === key?.publicKey && params.session === session.nonce
+    if (pairedList || (action === 'list' && target === undefined && unlocked)) return render()
     if (action === 'add') {
-      if (!unlocked) throw new Error('Unlock Authenticator before adding an account.')
+      if (!pairedAdd && !unlocked) throw new Error('Unlock Authenticator before adding an account.')
       const links = totpImportLinks(params.uri)
       const added = links.map(uri => {
         const config = parseTotp(uri)
@@ -86,6 +88,7 @@ export function totpHandlers(
       return added.length === 1 ? added[0] : added
     }
 
+    if (!key) return { needsEnrolment: true }
     const proofAction = action === 'list' ? 'authenticator-list' : `authenticator-${action}`
     const purpose = action === 'rename' ? name : revision
     if (params.nonce === undefined && params.signature === undefined) {

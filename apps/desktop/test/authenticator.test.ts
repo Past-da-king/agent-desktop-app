@@ -66,7 +66,9 @@ it('requires a paired phone, approved P-256 enrollment and fresh proof for locke
     const { nonce } = JSON.parse(challenge.slice(challenge.indexOf('\n') + 1)) as { nonce: string }
     return { ...args, nonce, signature: sign('sha256', Buffer.from(challenge), phone.privateKey).toString('base64') }
   }
-  await expect(call('list', {}, { ...paired, roles: [] })).rejects.toThrow()
+  await expect(call('list', { paired: true }, { ...paired, roles: [] })).rejects.toThrow()
+  await expect(call('list', { paired: true }, { ...paired, open: false })).rejects.toThrow()
+  await expect(call('list', { paired: true })).resolves.toEqual([])
   await expect(call('list')).resolves.toEqual({ needsEnrolment: true })
   const enrol = async () => call('enrol', { ...await prove('enrol'),
     publicKey: phone.publicKey.export({ format: 'der', type: 'spki' }).toString('base64') })
@@ -80,18 +82,28 @@ it('requires a paired phone, approved P-256 enrollment and fresh proof for locke
   const session = proof.nonce
   const seed = [...randomBytes(32)].map(value => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[value % 32]).join('')
   const uri = 'otpauth://totp/Example:Account?issuer=Example&secret=' + seed
-  const { ref, name } = await call('add', { session, uri }) as { ref: string; name: string }
+  const { ref, name } = await call('add', { paired: true, uri }, {
+    ...paired, deviceId: 'unenrolled-phone',
+  }) as { ref: string; name: string }
   const hit = vault.resolve(ref, 'totp')
   expect(hit).toMatchObject({ value: expect.stringMatching(/^\d{6}$/) })
   const rows = await call('list', { session })
   expect(rows).toEqual([{ id: vault.list()[0]!.id, ref, name, issuer: 'Example', account: 'Account', code: 'value' in hit ? hit.value : '',
     period: 30, remaining_s: expect.any(Number), digits: 6 }])
   expect(JSON.stringify(rows)).not.toContain(seed)
+  const before = Date.now()
+  const pairedRows = await call('list', { paired: true }) as Array<{ next_code: string }>
+  const after = Date.now()
+  expect(pairedRows).toMatchObject([{ ref, remaining_s: expect.any(Number) }])
+  expect([before, after].map(now => totpAt(parseTotp(uri), now + 30_000).code)).toContain(pairedRows[0]?.next_code)
+  expect(JSON.stringify(pairedRows)).not.toContain(seed)
   const id = vault.list()[0]!.id
   // Real-world login already holding other fields: removal must leave them intact.
   vault.save({ id, name, fields: { password: randomBytes(24).toString('hex') } })
   vault.lock(id, 'test')
   await expect(call('list', { session })).resolves.toMatchObject([{ ref, code: '' }])
+  await expect(call('list', { paired: true })).resolves.toMatchObject([{ ref, code: '', next_code: '' }])
+  await expect(call('list', { paired: true, ref })).resolves.toHaveProperty('challenge')
   const locked = await prove('list', { ref })
   await expect(call('list', locked)).resolves.toMatchObject([{ ref, code: expect.stringMatching(/^\d{6}$/) }])
   await expect(call('list', locked)).rejects.toThrow()
