@@ -23,3 +23,9 @@ A biometric-locked account has an empty code in the main list. Start its separat
 - `vault.totp.rename [{ref,name}]` issues a challenge with action `authenticator-rename` and the proposed name in `purpose`. Send `vault.totp.rename [{ref,name,nonce,signature}]` after approval. Success returns `{ref,name}`.
 
 Challenges expire after at most two minutes. Verify the action and displayed account before signing. No endpoint returns a setup URI or seed.
+
+## Paired mobile refresh (node 0.2.204)
+
+- `vault.totp.list [{paired:true}]` returns the normal account array on a paired Android or iOS screen device without enrollment or a challenge. Legacy calls and account-specific unlocks retain their existing proof requirements.
+- Each unlocked row also includes `next_code`, computed for the immediately following period from the same clock sample. Advance the display at `remaining_s` and refresh before the second period expires. Clear expired codes if refresh fails. For individually locked rows both code fields are empty. Per-account signed reveal returns only the current code.
+- `vault.totp.add [{uri,paired:true}]` accepts the same input and returns the same shape as the existing session-authorized call. `paired:true` applies only to add and untargeted list. Rename and remove still require their existing item-bound proof.
