@@ -289,6 +289,7 @@ function workerToolsets(deps: ToolsetDeps, final: { tools: Tool[] } = { tools: [
     gateTool(tool, {
       profileOf: (ctx) => apps.profileOf(ctx.profile),
       partitionOf: (id) => apps.profiles.partitionOf(id),
+      ...(browser?.withPartition === undefined ? {} : { withPartition: browser.withPartition.bind(browser) }),
       ...(browser?.usePartition === undefined ? {} : { usePartition: (partition: string) => browser.usePartition?.(partition) }),
       ...(deps.learned === undefined ? {} : { learned: deps.learned }),
       addLearned: (profileId, appId) => apps.profiles.setLearned(profileId, appId, true),

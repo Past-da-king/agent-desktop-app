@@ -28,6 +28,8 @@ export interface VaultLink {
 }
 
 export interface VaultAttachOptions {
+  /** Headless browsers have no interactive platform authenticator. */
+  nativePasskeys?: boolean
   /** True when the person (not an agent) is the one using this page now. */
   person: () => boolean
   /** The profile of the agent the page belongs to, for which items it may see. */
@@ -155,7 +157,7 @@ export class BrowserVault {
       answer = await this.handle(at, String(msg['op'] ?? ''), msg, host, contextId, sessionId)
     } catch (error) {
       this.log('Vault browser call failed', { op: String(msg['op'] ?? ''), error: error instanceof Error ? error.message : String(error) })
-      answer = {}
+      answer = msg['op'] === 'passkey' && at.options.nativePasskeys === false ? { answer: 'deny' } : {}
     }
     await this.reply(at.link, contextId, sessionId, id, answer)
   }
@@ -315,12 +317,13 @@ export class BrowserVault {
     const pid = Number(msg['pid'])
     const kind = msg['kind'] === 'create' ? 'create' : 'get'
     const rpId = String(msg['rpId'] ?? '').toLowerCase()
+    const fallback = { answer: at.options.nativePasskeys === false ? 'deny' : 'native' }
     // A page may only ask for its own site's passkeys.
-    if (rpId === '' || !(host === rpId || host.endsWith(`.${rpId}`))) return { answer: 'native' }
+    if (rpId === '' || !(host === rpId || host.endsWith(`.${rpId}`))) return fallback
     const rpName = String(msg['rpName'] ?? '')
     const user = String(msg['user'] ?? '')
     const keys = kind === 'get' ? this.vault.passkeysFor(rpId) : []
-    if (kind === 'get' && keys.length === 0) return { answer: 'native' }
+    if (kind === 'get' && keys.length === 0) return fallback
     if (kind === 'get' && msg['conditional'] === true) {
       // Wait for the person to pick it in the list under the username field (or for the page to give up).
       at.conditional = { pid, rpId, host, contextId, sessionId }
@@ -332,7 +335,7 @@ export class BrowserVault {
       this.log('Passkey refused for an agent without the person’s yes', { site: rpId })
       return { answer: 'deny' }
     }
-    if (yes === 'native') return { answer: 'native' }
+    if (yes === 'native') return fallback
     await this.startPasskey(at, { pid, kind, rpId, rpName, user }, sessionId, keys)
     return { answer: 'vault', allow: keys.map((item) => item.passkey?.credentialId ?? '').filter((id) => id !== '') }
   }

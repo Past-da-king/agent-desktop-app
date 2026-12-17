@@ -1,10 +1,14 @@
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { FileKeyCipher } from '../src/headless/file-cipher'
+import { Secrets } from '../src/main/secrets'
+import { BrowserVault } from '../src/main/vault/browser-vault'
+import { VaultStore } from '../src/main/vault/store'
 import { browserOwner } from '../src/main/browser/owner'
 import { findChromium, HeadlessBrowser } from '../src/headless/browser'
 
@@ -75,5 +79,66 @@ describe.skipIf(chromium === null)('headless browser (real Chromium)', () => {
     const again = await as('main', () => browser.open(`${base}/two`))
     expect(again).toContain('Page two')
     expect(browser.isRunning()).toBe(true)
+  }, 90_000)
+
+  it('keeps browser tabs and cookies isolated across interleaved profile calls', async () => {
+    const work = <T>(run: () => T): T => browser.withPartition('work', run)
+    const personal = <T>(run: () => T): T => browser.withPartition('personal', run)
+    await Promise.all([work(() => browser.open(base)), personal(() => browser.open(`${base}/two`))])
+    await work(() => browser.evaluateRaw("document.cookie = 'profile=work'"))
+    expect(await personal(() => browser.evaluateRaw('document.cookie'))).toBe('')
+    expect(await work(() => browser.evaluateRaw('document.cookie'))).toBe('profile=work')
+    expect(await personal(() => browser.snapshot())).toContain('Page two')
+    expect(await work(() => browser.snapshot())).toContain('Hello there')
+  }, 90_000)
+
+  it('replaces a crashed renderer on the next open', async () => {
+    const run = <T>(work: () => T): T => browser.withPartition('crash-test', work)
+    expect(await run(() => browser.open(`${base}/two`))).toContain('Page two')
+    const [port] = readFileSync(join(dir, 'browser', 'crash-test', 'DevToolsActivePort'), 'utf8').split('\n')
+    const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{ url: string; webSocketDebuggerUrl: string }>
+    const target = tabs.find((tab) => tab.url === `${base}/two`)
+    expect(target).toBeDefined()
+    const socket = new WebSocket(target!.webSocketDebuggerUrl)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener('open', () => resolve(), { once: true })
+        socket.addEventListener('error', () => reject(new Error('Could not attach to test tab')), { once: true })
+      })
+      socket.send(JSON.stringify({ id: 1, method: 'Page.crash' }))
+      await expect.poll(() => run(() => browser.hasPage()), { timeout: 5000 }).toBe(false)
+      expect(await run(() => browser.open(base))).toContain('Hello there')
+    } finally {
+      socket.close()
+    }
+  }, 90_000)
+
+  it('relaunches a profile after Chromium exits outside the driver', async () => {
+    const run = <T>(work: () => T): T => browser.withPartition('exit-test', work)
+    expect(await run(() => browser.open(base))).toContain('Hello there')
+    const [port, path] = readFileSync(join(dir, 'browser', 'exit-test', 'DevToolsActivePort'), 'utf8').trim().split('\n')
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener('open', () => resolve(), { once: true })
+        socket.addEventListener('error', () => reject(new Error('Could not attach to test browser')), { once: true })
+      })
+      socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+      await expect.poll(() => run(() => browser.isRunning()), { timeout: 5000 }).toBe(false)
+      expect(await run(() => browser.open(`${base}/two`))).toContain('Page two')
+    } finally {
+      socket.close()
+    }
+  }, 90_000)
+
+  it('rejects a passkey request without a Vault credential and keeps the page usable', async () => {
+    browser.setVault(new BrowserVault(new VaultStore(new Secrets(join(dir, 'secrets'), new FileKeyCipher(join(dir, 'secrets.key'))))))
+    const run = <T>(work: () => T): T => browser.withPartition('passkey-test', work)
+    expect(await run(() => browser.open(base))).toContain('Hello there')
+    const result = await run(() => browser.evaluateRaw(`navigator.credentials.get({
+      publicKey: { challenge: new Uint8Array(32), rpId: location.hostname }
+    }).then(() => 'accepted', (error) => error.name)`, 3000))
+    expect(result).toBe('NotAllowedError')
+    expect(await run(() => browser.snapshot())).toContain('Hello there')
   }, 90_000)
 })

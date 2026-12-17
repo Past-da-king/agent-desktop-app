@@ -5,6 +5,7 @@
  * tools with the same answers. Each agent (main, routine, every helper) gets its own tab. Chromium starts on first use
  * and is closed after a quiet spell, so an idle server holds no browser in memory.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -118,6 +119,10 @@ class TabSocket implements DebuggerLike {
       else waiter.resolve(message.result)
       return
     }
+    if (message.method === 'Inspector.targetCrashed' || message.method === 'Inspector.detached') {
+      this.open = false
+      this.detach()
+    }
     if (typeof message.method === 'string') {
       for (const listener of this.listeners.get(message.method) ?? []) listener(message.params ?? {})
       for (const listener of this.anyListeners) listener(message.method, message.params ?? {})
@@ -179,15 +184,42 @@ export interface HeadlessBrowserOptions {
   log?: (message: string, detail?: Record<string, string | number>) => void
 }
 
+class BrowserSession {
+  proc: ChildProcess | null = null
+  port = 0
+  starting: Promise<void> | null = null
+  closing: Promise<void> | null = null
+  readonly tabs = new Map<string, Tab>()
+  readonly ending = new Map<string, ReturnType<typeof setTimeout>>()
+  readonly styles: string[] = []
+  idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(readonly partition: string) {}
+}
+
 export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
-  private proc: ChildProcess | null = null
-  private port = 0
-  private starting: Promise<void> | null = null
-  private readonly tabs = new Map<string, Tab>()
-  private partition = 'default'
-  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly partitions = new Map<string, BrowserSession>()
+  private readonly scope = new AsyncLocalStorage<BrowserSession>()
+
+  private get session(): BrowserSession {
+    const scoped = this.scope.getStore()
+    if (scoped !== undefined) return scoped
+    return this.sessionFor('default')
+  }
+
+  private sessionFor(partition: string): BrowserSession {
+    let session = this.partitions.get(partition)
+    if (session === undefined) {
+      session = new BrowserSession(partition)
+      this.partitions.set(partition, session)
+    }
+    return session
+  }
+
+  withPartition<T>(partition: string, work: () => T): T {
+    return this.scope.run(this.sessionFor(partition), work)
+  }
   private readonly idleMs: number
-  private styles: string[] = []
   private vault: BrowserVault | null = null
 
   /** The Vault in every tab from now on: agents' passkeys (after the person's yes) and sign-ins. */
@@ -195,45 +227,47 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
     this.vault = vault
   }
 
-  /** Runs that ended, waiting out their grace before their tab closes (run-tabs.ts). */
-  private readonly ending = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly offRunEnd: () => void
 
   constructor(private readonly options: HeadlessBrowserOptions) {
     this.idleMs = options.idleMs ?? 10 * 60_000
     // A run that ends closes its tab: a helper's or a routine's at once, the main agent's after a few idle minutes.
-    this.offRunEnd = onRunEnded((owner, graceMs) => this.endRun(owner, graceMs))
+    this.offRunEnd = onRunEnded((owner, graceMs) => {
+      for (const session of this.partitions.values()) this.scope.run(session, () => this.endRun(owner, graceMs))
+    })
   }
 
   /** A run ended: its tab closes after `graceMs`, unless it browses again first. */
   endRun(owner: string, graceMs = 0): void {
-    const waiting = this.ending.get(owner)
+    const waiting = this.session.ending.get(owner)
     if (waiting !== undefined) clearTimeout(waiting)
-    this.ending.delete(owner)
-    if (!this.tabs.has(owner)) return
+    this.session.ending.delete(owner)
+    if (!this.session.tabs.has(owner)) return
     if (graceMs === 0) {
       void this.closeTab(owner)
       return
     }
     const timer = setTimeout(() => {
-      this.ending.delete(owner)
+      this.session.ending.delete(owner)
       void this.closeTab(owner)
     }, graceMs)
     timer.unref?.()
-    this.ending.set(owner, timer)
+    this.session.ending.set(owner, timer)
   }
 
   /** Stop listening for runs (the node is shutting down). */
   dispose(): void {
     this.offRunEnd()
-    for (const timer of this.ending.values()) clearTimeout(timer)
-    this.ending.clear()
+    for (const session of this.partitions.values()) {
+      for (const timer of session.ending.values()) clearTimeout(timer)
+      session.ending.clear()
+    }
   }
 
   /** browser_close: the acting agent closes its tab (here every agent has one). */
   async closeOwnTab(id?: string): Promise<string> {
     const owner = currentOwner() ?? 'main'
-    const tab = this.tabs.get(owner)
+    const tab = this.session.tabs.get(owner)
     if (tab === undefined) return 'You have no tab open.'
     if (id !== undefined && id.trim() !== '' && id.trim() !== tab.id) return `${id.trim()} is not your tab. Yours is ${tab.id}.`
     await this.closeTab(owner)
@@ -243,21 +277,23 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
   // ---- the process and its tabs ----
 
   private touch(): void {
-    if (this.idleTimer !== null) clearTimeout(this.idleTimer)
-    this.idleTimer = setTimeout(() => void this.close('idle'), this.idleMs)
-    this.idleTimer.unref()
+    if (this.session.idleTimer !== null) clearTimeout(this.session.idleTimer)
+    this.session.idleTimer = setTimeout(() => void this.closeSession('idle'), this.idleMs)
+    this.session.idleTimer.unref()
   }
 
   private async ensureBrowser(): Promise<void> {
-    if (this.proc !== null && this.proc.exitCode === null && this.port > 0) return
-    this.starting ??= this.launch().finally(() => {
-      this.starting = null
+    await this.session.closing
+    if (this.isRunning() && this.session.port > 0) return
+    this.session.starting ??= this.launch().finally(() => {
+      this.session.starting = null
     })
-    await this.starting
+    await this.session.starting
   }
 
   private async launch(): Promise<void> {
-    const profile = join(this.options.dir, this.partition.replace(/[^A-Za-z0-9_-]/g, '_') || 'default')
+    const session = this.session
+    const profile = join(this.options.dir, session.partition.replace(/[^A-Za-z0-9_-]/g, '_') || 'default')
     mkdirSync(profile, { recursive: true, mode: 0o700 })
     // The sandbox first; some servers forbid the user namespaces it needs, then without it (the page still runs in
     // its own process, and this user owns everything it can reach anyway).
@@ -278,32 +314,34 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
       const proc = spawn(this.options.executable, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
       const port = await new Promise<number>((resolve) => {
         let text = ''
-        const timer = setTimeout(() => resolve(0), 20_000)
-        proc.stderr?.on('data', (chunk: Buffer) => {
-          text += chunk.toString('utf8')
-          const match = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(text)
-          if (match !== null) {
-            clearTimeout(timer)
-            resolve(Number(match[1]))
-          }
-        })
-        proc.once('exit', () => {
+        const finish = (port: number): void => {
           clearTimeout(timer)
-          resolve(0)
-        })
+          proc.stderr?.off('data', scan)
+          resolve(port)
+        }
+        const scan = (chunk: Buffer): void => {
+          text = (text + chunk.toString('utf8')).slice(-4096)
+          const match = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(text)
+          if (match !== null) finish(Number(match[1]))
+        }
+        const timer = setTimeout(() => finish(0), 20_000)
+        proc.stderr?.on('data', scan)
+        proc.once('exit', () => finish(0))
+        proc.once('error', () => finish(0))
       })
-      if (port > 0) {
-        this.proc = proc
-        this.port = port
+      if (port > 0 && proc.exitCode === null && proc.signalCode === null) {
+        session.proc = proc
+        session.port = port
         proc.stderr?.resume()
-        proc.once('exit', () => {
-          if (this.proc === proc) {
-            this.proc = null
-            this.port = 0
-            this.tabs.clear()
+        proc.once('exit', (code, signal) => {
+          if (session.proc === proc) {
+            session.proc = null
+            session.port = 0
+            session.tabs.clear()
+            this.options.log?.('Browser exited', { partition: session.partition, code: code ?? -1, signal: signal ?? '' })
           }
         })
-        this.options.log?.('Browser started', { sandbox: sandbox ? 1 : 0 })
+        this.options.log?.('Browser started', { partition: session.partition, sandbox: sandbox ? 1 : 0 })
         return
       }
       proc.kill('SIGKILL')
@@ -312,7 +350,8 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
   }
 
   private async devtools(path: string, method = 'GET'): Promise<unknown> {
-    const res = await fetch(`http://127.0.0.1:${this.port}${path}`, { method })
+    const res = await fetch(`http://127.0.0.1:${this.session.port}${path}`, { method, signal: AbortSignal.timeout(5000) })
+    if (!res.ok) throw new Error(`Browser debugger returned HTTP ${res.status}.`)
     const text = await res.text()
     try {
       return JSON.parse(text) as unknown
@@ -325,62 +364,82 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
   private async tab(create: boolean): Promise<Tab | null> {
     const owner = currentOwner() ?? 'main'
     // Browsing again: the run is live, so its tab is not due to close.
-    const ending = this.ending.get(owner)
+    const ending = this.session.ending.get(owner)
     if (ending !== undefined) {
       clearTimeout(ending)
-      this.ending.delete(owner)
+      this.session.ending.delete(owner)
     }
-    const existing = this.tabs.get(owner)
+    const existing = this.session.tabs.get(owner)
     if (existing !== undefined && existing.socket.isAttached()) return existing
     if (!create) return null
     await this.ensureBrowser()
-    if (this.tabs.size >= MAX_TABS) {
-      const [oldest] = this.tabs.keys()
+    if (existing !== undefined) await this.closeTab(owner)
+    if (this.session.tabs.size >= MAX_TABS) {
+      const [oldest] = this.session.tabs.keys()
       if (oldest !== undefined) await this.closeTab(oldest)
     }
     const target = (await this.devtools('/json/new?about:blank', 'PUT')) as { id?: string; webSocketDebuggerUrl?: string }
     if (typeof target.webSocketDebuggerUrl !== 'string' || typeof target.id !== 'string') throw new Error('The browser did not open a tab.')
-    const socket = await TabSocket.connect(target.webSocketDebuggerUrl)
-    const cdp = new Cdp(socket, 20_000)
-    await cdp.send('Page.enable')
-    await cdp.send('Runtime.enable')
-    for (const css of this.styles) await this.injectStyle(cdp, css)
-    if (this.vault !== null) {
-      // No person at a server's browser: only agents use it, so a passkey needs the person's yes (vault_passkey).
-      await this.vault
-        .attach(
+    const port = this.session.port
+    let socket: TabSocket | undefined
+    try {
+      const connected = await TabSocket.connect(target.webSocketDebuggerUrl)
+      socket = connected
+      const cdp = new Cdp(connected, 20_000)
+      await cdp.send('Inspector.enable')
+      await cdp.send('Page.enable')
+      await cdp.send('Runtime.enable')
+      for (const css of this.session.styles) await this.injectStyle(cdp, css)
+      if (this.vault !== null) {
+        // Only agents use the headless driver, so there is no native passkey picker.
+        await this.vault.attach(
           {
-            send: (method, params) => socket.sendCommand(method, params ?? {}),
+            send: (method, params) => cdp.send(method, params),
             onEvent: (listener) => {
-              socket.anyListeners.add(listener)
-              return () => socket.anyListeners.delete(listener)
+              connected.anyListeners.add(listener)
+              return () => connected.anyListeners.delete(listener)
             },
           },
-          { person: () => false },
+          { person: () => false, nativePasskeys: false },
         )
-        .catch(() => undefined)
+      }
+      const tab: Tab = { id: target.id, socket: connected, cdp, url: '' }
+      this.session.tabs.set(owner, tab)
+      return tab
+    } catch (error) {
+      socket?.detach()
+      if (this.session.port === port) await this.devtools(`/json/close/${target.id}`).catch(() => undefined)
+      throw error
     }
-    const tab: Tab = { id: target.id, socket, cdp, url: '' }
-    this.tabs.set(owner, tab)
-    return tab
   }
 
   private async closeTab(owner: string): Promise<void> {
-    const tab = this.tabs.get(owner)
+    const tab = this.session.tabs.get(owner)
     if (tab === undefined) return
-    this.tabs.delete(owner)
+    this.session.tabs.delete(owner)
     tab.socket.detach()
     await this.devtools(`/json/close/${tab.id}`).catch(() => undefined)
   }
 
   async close(reason = 'stop'): Promise<void> {
-    if (this.idleTimer !== null) clearTimeout(this.idleTimer)
-    this.idleTimer = null
-    for (const owner of [...this.tabs.keys()]) this.tabs.get(owner)?.socket.detach()
-    this.tabs.clear()
-    const proc = this.proc
-    this.proc = null
-    this.port = 0
+    await Promise.all([...this.partitions.values()].map((session) => this.scope.run(session, () => this.closeSession(reason))))
+  }
+
+  private closeSession(reason: string): Promise<void> {
+    const session = this.session
+    session.closing ??= this.stopSession(reason).finally(() => { session.closing = null })
+    return session.closing
+  }
+
+  private async stopSession(reason: string): Promise<void> {
+    await this.session.starting?.catch(() => undefined)
+    if (this.session.idleTimer !== null) clearTimeout(this.session.idleTimer)
+    this.session.idleTimer = null
+    for (const tab of this.session.tabs.values()) tab.socket.detach()
+    this.session.tabs.clear()
+    const proc = this.session.proc
+    this.session.proc = null
+    this.session.port = 0
     if (proc !== null && proc.exitCode === null) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
@@ -398,12 +457,12 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
           resolve()
         }
       })
-      this.options.log?.('Browser closed', { reason })
+      this.options.log?.('Browser closed', { reason, partition: this.session.partition })
     }
   }
 
   isRunning(): boolean {
-    return this.proc !== null && this.proc.exitCode === null
+    return this.session.proc !== null && this.session.proc.exitCode === null && this.session.proc.signalCode === null
   }
 
   // ---- running page scripts ----
@@ -447,18 +506,11 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
 
   hasPage(): boolean {
     const owner = currentOwner() ?? 'main'
-    return this.tabs.get(owner)?.socket.isAttached() === true
+    return this.session.tabs.get(owner)?.socket.isAttached() === true
   }
 
   currentUrl(): string {
-    return this.tabs.get(currentOwner() ?? 'main')?.url ?? ''
-  }
-
-  usePartition(partition: string): void {
-    if (partition === this.partition) return
-    this.partition = partition
-    // Another profile means other sign-ins: its own Chromium profile folder, started on the next call.
-    void this.close('profile')
+    return this.session.tabs.get(currentOwner() ?? 'main')?.url ?? ''
   }
 
   setAgentDriving(): void {
@@ -748,7 +800,7 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
   fix(request: FixRequest): Promise<string> {
     return this.withTab(false, async (tab) => {
       if (request.action === 'css' && typeof request.css === 'string' && request.css.trim() !== '') {
-        this.styles.push(request.css)
+        this.session.styles.push(request.css)
         await this.injectStyle(tab.cdp, request.css)
         return 'Added that CSS for this session.'
       }

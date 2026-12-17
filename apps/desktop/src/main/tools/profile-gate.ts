@@ -24,6 +24,7 @@ export interface ProfileGateDeps {
   partitionOf(profileId: string | null): string
   /** Switches the agent browser to a partition before a browser tool runs. Absent in tests without one. */
   usePartition?(partition: string): void
+  withPartition?<T>(partition: string, work: () => T): T
   learned?: LearnedStore
   /** Puts a learned app in a profile. */
   addLearned?(profileId: string, appId: string): void
@@ -91,7 +92,7 @@ export async function learnedAccess(app: LearnedApp, profile: AgentProfileInfo |
 
 export function gateTool(tool: Tool, deps: ProfileGateDeps): Tool {
   const name = tool.spec.name
-  const browser = usesBrowser(name)
+  const browser = usesBrowser(name) || (deps.withPartition !== undefined && ['vault_fill', 'vault_login', 'vault_save'].includes(name))
   const learnedRun = name === 'webapp_run' || name === 'webapp_test'
   const learnedSave = name === 'webapp_save'
   const learnedList = name === 'webapp_list'
@@ -112,10 +113,11 @@ export function gateTool(tool: Tool, deps: ProfileGateDeps): Tool {
         for (const a of deps.learned?.apps() ?? []) if ((await learnedAccess(a, profile, deps)).ok) allowed.push(a.name)
         return `You (profile ${profile.name}) may run: ${allowed.length === 0 ? 'none of these (none is in your profile or signed in in your browser)' : allowed.join(', ')}.\n\n${out}`
       }
-      if (browser) deps.usePartition?.(partition)
       const saving = learnedSave ? slugOf(str(input['name']).trim()) : ''
       const before = saving === '' ? null : (deps.learned?.find(saving) ?? null)
-      const out = await tool.run(input, ctx)
+      const run = (): Promise<string> => tool.run(input, ctx)
+      if (browser && deps.withPartition === undefined) deps.usePartition?.(partition)
+      const out = await (browser && deps.withPartition !== undefined ? deps.withPartition(partition, run) : run())
       // Record where the app worked, so it follows that browser's sign-in from now on.
       if (app !== null && ranOk(out)) deps.learned?.notePartition(app.id, partition, partitionsOfApp(app, deps))
       if (learnedSave && out.startsWith('Saved ')) {
