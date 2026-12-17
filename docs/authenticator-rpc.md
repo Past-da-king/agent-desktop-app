@@ -10,7 +10,7 @@ An Android key already enrolled in the Vault works without another enrollment. F
 
 ## Unlock, refresh and locked accounts
 
-Call `vault.totp.list [{}]`. The node replies with `{needsEnrolment:true}` or `{challenge}`. Validate the prefix `agent-vault-gate-v1\n`, kind `use`, host `Authenticator`, fields `["totp"]`, action `authenticator-list`, and item ID `authenticator`. After signing, call `vault.totp.list [{nonce,signature}]`. The exact response is an array of `{ref,name,issuer,account,code,period,remaining_s,digits}`. Codes are strings and can begin with zero. The node serves a fresh calculation with each request.
+Call `vault.totp.list [{}]`. The node replies with `{needsEnrolment:true}` or `{challenge}`. Validate the prefix `agent-vault-gate-v1\n`, kind `use`, host `Authenticator`, fields `["totp"]`, action `authenticator-list`, and item ID `authenticator`. After signing, call `vault.totp.list [{nonce,signature}]`. The exact response is an array of `{id,ref,name,issuer,account,code,period,remaining_s,digits}`. Codes are strings and can begin with zero. The node serves a fresh calculation with each request.
 
 Reuse the successfully signed nonce for up to five minutes via `vault.totp.list [{session:nonce}]`. This session has a fixed expiry and is bound to the same paired device and enrolled key. If the reply carries a new challenge, the user must unlock again. Drop the session and displayed codes when closing the screen or backgrounding. Missing, invalid and expired proof never returns codes.
 
