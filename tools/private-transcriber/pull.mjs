@@ -6,15 +6,17 @@ import { basename, extname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const root = join(homedir(), '.local/share/agent-node/private-transcriber');
+const home = process.env.AGENT_TRANSCRIBER_HOME ?? homedir();
+const dataDir = join(home, '.local/share/agent-node');
+const root = join(dataDir, 'private-transcriber');
 const incoming = join(root, 'incoming');
 const inbox = join(root, 'inbox');
 const manifest = join(root, 'phone-transfers.json');
-const cli = join(homedir(), 'agent-node/bin/agent-node');
+const cli = join(home, 'agent-node/bin/agent-node');
 const device = process.env.AGENT_TRANSCRIBER_PHONE ?? "Ayanda's A35";
 const folders = ['Recordings/Call', 'CubeCallRecorder/All'];
 const extensions = new Set(['.m4a', '.wav', '.mp3', '.aac', '.ogg', '.opus', '.amr', '.flac']);
-const env = { ...process.env, PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf('/'))}:${process.env.PATH}` };
+const env = { ...process.env, HOME: home, AGENT_DATA_DIR: dataDir, PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf('/'))}:${process.env.PATH}` };
 
 process.umask(0o077);
 for (const directory of [root, incoming, inbox]) await mkdir(directory, { recursive: true, mode: 0o700 });
