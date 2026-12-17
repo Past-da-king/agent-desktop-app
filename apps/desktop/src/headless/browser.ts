@@ -247,9 +247,10 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
       void this.closeTab(owner)
       return
     }
+    const session = this.session
     const timer = setTimeout(() => {
-      this.session.ending.delete(owner)
-      void this.closeTab(owner)
+      session.ending.delete(owner)
+      this.scope.run(session, () => { void this.closeTab(owner) })
     }, graceMs)
     timer.unref?.()
     this.session.ending.set(owner, timer)
