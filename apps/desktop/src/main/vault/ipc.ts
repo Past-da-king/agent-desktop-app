@@ -16,7 +16,7 @@ import { phoneFieldHandler } from './phone-field'
 
 export interface VaultIpcDeps {
   vault: VaultStore
-  approveAuthenticatorEnrollment?: (summary: string, details: string) => Promise<boolean>
+  approveAuthenticatorEnrollment?: (summary: string, details: string, deviceId: string) => Promise<boolean>
   /** The system clipboard (absent on a headless node). */
   clipboard?: { write(text: string): void; read(): string | Promise<string> }
   /** How long a copied value stays on the clipboard. */

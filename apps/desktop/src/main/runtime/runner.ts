@@ -2716,8 +2716,8 @@ export class Runner {
     return null
   }
 
-  approveAuthenticatorEnrollment(summary: string, details: string): Promise<boolean> {
-    return this.approve(summary, details, AbortSignal.timeout(120_000), undefined, MAIN_CHAT, { tool: 'vault.totp.enrol', input: {} }, { asker: 'device', key: 'authenticator', request: undefined })
+  approveAuthenticatorEnrollment(summary: string, details: string, deviceId: string): Promise<boolean> {
+    return this.approve(summary, details, AbortSignal.timeout(120_000), undefined, MAIN_CHAT, { tool: 'vault.totp.enrol', input: {} }, { asker: 'device', key: 'authenticator', request: undefined, enrolDevice: deviceId })
   }
 
   private async approve(
@@ -2727,13 +2727,13 @@ export class Runner {
     scope?: 'computer',
     chat: string = MAIN_CHAT,
     origin?: ApprovalOrigin,
-    actor?: { asker: Asker; key: string; request: RequestSource | undefined },
+    actor?: { asker: Asker; key: string; request: RequestSource | undefined; enrolDevice?: string },
   ): Promise<boolean> {
     const line = this.line(chat)
     const row = await this.store.upsert('chat_item', {
       kind: 'approval',
       text: summary,
-      meta: JSON.stringify({ ...this.acts?.stamp({ kind: 'approval', asker: actor?.asker ?? (chat === MAIN_CHAT ? 'main' : 'project'), askerKey: actor?.key ?? chat, request: (actor === undefined ? (line.requestId !== undefined ? await requestById(this.store, line.requestId) : await requestFor(this.store, chat)) : actor.request) ?? undefined, origin, summary, details }), ...(actor?.asker === 'helper' ? { helper: actor.key.slice(7) } : {}), summary, details: details ?? '', decision: '', ...(scope === undefined ? {} : { scope }), ...chatTag(chat) }),
+      meta: JSON.stringify({ ...this.acts?.stamp({ kind: 'approval', asker: actor?.asker ?? (chat === MAIN_CHAT ? 'main' : 'project'), askerKey: actor?.key ?? chat, request: (actor === undefined ? (line.requestId !== undefined ? await requestById(this.store, line.requestId) : await requestFor(this.store, chat)) : actor.request) ?? undefined, origin, summary, details }), ...(actor?.asker === 'helper' ? { helper: actor.key.slice(7) } : {}), ...(actor?.enrolDevice ? { authenticatorEnrolDevice: actor.enrolDevice } : {}), summary, details: details ?? '', decision: '', ...(scope === undefined ? {} : { scope }), ...chatTag(chat) }),
     })
     // Register the waiter before telling the UI, so an instant decision finds it.
     const pending = new Promise<boolean>((resolve) => {

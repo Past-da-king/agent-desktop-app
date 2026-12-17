@@ -8,7 +8,7 @@ type Action = 'enrol' | 'list' | 'add' | 'remove' | 'rename'
 
 export function totpHandlers(
   vault: VaultStore,
-  approveEnrollment?: (summary: string, details: string) => Promise<boolean>,
+  approveEnrollment?: (summary: string, details: string, deviceId: string) => Promise<boolean>,
 ) {
   const enrolments = new Map<string, { deviceId: string; nonce: string; issuedAt: number }>()
   const challenges = new GateNonces()
@@ -40,7 +40,7 @@ export function totpHandlers(
       }
       const platform = wire.origin.platform === 'ios' ? 'iPhone' : 'Android'
       const approved = await approveEnrollment?.(`Enroll ${platform} in Authenticator`,
-        `Approve only if you just enrolled this phone and its setup code is ${keyCode(publicKey)}.`)
+        `Approve only if you just enrolled this phone and its setup code is ${keyCode(publicKey)}.`, wire.deviceId)
       if (!approved || !wire.isOpen()) throw new Error('Authenticator enrollment was not approved.')
       vault.setAuthenticatorKey(wire.deviceId, platform, publicKey)
       return { enrolled: true }

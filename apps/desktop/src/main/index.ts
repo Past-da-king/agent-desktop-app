@@ -1924,7 +1924,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
       nameOf: async (id: string) => (await hub.list()).find((row) => row.id === id)?.name ?? 'Phone',
     }
   })
-  registerVaultIpc(ipcMain, { vault, approveAuthenticatorEnrollment: (summary, details) => runner?.approveAuthenticatorEnrollment(summary, details) ?? Promise.resolve(false), clipboard: { write: (text) => clipboard.writeText(text), read: () => clipboard.readText() }, cardEnrol: () => cardEnrolment, phone: () => {
+  registerVaultIpc(ipcMain, { vault, approveAuthenticatorEnrollment: (summary, details, deviceId) => runner?.approveAuthenticatorEnrollment(summary, details, deviceId) ?? Promise.resolve(false), clipboard: { write: (text) => clipboard.writeText(text), read: () => clipboard.readText() }, cardEnrol: () => cardEnrolment, phone: () => {
     const hub = devicesState.sync?.tools ?? null
     return hub === null ? null : phoneFromHub(hub)
   } })
