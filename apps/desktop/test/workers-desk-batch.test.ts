@@ -108,6 +108,37 @@ describe('one pending delivery per desk batch', () => {
     expect(occurrences(last, 'PR-86-EVENT-MARKER')).toBeLessThanOrEqual(1)
   })
 
+  it('rotates an oversized desk while retaining duplicate-batch protection and its archived history', async () => {
+    fake = await startFakeAi(() => ({ text: 'QUIET: handled.' }))
+    const manager = harness()
+    const first = { ...SPEC, batchKey: deskBatchKey(SPEC.routineId, ['ev-86']) }
+    const original = await manager.runDesk(first, BATCH)
+    await store!.upsert('turn', {
+      thread: `helper-notes:${original.deskId}`,
+      json: JSON.stringify({ kind: 'result', text: 'OLD-HISTORY-MARKER'.repeat(14_000) }),
+    })
+
+    const next = { ...SPEC, deskId: original.deskId, batchKey: deskBatchKey(SPEC.routineId, ['ev-87']) }
+    const outcomes = await Promise.all([
+      manager.runDesk(next, 'NEW-BATCH-MARKER'),
+      manager.runDesk(next, 'NEW-BATCH-MARKER'),
+    ])
+    const rotated = outcomes[0]!
+    expect(rotated.state).toBe('done')
+    expect(rotated.deskId).not.toBe(original.deskId)
+    expect(outcomes[1]?.deskId).toBe(rotated.deskId)
+    expect(await deskRows()).toBe(2)
+    const last = JSON.stringify(fake.requests.at(-1)?.body['messages'])
+    expect(last).toContain('Read your desk log')
+    expect(last).toContain('NEW-BATCH-MARKER')
+    expect(last).not.toContain('PR-86-EVENT-MARKER')
+
+    const calls = fake.requests.length
+    const replay = await manager.runDesk({ ...first, deskId: rotated.deskId }, BATCH)
+    expect(replay.state).toBe('done')
+    expect(fake.requests.length).toBe(calls)
+  })
+
   it('the key ignores event order and differs per routine', () => {
     expect(deskBatchKey('r1', ['a', 'b'])).toBe(deskBatchKey('r1', ['b', 'a']))
     expect(deskBatchKey('r1', ['a'])).not.toBe(deskBatchKey('r2', ['a']))
