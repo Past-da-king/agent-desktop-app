@@ -121,6 +121,7 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'chat.branch': free('Start a new project chat from a message of a project chat (Branch from here). Not for the main chat: it is refused there', 'itemId'),
   'chat.answer': no('Answer a question card', PERSON_ANSWERS),
   'chat.decide': no('Approve or decline an approval card', PERSON_ANSWERS),
+  'chat.dismiss': no('Dismiss approval or question cards without approving them', PERSON_ANSWERS),
   'chat.tap': no('Tap a button on a card', PERSON_ANSWERS),
   // Wake-ups: only his hands answer one (the ringing screen, the phone, Settings > Wake-ups). Agents fire with wake_me.
   'wakeups.ack': no("Answer a ringing wake-up: I'm on it (Settings > Wake-ups)", 'only the person answers a wake-up; no agent may silence one'),

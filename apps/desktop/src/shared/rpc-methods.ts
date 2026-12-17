@@ -58,6 +58,7 @@ export const RPC_ALLOWED: ReadonlySet<string> = new Set([
   'chat.branch',
   'chat.answer',
   'chat.decide',
+  'chat.dismiss',
   'chat.tap',
   'routines.runNow',
   'browser.state',

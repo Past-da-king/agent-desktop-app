@@ -2259,6 +2259,7 @@ export interface AgentApi {
      * rejects with "already decided: <decision> by <device>" (show it, the card already shows what proceeded).
      */
     decide(itemId: string, decision: Decision): Promise<void>
+    dismiss?(itemIds: string[]): Promise<number>
     /**
      * A tap on a button the agent drew in its message `itemId`: goes to the agent quietly, as a button tap, never as a
      * message the person typed. `label` is the button's words, `message` what the tap asks (with the item it names).

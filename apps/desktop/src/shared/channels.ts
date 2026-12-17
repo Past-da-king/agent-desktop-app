@@ -50,6 +50,7 @@ export const CHANNELS = {
     state: 'agent:chat.state',
     answer: 'agent:chat.answer',
     decide: 'agent:chat.decide',
+    dismiss: 'agent:chat.dismiss',
     tap: 'agent:chat.tap',
     states: 'agent:chat.states',
     branch: 'agent:chat.branch',

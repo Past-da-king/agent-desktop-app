@@ -85,9 +85,14 @@ export function isRoutedPending(row: CardLike): boolean {
   return numberOf(meta['routedAt']) > 0 && numberOf(meta['escalatedAt']) === 0
 }
 
-/** A card that still stands: nobody decided it and it did not close itself. */
+export function isDismissedCard(row: CardLike): boolean {
+  const meta = metaOfCard(row)
+  return numberOf(meta['dismissedAt']) > 0 || meta['dismissed'] === true
+}
+
+/** A card that still stands: nobody decided it and it did not close or dismiss itself. */
 export function isLiveCard(row: CardLike): boolean {
-  return isCardRow(row) && !isDecidedCard(row) && closedOf(row) === null
+  return isCardRow(row) && !isDecidedCard(row) && closedOf(row) === null && !isDismissedCard(row)
 }
 
 /** The only test for "is this on his Needs you panel": it stands, and it is not waiting on the main agent. */

@@ -353,6 +353,7 @@ export async function createRemoteAgent(): Promise<AgentApi> {
       branch: rpc('chat.branch'),
       answer: rpc('chat.answer'),
       decide: rpc('chat.decide'),
+      dismiss: rpc('chat.dismiss'),
       tap: rpc('chat.tap'),
       onEvent: on(EVENTS.chat),
     },
