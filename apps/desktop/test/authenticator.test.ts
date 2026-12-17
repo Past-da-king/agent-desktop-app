@@ -84,7 +84,7 @@ it('requires a paired phone, approved P-256 enrollment and fresh proof for locke
   const hit = vault.resolve(ref, 'totp')
   expect(hit).toMatchObject({ value: expect.stringMatching(/^\d{6}$/) })
   const rows = await call('list', { session })
-  expect(rows).toEqual([{ ref, name, issuer: 'Example', account: 'Account', code: 'value' in hit ? hit.value : '',
+  expect(rows).toEqual([{ id: vault.list()[0]!.id, ref, name, issuer: 'Example', account: 'Account', code: 'value' in hit ? hit.value : '',
     period: 30, remaining_s: expect.any(Number), digits: 6 }])
   expect(JSON.stringify(rows)).not.toContain(seed)
   const id = vault.list()[0]!.id

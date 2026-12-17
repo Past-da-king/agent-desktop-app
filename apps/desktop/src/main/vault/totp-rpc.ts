@@ -63,7 +63,7 @@ export function totpHandlers(
         const locked = vault.gated(item.id) && ref === undefined
         const details = vault.authenticatorDetails(item.id, now, locked)
         if (!details) return []
-        return [{ ref: item.ref, name: item.name, ...details }]
+        return [{ id: item.id, ref: item.ref, name: item.name, ...details }]
       })
     }
 
