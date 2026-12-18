@@ -295,3 +295,34 @@ it('a 200 MB file goes through in chunks without the record ever leaving active'
   expect((await stat(done.savedTo)).size).toBe(size)
   await waitFor(async () => (await readFile(done.savedTo)).length === size, 30_000)
 }, 120_000)
+
+it('backs off escaped transfer errors so a broken transfer does not occupy every tick', async () => {
+  const dir = await scratch('agent-transfer-retry-')
+  const peer = new Peer(join(dir, 'peer'))
+  const errors: string[] = []
+  let now = 1000
+  let linked = false
+  let attempts = 0
+  const engine = new TransferEngine({
+    directory: join(dir, 'me'), selfId: () => 'me', now: () => now,
+    link: () => {
+      attempts++
+      return linked ? linkTo(peer) : null
+    },
+    log: (message) => errors.push(message),
+  })
+  const record = await engine.pull('peer', '/missing')
+  const before = errors.length
+  await engine.tick()
+  expect(errors.length).toBeGreaterThan(0)
+  expect(errors.length).toBeLessThanOrEqual(before + 1)
+  const afterFailure = attempts
+  await engine.tick()
+  expect(attempts).toBe(afterFailure)
+  now += 30_000
+  linked = true
+  peer.down = true
+  await engine.tick()
+  expect(attempts).toBeGreaterThan(afterFailure)
+  expect((await engine.get(record.id)).status).toBe('queued')
+})

@@ -250,6 +250,7 @@ export class TransferEngine implements TransferQueue {
   private readonly retryMaxMs: number
   private running = false
   private readonly active = new Set<string>()
+  private readonly retryAfter = new Map<string, number>()
 
   constructor(private readonly deps: TransferEngineDeps) {
     this.recordsDir = join(deps.directory, 'out')
@@ -442,9 +443,13 @@ export class TransferEngine implements TransferQueue {
       const rows = await this.list()
       const ready: TransferRecord[] = []
       for (const record of rows) {
-        if (record.status === 'delivered' || record.status === 'failed' || record.status === 'expired') continue
+        if (record.status === 'delivered' || record.status === 'failed' || record.status === 'expired') {
+          this.retryAfter.delete(record.id)
+          continue
+        }
         // Progressing is proved by an update: a 200 MB file on a slow link keeps moving and never expires.
         if (now - record.updatedAt >= this.ttlMs) {
+          this.retryAfter.delete(record.id)
           record.status = 'expired'
           record.reason = /^Waiting/.test(record.reason)
             ? `Expired: ${this.label(record)} was never reachable (${Math.round(this.ttlMs / 60000)} minutes). Nothing was delivered.`
@@ -454,13 +459,19 @@ export class TransferEngine implements TransferQueue {
           this.deps.log?.('file transfer expired', { id: record.id, name: record.name, reason: record.reason })
           continue
         }
-        ready.push(record)
+        if (now >= (this.retryAfter.get(record.id) ?? 0)) ready.push(record)
       }
       const limit = Math.max(1, this.deps.concurrency ?? 2)
       const queue = ready.filter((record) => !this.active.has(record.id))
-      await Promise.all(queue.slice(0, limit).map((record) => this.drive(record).catch((error: unknown) => {
-        this.deps.log?.('file transfer failed', { id: record.id, error: error instanceof Error ? error.message : String(error) })
-      })))
+      await Promise.all(queue.slice(0, limit).map(async (record) => {
+        try {
+          await this.drive(record)
+          this.retryAfter.delete(record.id)
+        } catch (error) {
+          this.retryAfter.set(record.id, this.now() + 30_000)
+          this.deps.log?.('file transfer failed', { id: record.id, error: error instanceof Error ? error.message : String(error) })
+        }
+      }))
     } finally {
       this.running = false
     }
