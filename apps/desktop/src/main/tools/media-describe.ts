@@ -5,8 +5,7 @@
  * cooldowns, with automatic fallback to the Gemini API (video & audio) and Groq Whisper (audio).
  */
 import { spawn } from 'node:child_process'
-import { createReadStream, readFileSync, statSync } from 'node:fs'
-import { pipeline } from 'node:stream/promises'
+import { readFileSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute } from 'node:path'
 
 import { schema, str, type Tool } from '@agent/core'
@@ -27,14 +26,14 @@ async function videoAudio(path: string, signal?: AbortSignal): Promise<Buffer> {
   const timeout = AbortSignal.timeout(45_000)
   const deadline = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
   const ffmpeg = spawn('ffmpeg', [
-    '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0',
+    '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
+    '-format_whitelist', 'mov,matroska,avi,mpeg,mpegts', '-i', path,
     '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-b:a', '32k', '-f', 'mp3', 'pipe:1',
-  ], { signal: deadline, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  ], { signal: deadline, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
   const completed = new Promise<number | null>((resolve, reject) => {
     ffmpeg.once('error', reject)
     ffmpeg.once('close', resolve)
   })
-  const input = pipeline(createReadStream(path), ffmpeg.stdin)
   const output = async (): Promise<Buffer> => {
     let size = 0
     const chunks: Buffer[] = []
@@ -46,7 +45,7 @@ async function videoAudio(path: string, signal?: AbortSignal): Promise<Buffer> {
     return Buffer.concat(chunks, size)
   }
   try {
-    const [code, audio] = await Promise.all([completed, output(), input])
+    const [code, audio] = await Promise.all([completed, output()])
     if (code !== 0 || audio.length === 0) throw new Error('Could not extract the video audio track.')
     return audio
   } finally {
