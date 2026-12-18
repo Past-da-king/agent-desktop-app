@@ -9,7 +9,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_SETTINGS, accountLabels, type AiAccount, type Settings } from '@agent/core'
 
@@ -180,6 +180,33 @@ describe('failover when an account hits its limit', () => {
     writeFileSync(join(fakeHome, '.codex', 'limit'), '1')
     const result = await cli.turn(request('one', { failover: ['claude1'] }))
     expect(result.error).toMatch(/reached its limit/)
+  })
+})
+
+describe('Gemini plan fallback', () => {
+  it('switches to signed-in Codex on a Gemini limit before any tools ran', async () => {
+    list = [{ ...plan('gemini'), kind: 'antigravity' }, plan('signed-out'), { ...plan('terra'), model: 'gpt-6.1-terra' }]
+    codexAuth(cli.entry('codex', 'terra').dir, 'terra@example.org', 'plus')
+    const run = vi.spyOn(cli as unknown as {
+      turnOn(req: CliTurnRequest): Promise<{ text: string; error?: string }>
+    }, 'turnOn').mockResolvedValueOnce({ text: '', error: 'Your plan has reached its limit.' })
+      .mockResolvedValueOnce({ text: 'fallback worked' })
+    const result = await cli.turn(request('gemini', { cli: 'antigravity', model: 'gemini-4-neon', freshPrompt: 'full brief' }))
+    expect(result.text).toBe('fallback worked')
+    expect(run.mock.calls[1]?.[0]).toMatchObject({ cli: 'codex', accountId: 'terra', model: 'gpt-6.1-terra', freshPrompt: 'full brief' })
+  })
+
+  it('does not replay a Gemini turn that already called a tool', async () => {
+    list = [{ ...plan('gemini'), kind: 'antigravity' }, plan('terra')]
+    codexAuth(cli.entry('codex', 'terra').dir, 'terra@example.org', 'plus')
+    const run = vi.spyOn(cli as unknown as {
+      turnOn(req: CliTurnRequest): Promise<{ text: string; error?: string }>
+    }, 'turnOn').mockImplementation(async (req) => {
+      await req.onCall({ id: 'tool', name: 'write', input: {} })
+      return { text: '', error: 'Your plan has reached its limit.' }
+    })
+    await cli.turn(request('gemini', { cli: 'antigravity' }))
+    expect(run).toHaveBeenCalledTimes(1)
   })
 })
 

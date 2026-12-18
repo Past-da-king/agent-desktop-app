@@ -85,6 +85,7 @@ export type TranscriptionPath =
   | 'antigravity-no-groq-key'
   | 'gemini-antigravity-fallback'
   | 'groq-antigravity-fallback'
+  | 'groq-gemini-fallback'
   | 'groq-garbled-fallback'
 
 export class GroqError extends Error {
@@ -395,27 +396,27 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     }
   }
 
-  // ---- Mode 1: Gemini API only ----
-  if (deps.provider === 'gemini') {
-    log('gemini-chosen')
-    return { text: await deps.gemini(), path: 'gemini-chosen' }
-  }
-
-  // ---- Mode 2: Gemini AI Pro (Antigravity) directly, with Gemini API / Groq fallback ----
-  if (deps.provider === 'antigravity') {
-    const attempt = await tryAntigravity('antigravity-chosen')
-    if (attempt.ok) return { text: attempt.text, path: attempt.path }
-    if (hasGemini()) {
-      log('gemini-antigravity-fallback', { rateLimited: attempt.rateLimited })
-      return { text: await deps.gemini(), path: 'gemini-antigravity-fallback' }
+  // Explicit Gemini choices still get an independent fallback when the selected service fails.
+  if (deps.provider !== 'groq') {
+    const attempt = deps.provider === 'antigravity' ? await tryAntigravity('antigravity-chosen') : undefined
+    if (attempt?.ok) return { text: attempt.text, path: attempt.path }
+    let failure = attempt?.error
+    if (deps.provider === 'gemini' || hasGemini()) {
+      const path = deps.provider === 'gemini' ? 'gemini-chosen' : 'gemini-antigravity-fallback'
+      try {
+        const text = await deps.gemini()
+        log(path)
+        return { text, path }
+      } catch (error) {
+        if (deps.signal?.aborted === true) throw error
+        failure = error
+      }
     }
-    if (hasGroqKey()) {
-      const started = Date.now()
-      const groq = await callGroq()
-      log('groq-antigravity-fallback', { ms: Date.now() - started, rateLimited: attempt.rateLimited })
-      return { text: groq.text, path: 'groq-antigravity-fallback' }
-    }
-    throw attempt.error
+    if (!hasGroqKey()) throw failure
+    const groq = await callGroq()
+    const path = deps.provider === 'gemini' ? 'groq-gemini-fallback' : 'groq-antigravity-fallback'
+    log(path)
+    return { text: groq.text, path }
   }
 
   // ---- Mode 3 (DEFAULT): Smart routing (Groq fast first, Antigravity on garbled/non-English/>60s, Gemini API fallback) ----
@@ -480,12 +481,19 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
 
   if (hasGemini()) {
     log('gemini-garbled', { ms: Date.now() - started, reason })
-    return settle(await deps.gemini(), 'gemini-garbled')
+    try {
+      return await settle(await deps.gemini(), 'gemini-garbled')
+    } catch (error) {
+      if (deps.signal?.aborted === true) throw error
+      deps.log?.('Gemini transcription fallback failed', { reason })
+    }
   }
 
-  if (result.text.trim() !== '') {
-    log('groq-garbled-fallback', { ms: Date.now() - started, reason })
-    return { text: result.text, path: 'groq-garbled-fallback' }
+  const recovered = await settle(result.text, 'groq-garbled-fallback')
+  deps.signal?.throwIfAborted()
+  if (recovered.text.trim() !== '') {
+    log(recovered.path, { ms: Date.now() - started, reason })
+    return recovered
   }
   throw agy.error
 }

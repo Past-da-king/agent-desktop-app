@@ -34,3 +34,20 @@ describe('a fallback that is far too short for the audio never replaces the whol
     expect(groq.calls()).toBe(1)
   })
 })
+
+it('recovers the whole note through Groq chunks when Gemini is rate limited', async () => {
+  const groq = groqSequence([{ text: 'a word', lp: -1.7 }, { text: PIECE, lp: -0.2 }])
+  await expect(routeTranscription({
+    provider: 'groq', key: () => 'gsk_test', fetchImpl: groq.fetchImpl,
+    gemini: async () => { throw new Error('HTTP 429') },
+  }, PCM)).resolves.toEqual({ text: `${PIECE} ${PIECE}`, path: 'groq-garbled-fallback' })
+  expect(groq.calls()).toBe(3)
+})
+
+it('uses Groq when the explicitly chosen Gemini API is rate limited', async () => {
+  const groq = groqSequence([{ text: PIECE, lp: -0.2 }])
+  await expect(routeTranscription({
+    provider: 'gemini', key: () => 'gsk_test', fetchImpl: groq.fetchImpl,
+    gemini: async () => { throw new Error('HTTP 429') },
+  }, PCM)).resolves.toEqual({ text: PIECE, path: 'groq-gemini-fallback' })
+})

@@ -4,7 +4,9 @@
  * Uses Gemini AI Pro via the Antigravity CLI (`agy`) first, logging usage and respecting rate-limit
  * cooldowns, with automatic fallback to the Gemini API (video & audio) and Groq Whisper (audio).
  */
-import { readFileSync, statSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { createReadStream, readFileSync, statSync } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 
 import { schema, str, type Tool } from '@agent/core'
@@ -19,6 +21,38 @@ import {
 import { GROQ_DEFAULT_MODEL, transcribeAudioBufferWithGroq } from '../voice/groq'
 
 const MAX_MEDIA_BYTES = 200 * 1024 * 1024
+const MAX_GROQ_BYTES = 25 * 1024 * 1024
+
+async function videoAudio(path: string, signal?: AbortSignal): Promise<Buffer> {
+  const timeout = AbortSignal.timeout(45_000)
+  const deadline = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+  const ffmpeg = spawn('ffmpeg', [
+    '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0',
+    '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-b:a', '32k', '-f', 'mp3', 'pipe:1',
+  ], { signal: deadline, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const completed = new Promise<number | null>((resolve, reject) => {
+    ffmpeg.once('error', reject)
+    ffmpeg.once('close', resolve)
+  })
+  const input = pipeline(createReadStream(path), ffmpeg.stdin)
+  const output = async (): Promise<Buffer> => {
+    let size = 0
+    const chunks: Buffer[] = []
+    for await (const chunk of ffmpeg.stdout) {
+      size += chunk.length
+      if (size >= MAX_GROQ_BYTES) throw new Error('Extracted audio exceeds the Groq upload limit.')
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks, size)
+  }
+  try {
+    const [code, audio] = await Promise.all([completed, output(), input])
+    if (code !== 0 || audio.length === 0) throw new Error('Could not extract the video audio track.')
+    return audio
+  } finally {
+    if (ffmpeg.exitCode === null && ffmpeg.signalCode === null) ffmpeg.kill()
+  }
+}
 
 const VIDEO_MIME: Record<string, string> = {
   '.mp4': 'video/mp4',
@@ -55,7 +89,7 @@ export interface MediaDescribeDeps {
   antigravity: AntigravityMediaClient
   /** Gemini API fallback for both video and audio when `agy` is unavailable or rate-limited. */
   geminiDescribe?: (bytes: Buffer, mimeType: string, prompt: string, signal?: AbortSignal) => Promise<{ text: string; model: string } | null>
-  /** Groq Whisper fallback for audio files when both `agy` and Gemini API are unavailable. */
+  /** Groq Whisper fallback for audio files and video soundtracks when both `agy` and Gemini API are unavailable. */
   groqKey?: () => string | null
   groqModel?: () => string
   fetchImpl?: typeof fetch
@@ -167,18 +201,19 @@ export async function runMediaDescribe(
     }
   }
 
-  // 3. Audio-only fallback: Groq Whisper
+  // 3. Groq Whisper can transcribe the audio track even when visual understanding is unavailable.
   const groqKey = deps.groqKey?.() ?? null
-  if (media.kind === 'audio' && groqKey !== null && groqKey.trim() !== '') {
+  if (groqKey !== null && groqKey.trim() !== '') {
     try {
-      const bytes = readFileSync(path)
+      const video = media.kind === 'video'
+      const bytes = video ? await videoAudio(path, signal) : readFileSync(path)
       const model = deps.groqModel?.().trim() || GROQ_DEFAULT_MODEL
       const started = Date.now()
       const groq = await transcribeAudioBufferWithGroq(
         { key: () => groqKey, ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }) },
         bytes,
-        name,
-        media.mime,
+        video ? `${name}.mp3` : name,
+        video ? 'audio/mpeg' : media.mime,
         { model, ...(signal === undefined ? {} : { signal }) },
       )
       deps.log?.('media_describe fallback succeeded', { provider: 'groq', model, kind: media.kind, bytes: size, ms: Date.now() - started })
@@ -186,10 +221,12 @@ export async function runMediaDescribe(
         ok: true,
         data: {
           file: name,
-          kind: 'audio',
+          kind: media.kind,
           provider: 'groq',
           model,
-          summary: groq.text ? 'Audio transcribed via Groq Whisper fallback.' : 'No speech detected in audio.',
+          summary: groq.text
+            ? (video ? 'Video soundtrack transcribed via Groq. Visual analysis was unavailable.' : 'Audio transcribed via Groq Whisper fallback.')
+            : 'No speech detected in audio.',
           visualSummary: '',
           transcript: groq.text,
         },

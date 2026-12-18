@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 
-import { accountsOf } from '@agent/core'
+import { accountsOf, mainPickOf, mainRosterOf } from '@agent/core'
 import type { AgentEvent, AiAccount, AiAccountStatus, AiUsageWindow, JsonObject, Settings, Tool, ToolContext } from '@agent/core'
 
 import {
@@ -603,17 +603,55 @@ export class CliHost {
    * session; the new one starts from the full brief). Every run is logged with the account it used.
    */
   async turn(request: CliTurnRequest): Promise<{ text: string; error?: string }> {
-    this.noteRan(request, request.accountId)
-    let result = await this.turnOn(request)
+    let usedTools = false
+    const observed: CliTurnRequest = {
+      ...request,
+      onCall: (call) => {
+        usedTools = true
+        return request.onCall(call)
+      },
+      onEvent: (event) => {
+        if (event.type === 'tool_started') usedTools = true
+        return request.onEvent(event)
+      },
+    }
+    const fallback = request.cli === 'antigravity' ? this.geminiFallback(request) : undefined
+    if (fallback !== undefined && this.limited(request.accountId) && !request.signal.aborted) {
+      this.noteRan(fallback, fallback.accountId, request.accountId)
+      return this.turnOn(fallback)
+    }
+    this.noteRan(observed, request.accountId)
+    let result = await this.turnOn(observed)
     let from = request.accountId
     for (const next of request.failover ?? []) {
       if (!isLimitFailure(result.error) || request.signal.aborted) break
       if (next === from || !this.signedIn(request.cli, next) || this.limited(next)) continue
-      this.noteRan(request, next, from)
-      result = await this.turnOn({ ...request, accountId: next })
+      this.noteRan(observed, next, from)
+      result = await this.turnOn({ ...observed, accountId: next })
       from = next
     }
+    // A cross-engine run starts from the brief. If tools already ran, replaying it could repeat a write or send.
+    if (fallback !== undefined && !usedTools && !request.signal.aborted && isLimitFailure(result.error)) {
+      this.noteRan(fallback, fallback.accountId, from)
+      return this.turnOn(fallback)
+    }
     return result
+  }
+
+  private geminiFallback(request: CliTurnRequest): CliTurnRequest | undefined {
+    const settings = this.settings()
+    const slot = request.thread.startsWith('helper:') ? 'helpers' : 'main'
+    const accounts = accountsOf(settings)
+    const preferred = [mainPickOf(settings, slot), ...mainRosterOf(settings)]
+    for (const account of accounts) {
+      if (account.kind === 'codex') preferred.push({ account: account.id, model: account.model })
+    }
+    const pick = preferred.find((candidate) =>
+      accounts.some((account) => account.id === candidate.account && account.kind === 'codex') &&
+      this.signedIn('codex', candidate.account) && !this.limited(candidate.account),
+    )
+    if (pick === undefined) return undefined
+    return { ...request, cli: 'codex', accountId: pick.account, model: pick.model, failover: [] }
   }
 
   private async turnOn(request: CliTurnRequest): Promise<{ text: string; error?: string }> {

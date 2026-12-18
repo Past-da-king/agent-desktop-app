@@ -255,7 +255,7 @@ export class VoiceService {
     const provider = settings.transcriptionProvider
     const agy = this.deps.antigravity
     const agyReady = provider !== 'gemini' && (agy?.available() ?? false)
-    const groqReady = provider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null
+    const groqReady = (this.deps.groqKey?.() ?? null) !== null
     if (!this.anyKey() && !groqReady && !agyReady) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
     if (pcm.length === 0) return { ok: true, text: '' }
     if (pcm.length > MAX_DICTATION_BYTES) return { ok: false, error: 'That recording is too long. Keep it under ten minutes.' }
@@ -339,7 +339,7 @@ export class VoiceService {
     const provider = this.deps.settings.get().transcriptionProvider
     return (
       this.key() !== null ||
-      (provider !== 'gemini' && ((this.deps.groqKey?.() ?? null) !== null || (this.deps.antigravity?.available() ?? false)))
+      (this.deps.groqKey?.() ?? null) !== null || (provider !== 'gemini' && (this.deps.antigravity?.available() ?? false))
     )
   }
 
