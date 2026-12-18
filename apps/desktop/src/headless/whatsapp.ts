@@ -16,7 +16,8 @@ export function whatsappWorkerInput(deviceId: string, value: unknown): WorkerEve
   return {
     source: 'whatsapp',
     event: 'whatsapp.message',
-    payload: { sender, title: chat, text, time: new Date(time).toISOString(), is_group: group },
+    // Keep metadata before the preview so the desk's payload excerpt preserves it for a long message.
+    payload: { sender, title: chat, time: new Date(time).toISOString(), is_group: group, text },
     dedupeKey: `android-${deviceId}-${id}`,
   }
 }
