@@ -1,3 +1,4 @@
+import { WATCHDOG_NOTICE } from './control'
 import { compareDeviceOrder } from '@agent/core'
 import { watchHolds } from '../main/runtime/holds'
 import { peerNoteAudio, peerNoteLive } from '../main/voice/peer-audio'
@@ -388,6 +389,16 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     },
   })
   const deviceHub = (): NonNullable<typeof devicesState.sync>['tools'] | null => devicesState.sync?.tools ?? null
+  ipc.handle(WATCHDOG_NOTICE, async (_event, target) => {
+    if (typeof target !== 'string' || target === '') throw new Error('A paired notification target is required.')
+    const hub = deviceHub()
+    if (hub === null) throw new Error('Devices is off.')
+    const result = await hub.call(target, 'notify_user', {
+      title: 'Impetix agent restarted',
+      body: 'The server restarted the agent after its health check failed for two minutes.',
+    })
+    if (!result.ok && result.state !== 'waiting') throw new Error(result.text)
+  })
   // The node's own controls as tools (tools/app-control.ts): Devices (once started) and Settings. No self update here.
   const appControl: AppControlDeps = { devices: () => getDevicesService(), links: () => devicesState.sync?.replicator.status() ?? [], settings, invoker: () => registryInvoker(registry) }
   // Recordings a linked device's mic makes here are written to disk as they happen (recordings/store.ts).

@@ -1,0 +1,11 @@
+[Unit]
+Description=Recover the Agent node after prolonged health failure
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/agent-node-watchdog.env
+RuntimeDirectory=agent-node-watchdog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 %h/.local/lib/agent-node/agent-node-watchdog.py %t/agent-node-watchdog ${AGENT_WATCHDOG_DEVICE}
+TimeoutStartSec=90

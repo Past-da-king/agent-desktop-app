@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Agent node health every 15 seconds
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

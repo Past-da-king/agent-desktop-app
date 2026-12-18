@@ -1,0 +1,10 @@
+[Unit]
+Description=Agent Tailscale userspace proxy
+
+[Service]
+ExecStart=%h/tailscale/tailscaled --tun=userspace-networking --socks5-server=localhost:1055 --outbound-http-proxy-listen=localhost:1055 --socket=%h/tailscaled.sock --statedir=%h/.ts-state
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

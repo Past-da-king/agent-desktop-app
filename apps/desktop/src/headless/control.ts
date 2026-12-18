@@ -12,7 +12,10 @@ import { DEVICES_CHANNELS, TRANSFER_CHANNELS } from '../shared/devices-channels'
 import type { HandlerTable } from './runtime'
 
 /** What the control line may call: the Devices settings, nothing else. */
+export const WATCHDOG_NOTICE = 'agent:node.watchdogNotice'
+
 const ALLOWED: ReadonlySet<string> = new Set([
+  WATCHDOG_NOTICE,
   DEVICES_CHANNELS.status,
   DEVICES_CHANNELS.offer,
   DEVICES_CHANNELS.cancelOffer,
