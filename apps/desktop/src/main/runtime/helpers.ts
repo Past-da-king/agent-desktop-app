@@ -404,9 +404,9 @@ export interface DeskSpec {
 export const DESK_BATCH_WINDOW_MS = 30 * 60_000
 const DESK_DELIVERED_MAX = 20
 
-/** What a desk is sent instead of the same batch again: the batch is already in its conversation. */
-export function deskRetryLine(key: string): string {
-  return `[The same batch as before (${key}), offered again after it could not finish. Its events are already in your conversation above: finish them now. Nothing new arrived with this message.]`
+/** A failed turn may never have reached the provider, so retries carry the full batch again. */
+function deskRetryMessage(key: string, message: string): string {
+  return `[Retry of batch ${key}. Use the event keys below to skip anything already handled.]\n\n${message}`
 }
 
 const DESK_CONTEXT_LIMIT = /input_too_large|input exceeds the maximum length|context_length_exceeded|maximum context length/i
@@ -1230,7 +1230,7 @@ export class HelperManager implements HelperHost {
       const previousPick = meta['pick'] as AiPick | undefined
       let outcome = await this.runDeskOnce(
         { ...spec, deskId: rotate ? '' : deskId },
-        again && !rotate ? deskRetryLine(key) : message,
+        again && !rotate ? deskRetryMessage(key, message) : message,
         checkpoint,
         rotate ? previousPick : undefined,
       )

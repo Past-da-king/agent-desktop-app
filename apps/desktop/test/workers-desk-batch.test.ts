@@ -89,23 +89,27 @@ describe('one pending delivery per desk batch', () => {
     expect(fake.requests.length).toBeGreaterThan(calls)
   })
 
-  it('a batch that failed is retried with a reminder, never another copy of its events', async () => {
-    let fail = 3
+  it('a failed batch retry carries the event key and payload in its latest message', async () => {
+    let fail = true
     fake = await startFakeAi((body) => {
-      if (JSON.stringify(body['messages'] ?? []).includes('PR-86-EVENT-MARKER') && fail > 0) {
-        fail -= 1
+      if (JSON.stringify(body['messages'] ?? []).includes('PR-86-EVENT-MARKER') && fail) {
         return { status: 400, text: 'invalid request (test failure)' }
       }
       return { text: 'QUIET: ok.' }
     })
     const manager = harness()
     const made = await manager.runDesk({ ...SPEC, batchKey: deskBatchKey(SPEC.routineId, ['ev-1']) }, '[1 new event] warm-up')
-    const spec = { ...SPEC, deskId: made.deskId, batchKey: deskBatchKey(SPEC.routineId, ['ev-86']) }
-    const tries = []
-    for (let i = 0; i < 4; i++) tries.push((await manager.runDesk(spec, BATCH)).state)
-    expect(tries.at(-1)).toBe('done')
-    const last = fake.requests[fake.requests.length - 1]!.body
-    expect(occurrences(last, 'PR-86-EVENT-MARKER')).toBeLessThanOrEqual(1)
+    const key = deskBatchKey(SPEC.routineId, ['ev-86'])
+    const spec = { ...SPEC, deskId: made.deskId, batchKey: key }
+    const message = `${BATCH} (key ev-86)`
+    expect((await manager.runDesk(spec, message)).state).toBe('failed')
+    fail = false
+    expect((await manager.runDesk(spec, message)).state).toBe('done')
+    const last = fake.requests.at(-1)!.body
+    const messages = last['messages'] as Array<{ role: string }>
+    const retry = JSON.stringify(messages.filter((entry) => entry.role === 'user').at(-1))
+    expect(retry).toContain(key)
+    expect(retry).toContain(message)
   })
 
   it('rotates an oversized desk while retaining duplicate-batch protection and its archived history', async () => {
