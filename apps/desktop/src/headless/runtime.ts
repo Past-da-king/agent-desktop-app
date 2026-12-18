@@ -92,6 +92,7 @@ import { loadIdentity } from '../main/devices/identity'
 import { routeLate } from '../main/devices/device-tools'
 import { findChromium, HeadlessBrowser } from './browser'
 import { headlessFacts } from './devices'
+import { WHATSAPP_WORKER, whatsappWorkerInput } from './whatsapp'
 import { readConfig } from './node-config'
 import { relayTool, type RelayTarget } from './relay-tool'
 import { FileKeyCipher } from './file-cipher'
@@ -200,6 +201,7 @@ export interface HeadlessRuntime {
   /** Where more handlers register (Settings > Devices channels): recorded in both. */
   ipcMain: IpcMainLike
   /** Replaced by the node server once it runs (device commands to the origin device). */
+  receivePhoneWhatsAppMessage(deviceId: string, value: unknown): Promise<true>
   actions: DeviceActions
   /** True while any chat has a turn running. */
   busy(): boolean
@@ -904,6 +906,21 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     ipc,
     registry,
     ipcMain,
+    async receivePhoneWhatsAppMessage(deviceId, value) {
+      const device = await store.get('device', deviceId)
+      if (device === null || device.revoked || device.kind !== 'phone' || device.platform !== 'android' || !device.roles.includes('screen')) {
+        throw new Error('A linked Android phone is required.')
+      }
+      if (stopped) throw new Error('The node is stopping.')
+      if (value === undefined) return true // Discover this node’s bridge without sending a preview.
+      const event = workers.addEvent(WHATSAPP_WORKER, whatsappWorkerInput(deviceId, value))
+      if (event !== null) {
+        broadcast(WORKERS_CHANGED, null)
+        // The persisted worker event survives a restart even if routing has not finished by the ACK.
+        void router.offer(event).catch(() => logger.warn('WhatsApp event routing failed', { id: event.id }))
+      }
+      return true
+    },
     actions,
     busy,
     onStop: (fn) => {

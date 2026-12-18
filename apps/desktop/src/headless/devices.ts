@@ -29,6 +29,7 @@ import { DeviceToolHost } from '../main/devices/device-tool-host'
 import { DevicesService, setDevicesService } from '../main/devices/service'
 import type { DeviceFacts } from '../main/devices/types'
 import type { HeadlessRuntime } from './runtime'
+import { WHATSAPP_PHONE_RPC } from './whatsapp'
 
 export interface HeadlessDevicesOptions {
   name: string
@@ -117,6 +118,7 @@ export async function startHeadlessDevices(runtime: HeadlessRuntime, options: He
     },
   })
   const node = service
+  node.host().addRpc(WHATSAPP_PHONE_RPC, (deviceId, args) => runtime.receivePhoneWhatsAppMessage(deviceId, args[0]))
   registerMediaFetch(node.host(), { get: (token) => runtime.shownMedia.get(token) })
   node.registerIpc(runtime.ipcMain)
   // The agent's Devices tools (tools/app-control.ts) find the node here, as on the desktop.

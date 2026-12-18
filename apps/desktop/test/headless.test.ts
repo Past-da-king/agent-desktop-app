@@ -30,6 +30,7 @@ import { pinnedJson, setNodeProxy } from '../src/headless/pinned'
 import { parseSocksProxy } from '../src/main/devices/socks'
 import { createServer as createTcpServer, connect as tcpConnect } from 'node:net'
 import { startHeadlessRuntime, type HeadlessRuntime } from '../src/headless/runtime'
+import { WHATSAPP_PHONE_RPC, WHATSAPP_WORKER } from '../src/headless/whatsapp'
 import { testContext } from './support'
 
 // Each test boots a whole runtime (two SQLite files, the tool registry); on a busy machine that takes seconds.
@@ -59,7 +60,7 @@ afterEach(async () => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-async function bootRuntime(dataDir: string): Promise<HeadlessRuntime> {
+async function bootRuntime(dataDir: string, quiet = true): Promise<HeadlessRuntime> {
   // What a paired node has after taking in the bundle: an API account with its key.
   const settings = new SettingsStore(join(dataDir, 'settings.json'))
   settings.save({ hasKey: true, mode: 'api_key', provider: 'openai', model: 'fake-model', allowHttp: true, notifications: false })
@@ -68,7 +69,7 @@ async function bootRuntime(dataDir: string): Promise<HeadlessRuntime> {
     dataDir,
     appDir: root,
     version: '9.9.9',
-    quiet: true,
+    quiet,
     // As on a machine with no Chromium: the browser tools stay listed and say so (headless-browser.test.ts has one).
     chromium: null,
     providerFactory: (_current, key) => (fake === null ? null : providerFor({ provider: 'openai', key, baseUrl: fake.url, allowHttp: true })),
@@ -127,6 +128,57 @@ describe('headless runtime', () => {
 })
 
 describe('headless node as a Devices node (A\'s server)', () => {
+  it('accepts a WhatsApp preview over a paired Android RPC, routes it to the desk, and dedupes a retry', async () => {
+    fake = await startFakeAi(() => ({ text: 'Synthetic WhatsApp preview handled.' }))
+    const dir = temp()
+    const runtime = await bootRuntime(dir, false)
+    const node = await startHeadlessDevices(runtime, { name: 'WhatsApp proof node', version: '9.9.9', listen: '127.0.0.1', port: 20000 + Math.floor(Math.random() * 30000) })
+    closers.push(() => node.stop())
+    const { port, fp, running } = node.status()
+    expect(running).toBe(true)
+    const base = `https://127.0.0.1:${port}`
+    const routine = await runtime.store.upsert('trigger', {
+      name: 'WhatsApp desk',
+      kind: 'event',
+      spec: JSON.stringify({ worker: WHATSAPP_WORKER, event: 'whatsapp.*' }),
+      prompt: 'Triage WhatsApp notifications.',
+      enabled: true,
+      gatherSeconds: 1,
+      profile: '',
+    })
+    const event = {
+      id: '00000000-1111-2222-3333-444444444444',
+      sender: 'Sam',
+      chat: 'Family',
+      text: '[photo]',
+      time: Date.now(),
+      group: true,
+    }
+    const mobile = { ...headlessFacts('proof handset', '0.15.133', [], ''), kind: 'phone', platform: 'android' } as const
+    const response = await pinnedJson(`${base}/v1/pair`, {
+      fp,
+      body: { code: node.offer().shortCode, device: mobile, wantRoles: ['screen'] },
+    })
+    const { pass } = response.json as { pass: string }
+    const client = await connectRpc(base, fp, pass, { ...mobile, wakeOnly: true })
+    closers.push(() => client.close())
+
+    expect(await client.call(WHATSAPP_PHONE_RPC)).toBe(true)
+    expect(await client.call(WHATSAPP_PHONE_RPC, event)).toBe(true)
+    expect(await client.call(WHATSAPP_PHONE_RPC, event)).toBe(true)
+    await expect(client.call(WHATSAPP_PHONE_RPC, { ...event, text: '' })).rejects.toThrow('Invalid WhatsApp event.')
+
+    const db = new DatabaseSync(join(dir, 'workers', 'workers.db'), { readOnly: true })
+    try {
+      const events = () => db.prepare('select source,event,payload,status,routine from worker_events where worker = ?').all(WHATSAPP_WORKER)
+      await waitUntil(async () => events().some((row) => row['status'] === 'routed'))
+      expect(events()).toEqual([expect.objectContaining({ source: 'whatsapp', event: 'whatsapp.message', status: 'routed', routine: routine.id })])
+      expect(fake.requests.some((request) => JSON.stringify(request.body).includes('[photo]'))).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
+
   it('pairs another headless node as a brain, and runs a chat turn for it over /v1/rpc', async () => {
     fake = await startFakeAi(() => ({ text: 'Answered by the server.' }))
     // Node one: the server that answers.
