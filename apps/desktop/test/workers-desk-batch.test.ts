@@ -30,12 +30,12 @@ const READY: Partial<Settings> = { ...DEFAULT_SETTINGS, hasKey: true, mode: 'api
 /** Memory is short on this computer: the helper queue is paused (one at a time at most). */
 const PAUSED: HelperResources = { short: () => 'memory is low (test)', busy: () => 'memory is low (test)', comfortable: () => 1, onSample: () => () => undefined }
 
-function harness(resources?: HelperResources): HelperManager {
+function harness(resources?: HelperResources, settings: Partial<Settings> = READY): HelperManager {
   store = new Store(':memory:')
   const manager = new HelperManager({
     store,
-    settings: settingsView(READY),
-    secrets: secretsView('test-key'),
+    settings: settingsView(settings),
+    secrets: { get: (name) => name === 'apiKey-backup' ? 'test-key' : secretsView('test-key').get(name) },
     providerFactory: () => providerFor({ provider: 'openai', key: 'test-key', baseUrl: fake!.url, allowHttp: true }),
     workerTools: buildWorkerToolset({ store }),
     deliver: () => undefined,
@@ -87,6 +87,26 @@ describe('one pending delivery per desk batch', () => {
     // A different batch still goes through.
     await manager.runDesk({ ...SPEC, deskId: done.deskId, batchKey: deskBatchKey(SPEC.routineId, ['ev-87']) }, '[1 new event] PR-87-EVENT-MARKER')
     expect(fake.requests.length).toBeGreaterThan(calls)
+  })
+
+  it('replays the batch on the configured DeepSeek fallback after a quota failure', async () => {
+    fake = await startFakeAi((body) => body['model'] === 'fake-model'
+      ? { status: 429, text: 'quota exhausted' }
+      : { text: 'QUIET: handled on backup.' })
+    const primary = { account: 'default', model: 'fake-model' }
+    const backup = { account: 'backup', model: 'deepseek-test', goodFor: '' }
+    const manager = harness(undefined, {
+      ...READY,
+      accounts: [
+        { id: 'default', label: 'Primary', kind: 'api', provider: 'openai', model: primary.model, hasKey: true },
+        { id: 'backup', label: 'Backup', kind: 'api', provider: 'deepseek', model: backup.model, hasKey: true },
+      ],
+      ai: { main: primary, helpers: primary, roster: [{ ...primary, goodFor: '' }, backup] },
+    })
+    const outcome = await manager.runDesk({ ...SPEC, batchKey: deskBatchKey(SPEC.routineId, ['ev-86']) }, BATCH)
+    expect(outcome).toMatchObject({ state: 'done', result: 'QUIET: handled on backup.' })
+    expect(fake.requests.at(-1)?.body['model']).toBe(backup.model)
+    expect(occurrences(fake.requests.at(-1)!.body, 'PR-86-EVENT-MARKER')).toBe(1)
   })
 
   it('a failed batch retry carries the event key and payload in its latest message', async () => {

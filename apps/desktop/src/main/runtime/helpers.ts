@@ -1238,6 +1238,23 @@ export class HelperManager implements HelperHost {
       if (!rotate && deskId !== '' && outcome.state === 'failed' && DESK_CONTEXT_LIMIT.test(outcome.result)) {
         outcome = await this.runDeskOnce({ ...spec, deskId: '' }, message, checkpoint, previousPick)
       }
+      if (outcome.state === 'failed' && isLimitFailure(outcome.result)) {
+        const failedRow = await this.store.get('chat_item', outcome.deskId)
+        const failedPick = parseMeta(failedRow?.meta ?? '')['pick'] as AiPick | undefined
+        const deps = this.brainDeps()
+        const settings = this.settings.get()
+        const failedAccount = accountById(settings, failedPick?.account ?? '')
+        const fallback = (await rosterFor(deps, MAIN_CHAT)).find((candidate) => {
+          const account = accountById(settings, candidate.account)
+          if (account === null || account.id === failedAccount?.id) return false
+          if (account.kind !== 'codex' && account.provider !== 'deepseek' && !candidate.model.startsWith('deepseek-')) return false
+          if (account.kind === failedAccount?.kind && account.provider === failedAccount.provider) return false
+          return isBrain(brainFor(deps, candidate))
+        })
+        if (fallback !== undefined) {
+          outcome = await this.runDeskOnce({ ...spec, deskId: '' }, message, checkpoint, fallback)
+        }
+      }
       if (key !== '' && outcome.deskId !== '' && outcome.state === 'done') {
         const list = recent.concat([{ key, at: this.now() }]).slice(-DESK_DELIVERED_MAX)
         await this.updateMeta(outcome.deskId, { deskBatch: null, deskDelivered: list }).catch(() => undefined)
