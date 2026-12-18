@@ -9,7 +9,7 @@ import { Supervisor } from '../src/main/workers/supervisor'
 import { waitFor } from '../../../packages/core/test/helpers'
 import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { guardChild, guardPipe, childPipeFailure, isChildPipeError, safeSocketWrite, safeSocketEnd, createPipeGuard } from '../src/main/runtime/safe-pipe'
+import { guardChild, guardPipe, childPipeFailure, isChildPipeError, safeSocketWrite, safeSocketEnd, createPipeGuard, onPipeWarning } from '../src/main/runtime/safe-pipe'
 import { uncaughtHandler, uncaughtPolicy } from '../src/main/alive'
 
 function pipeError(code: string): Error {
@@ -334,4 +334,20 @@ describe('review round eight regressions', () => {
       expect(fault).toHaveBeenCalledExactlyOnceWith(distinct)
     } finally { api.onPipeFault(() => undefined) }
   })
+})
+
+it('lets socket owners handle reconnect errors without reporting a child-process failure', async () => {
+  const socket = new PassThrough()
+  const warning = vi.fn()
+  onPipeWarning(warning)
+  try {
+    const ended = once(socket, 'error')
+    safeSocketWrite(socket, 'request')
+    const reset = pipeError('ECONNRESET')
+    socket.destroy(reset)
+    expect(await ended).toEqual([reset])
+    expect(warning).not.toHaveBeenCalled()
+  } finally {
+    onPipeWarning(() => undefined)
+  }
 })

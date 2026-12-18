@@ -235,8 +235,19 @@ export function guardOwnedStream(stream: Readable | Writable | null | undefined,
   })
 }
 
+const guardNetworkPipe = createPipeGuard((error) => {
+  if (!codes.has(codeOf(error))) reportPipeFailure(error)
+})
+
 function guardSocket(socket: Writable): void {
-  guardOwnedStream(socket, (error) => socket.destroy(error))
+  if (!hadOwner.has(socket)) hadOwner.set(socket, socket.listenerCount('error') > 0)
+  guardNetworkPipe(socket, (error) => {
+    if (!codes.has(codeOf(error)) && ownedStream(socket)) {
+      Reflect.set(error, socketOwned, true)
+      return
+    }
+    socket.destroy(error)
+  })
 }
 
 /** Socket close/error listeners remain responsible for request rejection and reconnect state. */
