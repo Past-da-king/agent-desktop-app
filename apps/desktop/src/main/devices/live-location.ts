@@ -69,10 +69,10 @@ function distanceWords(m: number): string {
 }
 function sentence(step: any, remaining: number, mode: string, speed: number | null, reroute: boolean, destination: string): string {
   const modifier = step.maneuver?.modifier
-  const turn = step.maneuver?.type === 'arrive' ? 'you will arrive' : modifier ? `turn ${modifier}` : 'continue'
+  const turn = step.maneuver?.type === 'arrive' ? 'you will arrive' : !modifier || modifier === 'straight' ? 'continue straight' : modifier === 'uturn' ? 'turn back' : modifier.startsWith('slight ') ? `bear ${modifier.slice(7)}` : `turn ${modifier}`
   const road = step.name ? ` onto ${step.name}` : ''
   const speedText = speed == null ? '' : ` Your ${mode === 'walking' ? 'pace' : 'speed'} is ${Math.round(speed)} kilometres per hour.`
-  const prefix = reroute ? 'You are off the previous route, rerouting. ' : ''
+  const prefix = reroute ? 'You are off route, rerouting. ' : ''
   return `${prefix}In about ${distanceWords(step.distance)}, ${turn}${road}, then it is ${distanceWords(remaining)} to ${destination}.${speedText}`
 }
 
@@ -117,7 +117,7 @@ export function liveLocationTools(): Tool[] {
       if (data.code !== 'Ok' || !route) throw new Error('No route found.')
       const geometry = route.geometry?.coordinates
       const distanceFromRoute = distanceFromPrevious ?? (Array.isArray(geometry) && geometry.length > 1 ? routeDistance(point, geometry) : null)
-      const offRoute = distanceFromRoute !== null && distanceFromRoute > 40 && (point.accuracy_m === null || point.accuracy_m <= 40)
+      const offRoute = distanceFromRoute !== null && distanceFromRoute > 40
       if (Array.isArray(geometry) && geometry.length > 1) {
         previousRoutes.set(key, { line: geometry, at: Date.now() })
         if (previousRoutes.size > 100) previousRoutes.delete(previousRoutes.keys().next().value!)
