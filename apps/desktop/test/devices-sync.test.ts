@@ -20,6 +20,7 @@ import { ProfileStore } from '../src/main/apps/profiles'
 import { fingerprintOf } from '../src/main/devices/pinned-fetch'
 import { TransferInbox, TransferSource } from '../src/main/devices/file-transfer'
 import { registerDevicesSync, type DevicesSync } from '../src/main/devices/sync'
+import { readLiveLocations } from '../src/main/devices/live-location'
 import { buildSystemPrompt as buildPrompt } from '../src/main/runtime/prompt'
 import { facts, startTestHost } from './devices-host'
 import { waitFor } from '../../../packages/core/test/helpers'
@@ -80,6 +81,9 @@ describe.skipIf(!hasOpenssl())('registerDevicesSync', () => {
     }
     const a = nodes['dev_a']!
     const b = nodes['dev_b']!
+    const t = new Date().toISOString()
+    expect(await hosts[0]!.rpc.get('device.location_live')!('phone-proof', [{ lat: -29, lng: 30, timestamp: t }])).toBe(true)
+    expect(readLiveLocations(undefined, 'phone-proof').at(-1)).toMatchObject({ device: 'phone-proof', lat: -29, lng: 30 })
 
     await a.store.upsert('task', { title: 'Made on A' })
     await waitFor(async () => (await b.store.list('task')).some((t) => t.title === 'Made on A'), 10_000)

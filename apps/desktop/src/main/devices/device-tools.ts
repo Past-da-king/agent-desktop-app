@@ -1,3 +1,4 @@
+import { liveLocationTools } from './live-location'
 import { DeviceQuestions } from './device-questions'
 import type { TransferQueue } from './transfer-engine'
 import { parseRequestSource, type RequestSource } from '../../shared/request-source'
@@ -1020,7 +1021,7 @@ export interface DeviceAgentToolDeps {
 }
 
 export function deviceAgentTools(deps: DeviceAgentToolDeps): Tool[] {
-  return [devicesListTool(deps), deviceToolTool(deps)]
+  return [devicesListTool(deps), deviceToolTool(deps), ...liveLocationTools()]
 }
 
 function devicesListTool(deps: DeviceAgentToolDeps): Tool {

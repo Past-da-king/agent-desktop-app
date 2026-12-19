@@ -1,3 +1,4 @@
+import { acceptLiveLocation } from './live-location'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runFileReceive, runReceiveFile, runServeFile } from './device-tool-host'
@@ -123,6 +124,7 @@ export function ownBrainIds(store: { deviceId: string; localValue(key: string): 
 }
 
 export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): DevicesSync {
+  host.addRpc('device.location_live', async (deviceId, args) => { acceptLiveLocation(deviceId, args[0]); return true })
   const store = deps.store
   store.setLocalValue(SELF_ID_KEY, host.self().id)
   const keeper = new BundleKeeper({ ...deps.bundle, local: store })
