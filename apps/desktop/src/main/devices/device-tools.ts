@@ -471,7 +471,7 @@ export class DeviceToolHub {
   async callEphemeral(target: string, tool: string, args: JsonObject): Promise<unknown> {
     // The ONE transfer's two halves: a chunk in (receive_file) and a chunk out (transfer_serve). file_receive is the
     // older whole-file call, still answered by versions that have only that.
-    if (tool !== 'receive_file' && tool !== 'transfer_serve' && tool !== 'file_receive') throw new Error('This channel only carries file transfer')
+    if (!['receive_file', 'transfer_serve', 'file_receive', 'location_live_start', 'location_live_stop'].includes(tool)) throw new Error('This channel only carries file transfers and live location controls')
     const host = this.host
     if (host === null || !host.isConnected(target)) throw new Error('The device is not connected to this computer right now')
     const facts = host.factsOf(target)

@@ -11,8 +11,8 @@ describe('local location control', () => {
     const dir = mkdtempSync(join(tmpdir(), 'location-control-'))
     const handlers = new Map<string, (...args: any[]) => unknown>()
     const ipc = { handle: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, handler), invoke: async (name: string, args: unknown[]) => handlers.get(name)!({}, ...args) }
-    const call = vi.fn().mockResolvedValue({ ok: true, state: 'done', text: 'started' })
-    const hub = { list: async () => [{ id: 'phone', name: 'A35', online: true, tools: ['location_live_start', 'location_live_stop'] }], call }
+    const call = vi.fn().mockResolvedValue('started')
+    const hub = { list: async () => [{ id: 'phone', name: 'A35', online: true, tools: ['location_live_start', 'location_live_stop'] }], callEphemeral: call }
     registerLocationControl(ipc as never, () => hub as never)
     const server = await startControl(dir, ipc as never)
     try {

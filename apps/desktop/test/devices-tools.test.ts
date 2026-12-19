@@ -100,6 +100,18 @@ async function from(store: Store, origin: MessageOrigin | null, chat = 'main'): 
 }
 
 describe('shared device tools: a phone', () => {
+  it('sends live location controls only to an attached phone without queuing them', async () => {
+    const { host, hub, store } = await setup()
+    host.facts.set('dev_phone', { ...facts('Test Phone', { kind: 'phone', platform: 'android' }), tools: [...PHONE_TOOLS, { name: 'location_live_start', description: '', params: {}, group: 'location', readOnly: false }] })
+    const stop = phone(host, (tool) => ({ ok: true, value: tool === 'location_live_start' ? 'started' : 'unexpected' }))
+    try {
+      expect(await hub.callEphemeral('dev_phone', 'location_live_start', { minutes: 1 })).toBe('started')
+      expect(await store.list('device_command')).toHaveLength(0)
+      host.connected.delete('dev_phone')
+      await expect(hub.callEphemeral('dev_phone', 'location_live_start', { minutes: 1 })).rejects.toThrow('not connected')
+      expect(await store.list('device_command')).toHaveLength(0)
+    } finally { stop() }
+  })
   it('lists devices with their tool groups, keeping the phone tools from its hello on its row', async () => {
     const { hub, store } = await setup()
     const tools = deviceAgentTools({ hub: () => hub })

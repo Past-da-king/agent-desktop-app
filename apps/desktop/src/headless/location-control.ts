@@ -17,9 +17,8 @@ export function registerLocationControl(ipc: HandlerTable, getHub: () => DeviceT
     const list = await hub.list()
     const matches = list.filter(d => d.id === target || d.name.toLowerCase() === target.toLowerCase())
     if (matches.length !== 1 || !matches[0]!.online || !matches[0]!.tools.includes(tool)) throw new Error('The requested device is offline, ambiguous or does not offer this tool.')
-    const result = await hub.call(matches[0]!.id, tool, args as never)
-    if (result.state !== 'done' || !result.ok) throw new Error(result.text)
-    return { device: matches[0]!.id, text: result.text }
+    const result = await hub.callEphemeral(matches[0]!.id, tool, args as never)
+    return { device: matches[0]!.id, text: typeof result === 'string' ? result : JSON.stringify(result) }
   }
   ipc.handle(LOCATION_CONTROL.start, (_e, target, args) => call(target, 'location_live_start', args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {}))
   ipc.handle(LOCATION_CONTROL.stop, (_e, target) => call(target, 'location_live_stop'))
