@@ -1,4 +1,4 @@
-import { schema, str, type Tool } from '@agent/core'
+import { schema, str, int, type Tool } from '@agent/core'
 
 export interface LivePoint {
   device: string
@@ -45,7 +45,7 @@ export function readLiveLocations(since?: string, device?: string): LivePoint[] 
   const after = since ? Date.parse(since) : -Infinity
   if (Number.isNaN(after)) throw new Error('since must be an ISO timestamp')
   const cutoff = Math.max(after, Date.now() - MAX_AGE_MS)
-  return points.filter(p => Date.parse(p.timestamp) > cutoff && (!device || p.device === device))
+  return points.filter(p => Date.parse(p.timestamp) > cutoff && (!device || p.device === device)).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
 }
 
 /** Distance from a point to the nearest segment of the previous route, in metres. */
@@ -78,10 +78,15 @@ function sentence(step: any, remaining: number, mode: string, speed: number | nu
 
 export function liveLocationTools(): Tool[] {
   return [{
-    spec: { name: 'location_live_read', description: 'Read recent live location points pushed by a linked phone. Without since, returns the latest point.', schema: schema([], { since: str('ISO timestamp; return points after this time'), device: str('Optional device id') }) },
+    spec: { name: 'location_live_read', description: 'Read recent live location points pushed by a linked phone. Without since, returns the latest point.', schema: schema([], { since: str('ISO timestamp; return points after this time'), device: str('Optional device id'), limit: int('Maximum points per page, default 100 and maximum 500') }) },
     run: async input => {
       const found = readLiveLocations(typeof input['since'] === 'string' ? input['since'] : undefined, typeof input['device'] === 'string' ? input['device'] : undefined)
-      return JSON.stringify(input['since'] ? found : (found.at(-1) ?? null))
+      if (!input['since']) return JSON.stringify(found.at(-1) ?? null)
+      const limit = typeof input['limit'] === 'number' && Number.isFinite(input['limit']) ? Math.max(1, Math.min(500, Math.floor(input['limit']))) : 100
+      let end = Math.min(limit, found.length)
+      while (end < found.length && found[end]?.timestamp === found[end - 1]?.timestamp) end++
+      const page = found.slice(0, end)
+      return JSON.stringify({ points: page, more: end < found.length, next_since: page.at(-1)?.timestamp ?? null })
     },
   }, {
     spec: { name: 'nav_status', description: 'Get walking (default) or driving distance, ETA and next turn from the latest live location. Reroutes when off the previous route. Uses public OSM routing and Nominatim; coordinates are sent to those services.', schema: schema(['destination'], { destination: str('Place name or latitude,longitude'), mode: str('walking (default) or driving'), device: str('Optional device id') }) },

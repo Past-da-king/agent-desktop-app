@@ -9,6 +9,17 @@ describe('live location', () => {
     expect(readLiveLocations(new Date(Date.parse(timestamp) - 1).toISOString(), 'phone-a')).toContainEqual(p)
     expect(readLiveLocations(undefined, 'other')).not.toContainEqual(p)
   })
+  it('pages a route without dropping the remaining points', async () => {
+    const now = Date.now()
+    for (let i = 0; i < 3; i++) acceptLiveLocation('page-phone', { lat: -29, lng: 30 + i / 1000, timestamp: new Date(now - 3000 + i * 1000).toISOString() })
+    const tool = liveLocationTools().find(t => t.spec.name === 'location_live_read')!
+    const first = JSON.parse(await tool.run({ since: new Date(now - 4000).toISOString(), device: 'page-phone', limit: 1 }, {} as any) as string)
+    expect(first.points).toHaveLength(1)
+    expect(first.more).toBe(true)
+    const second = JSON.parse(await tool.run({ since: first.next_since, device: 'page-phone', limit: 5 }, {} as any) as string)
+    expect(second.points).toHaveLength(2)
+    expect(second.more).toBe(false)
+  })
   it('deduplicates retries from one device', () => {
     const event = { event_id: 'retry-1', lat: -29, lng: 30, timestamp: new Date().toISOString() }
     acceptLiveLocation('retry-phone', event)
