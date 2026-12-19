@@ -13,6 +13,7 @@ import { ActsForMe } from '../main/runtime/acts-for-me'
  * in anything that imports 'electron'. The app contract (every ipc handler) is collected into a table, so the node
  * server can serve the same methods over /v1/rpc that the window calls over IPC.
  */
+import { registerLocationControl } from './location-control'
 import { mkdirSync } from 'node:fs'
 import { hostname as osHostname } from 'node:os'
 import { join } from 'node:path'
@@ -231,6 +232,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const logger = new Logger(join(dir, 'logs'))
   const ipc = new HandlerTable()
+  registerLocationControl(ipc, () => devicesState.sync?.tools ?? null)
   const registry = new HandlerRegistry()
   const ipcMain = recordHandlers(ipc, registry)
   const broadcast = (channel: string, payload?: unknown): void => ipc.broadcast(channel, payload)

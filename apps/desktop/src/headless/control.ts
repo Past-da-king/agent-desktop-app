@@ -1,3 +1,4 @@
+import { LOCATION_CONTROL } from './location-control'
 import { safeSocketEnd } from '../main/runtime/safe-pipe'
 /**
  * The running node's local control line: a Unix socket in the data folder (0600, so only this user), one JSON
@@ -16,6 +17,7 @@ export const WATCHDOG_NOTICE = 'agent:node.watchdogNotice'
 
 const ALLOWED: ReadonlySet<string> = new Set([
   WATCHDOG_NOTICE,
+  LOCATION_CONTROL.start, LOCATION_CONTROL.read, LOCATION_CONTROL.stop,
   DEVICES_CHANNELS.status,
   DEVICES_CHANNELS.offer,
   DEVICES_CHANNELS.cancelOffer,
