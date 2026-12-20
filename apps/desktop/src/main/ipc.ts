@@ -2,6 +2,7 @@
  * Every `AgentApi` method over real IPC. Handlers validate their arguments, because the renderer
  * is untrusted: it may never make the main process read an arbitrary path or write a huge string.
  */
+import { unusableTranscript } from './dictation/failure'
 import { AccountChecks, withApiAccounts } from './account-checks'
 import { makeSendOnce } from './runtime/send-once'
 import {
@@ -111,7 +112,7 @@ export interface ChatRunner {
    * Instant send (runtime/runner.ts): the message is in the chat NOW with `text` (the live caption) marked pending; the
    * agent's turn waits for the take `id` to be written down (dictation/pending.ts), at most its cap.
    */
-  sendDictated?(text: string, attachments: Attachment[], chat: string | undefined, origin: MessageOrigin | undefined, id: string, options?: { voice?: boolean }): Promise<void>
+  sendDictated?(text: string, attachments: Attachment[], chat: string | undefined, origin: MessageOrigin | undefined, id: string, options?: { voice?: boolean; transcriptionFailed?: boolean }): Promise<void>
   stop(chat?: string): void
   state(chat?: string): RunState
   /** Several chats at once: every chat with something going on. */
@@ -185,6 +186,7 @@ export interface InstantSendDeps {
   accept(input: { id: string; chat: string | null; live: string; pcm: Buffer }): Promise<unknown>
   /** Remember what to do with the whole-take text when it lands (the kept recording's transcript). */
   keepFinal(id: string, final: (text: string) => void): void
+  attachedTake?(attachments: Attachment[]): Promise<string | null>
 }
 
 export interface IpcDeps {
@@ -252,11 +254,14 @@ export function registerIpc(deps: IpcDeps): () => void {
   // A message that names a project with '@' goes to that project's chat, from the window and every linked device alike.
   /** `dictation` in the send options: a message whose words are still being written down from its audio (instant send). */
   const sendMaybeDictated = async (text: string, attachments: Attachment[], target: string | undefined, origin: MessageOrigin | undefined, rawOptions: unknown): Promise<boolean> => {
-    const options = typeof rawOptions === 'object' && rawOptions !== null ? (rawOptions as Record<string, unknown>)['dictation'] : undefined
-    if (typeof options !== 'object' || options === null || deps.chat.sendDictated === undefined || deps.instant === undefined) return false
-    const dictation = options as { handOff?: unknown; id?: unknown; caption?: unknown; voice?: unknown }
-    // A voice message (9 Dec 2026, "send my audio like WhatsApp does"): the chat shows his recording, the agent reads its text.
-    const voice = dictation.voice === true ? { voice: true } : undefined
+    if (deps.chat.sendDictated === undefined || deps.instant === undefined) return false
+    const options = typeof rawOptions === 'object' && rawOptions !== null ? rawOptions as Record<string, unknown> : {}
+    const raw = options['dictation']
+    const dictation = (typeof raw === 'object' && raw !== null ? raw : {}) as {
+      handOff?: unknown; id?: unknown; voice?: unknown; failed?: unknown; transcriptionFailed?: unknown
+    }
+    const transcriptionFailed = options['transcriptionFailed'] === true || dictation.failed === true || dictation.transcriptionFailed === true
+    const voice = { voice: dictation.voice === true, transcriptionFailed }
     if (dictation.handOff === true) {
       // The desktop's own box or shortcut: stop the mic now and take its audio; no waiting for the words.
       const taken = deps.instant.handOff(target ?? 'main')
@@ -271,6 +276,13 @@ export function registerIpc(deps: IpcDeps): () => void {
     if (typeof dictation.id === 'string' && /^[\w:-]{1,64}$/.test(dictation.id)) {
       await deps.chat.sendDictated(text, [...attachments], target, origin, dictation.id, voice)
       return true
+    }
+    if (transcriptionFailed || unusableTranscript(text)) {
+      const attached = await deps.instant.attachedTake?.(attachments)
+      if (attached != null) {
+        await deps.chat.sendDictated(text, [...attachments], target, origin, attached, { voice: true, transcriptionFailed })
+        return true
+      }
     }
     return false
   }

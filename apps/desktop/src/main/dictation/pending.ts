@@ -13,12 +13,13 @@
  * - `resume` (called at start) runs every take that was queued or running when the app closed.
  */
 import { promises as fsp } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import type { Attachment } from '@agent/core'
 import { wavHeader, writeAtomic } from '../recordings/store'
 
 import type { BatchResult } from './controller'
+import { unusableTranscript } from './failure'
 
 export type TakeState = 'uploading' | 'queued' | 'running' | 'done' | 'failed'
 
@@ -281,6 +282,16 @@ export class PendingTakes {
     return this.load(id)
   }
 
+  /** Only audio already accepted by this queue can be used as an implicitly attached take. */
+  async attachedTake(attachments: Attachment[]): Promise<string | null> {
+    for (const file of attachments) {
+      const id = basename(file.path, '.wav')
+      if (!ID_PATTERN.test(id) || file.path !== join(this.deps.dir, `${id}.wav`)) continue
+      if (await this.audioAttachment(id) !== null) return id
+    }
+    return null
+  }
+
   /** Materialise the acknowledged take as a playable attachment, including on retry or restart. */
   async audioAttachment(id: string): Promise<Attachment | null> {
     const record = await this.load(id)
@@ -308,8 +319,17 @@ export class PendingTakes {
    * that is already done answers at once; one that failed or timed out answers with the caption and a note.
    */
   async settled(id: string, capMs?: number, live = ''): Promise<Settled | null> {
-    const record = await this.load(id)
-    if (record !== null && record.state === 'done') return { id, text: record.text ?? record.live, clean: true, note: null }
+    const record = await this.serialised(id, async () => {
+      const current = await this.load(id)
+      if (current?.state === 'done' && unusableTranscript(current.text ?? current.live)) {
+        current.state = 'queued'
+        delete current.text
+        await this.save(current)
+        this.start(id)
+      }
+      return current
+    })
+    if (record?.state === 'done') return { id, text: record.text ?? record.live, clean: true, note: null }
     if (record !== null && record.state === 'failed') return { id, text: record.live, clean: false, note: FAILED_NOTE }
     // The audio may still be on its way (the message is in the chat before the device uploads the take): wait for it
     // under the longest cap; once it is here the cap is the take's own.
@@ -357,12 +377,13 @@ export class PendingTakes {
       const extra = { names: record.names ?? [], languages: record.languages ?? [] }
       const transcribe = () => this.deps.batch(pcm, AbortSignal.timeout(passLimitMs(pcm.length)), extra)
       result = await transcribe()
-      const tooShort = (text: string) => text.trim().length < Math.min(pcm.length / 32_000 * 3, record.live.trim().length / 2)
-      if (!result.ok || result.text.trim() === '' || tooShort(result.text)) {
+      const captionLength = unusableTranscript(record.live) ? 0 : record.live.trim().length
+      const usable = (text: string) => !unusableTranscript(text) && text.trim().length >= Math.min(pcm.length / 32_000 * 3, captionLength / 2)
+      if (!result.ok || !usable(result.text)) {
         this.deps.log('Retrying transcription from complete recording', { id, bytes: pcm.length })
         const retry = await transcribe()
-        if (retry.ok && retry.text.trim() !== '' && !tooShort(retry.text)) result = retry
-        else if (result.ok && tooShort(result.text)) result = { ok: false, error: 'The full-audio transcript was incomplete.' }
+        if (retry.ok && usable(retry.text)) result = retry
+        else if (result.ok) result = { ok: false, error: 'No usable transcript returned.' }
       }
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : 'Could not transcribe that.' }

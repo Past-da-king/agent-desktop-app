@@ -6,6 +6,7 @@
  * transcript lands in the chat as one compact `call` row; anything it showed is already there as an
  * agent message.
  */
+import { unusableTranscript } from '../dictation/failure'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -249,10 +250,11 @@ export class VoiceService {
       mode?: 'verbatim' | 'smart'
       signal?: AbortSignal
       timeoutMs?: number
+      phoneTake?: boolean
     } = {},
   ): Promise<VoiceResult<{ text: string }>> {
     const settings = this.deps.settings.get()
-    const provider = settings.transcriptionProvider
+    const provider = options.phoneTake ? 'groq' : settings.transcriptionProvider
     const agy = this.deps.antigravity
     const agyReady = provider !== 'gemini' && (agy?.available() ?? false)
     const groqReady = (this.deps.groqKey?.() ?? null) !== null
@@ -262,6 +264,7 @@ export class VoiceService {
     const timeoutMs = options.timeoutMs ?? transcribeLimitMs(pcm.length)
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
+    const hydrogenTimeout = options.phoneTake ? Math.min(timeoutMs / 2, transcribeLimitMs(pcm.length)) : timeoutMs
     try {
       let names = options.names ?? []
       if (names.length === 0 && typeof (this.deps.store as Partial<DataStore> | undefined)?.list === 'function') {
@@ -276,6 +279,7 @@ export class VoiceService {
       const { text } = await routeTranscription(
         {
           provider,
+          ...(options.phoneTake ? { phoneTake: true } : {}),
           key: () => this.deps.groqKey?.() ?? null,
           ...(this.deps.fetchImpl === undefined ? {} : { fetchImpl: this.deps.fetchImpl }),
           model: settings.groqModel,
@@ -292,8 +296,8 @@ export class VoiceService {
                     (
                       await agy.transcribe(pcm, {
                         names,
-                        signal,
-                        timeoutMs,
+                        signal: options.phoneTake ? AbortSignal.any([signal, AbortSignal.timeout(hydrogenTimeout)]) : signal,
+                        timeoutMs: hydrogenTimeout,
                       })
                     ).text,
                 },
@@ -303,14 +307,16 @@ export class VoiceService {
               names,
               ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
               ...(options.mode === undefined ? {} : { mode: options.mode }),
-              model: settings.dictationModel,
+              model: options.phoneTake ? 'gemini-3.5-flash-lite' : settings.dictationModel,
               signal,
             }),
         },
         pcm,
       )
+      if (options.phoneTake && unusableTranscript(text)) return { ok: false, error: 'No usable transcript returned.' }
       return { ok: true, text }
     } catch (error) {
+      if (options.phoneTake) return { ok: false, error: 'Phone audio transcription failed.' }
       return { ok: false, error: explain(error) }
     }
   }

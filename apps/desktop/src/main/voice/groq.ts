@@ -16,6 +16,7 @@
  * Direct Gemini (`transcriptionProvider = 'gemini'`):
  *  - Uses Gemini API only.
  */
+import { unusableTranscript } from '../dictation/failure'
 import { editDistance } from '@agent/core'
 
 import { soundKey, soundsLike } from '../dictation/respell'
@@ -336,6 +337,8 @@ export interface AntigravityRouteDep {
 export interface RouterDeps extends GroqDeps {
   /** 'groq' = smart routing (default), 'antigravity' = Gemini AI Pro directly, 'gemini' = Gemini API only. */
   provider: 'groq' | 'antigravity' | 'gemini'
+  /** Full phone takes always try the fast provider first. */
+  phoneTake?: boolean
   model?: string
   names?: string[]
   /** The caller's own cancel or deadline: when it fires, nothing more is tried. */
@@ -381,6 +384,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     const started = Date.now()
     try {
       const text = await deps.antigravity.transcribe()
+      if (unusableTranscript(text)) throw new AntigravityError('No usable transcript returned')
       log(path, { ms: Date.now() - started, ...fields })
       return { ok: true, text, path }
     } catch (error) {
@@ -390,7 +394,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
         path,
         ms: Date.now() - started,
         rateLimited,
-        reason: error instanceof Error ? error.message.slice(0, 160) : String(error),
+        ...(!deps.phoneTake ? { reason: error instanceof Error ? error.message.slice(0, 160) : String(error) } : {}),
       })
       return { ok: false, rateLimited, error }
     }
@@ -423,7 +427,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
   const seconds = pcm.length / (INPUT_RATE * 2)
 
   // Long audio (> 60 s): route to Antigravity when available; fall through to Groq / Gemini API if it fails or is rate-limited.
-  if (seconds > LONG_AUDIO_SECONDS && deps.antigravity?.available() === true) {
+  if (!deps.phoneTake && seconds > LONG_AUDIO_SECONDS && deps.antigravity?.available() === true) {
     const attempt = await tryAntigravity('antigravity-long', { seconds: Math.round(seconds) })
     if (attempt.ok) return { text: attempt.text, path: attempt.path }
   }
@@ -439,6 +443,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
   let result: GroqResult | null = null
   try {
     result = await callGroq()
+    if (deps.phoneTake && unusableTranscript(result.text)) throw new Error('No usable transcript returned')
   } catch (error) {
     // The caller gave up: no fallback call on top of it.
     if (deps.signal?.aborted === true) throw error
@@ -466,6 +471,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
   const words = (text: string): number => (text.trim() === '' ? 0 : text.trim().split(/\s+/).length)
   const tooShort = (text: string): boolean => seconds >= 20 && words(text) < seconds / 6
   const settle = async (text: string, path: TranscriptionPath): Promise<{ text: string; path: TranscriptionPath }> => {
+    if (deps.phoneTake && unusableTranscript(text)) return { text: result.text, path: 'groq' }
     if (!tooShort(text)) return { text, path }
     let best = words(result.text) > words(text) ? result.text : text
     if (tooShort(best)) {

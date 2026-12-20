@@ -74,6 +74,7 @@ import { buildSystemPrompt, type ProjectContext } from './prompt'
 import type { CliId } from './cli-agent'
 import { quietTapNote } from './openui-prompt'
 import { prepareMessage, type PreparedMessage } from './attachment-text'
+import { UNTRANSCRIBED_VOICE_NOTE, unusableTranscript } from '../dictation/failure'
 import type { PendingTakes } from '../dictation/pending'
 import { branchChat, chatOf, chatTag, handoffText, threadFor } from './chat-lines'
 import { FIRST_TURN_ROWS, GAP_KINDS, SEEN_ROWS, gapNote } from './gap-note'
@@ -775,11 +776,11 @@ export class Runner {
    * and only then does the agent read it. If the pass failed or timed out the agent gets the caption plus a short note
    * and the row says so (meta.dictation.failed), which shows Retry.
    */
-  async sendDictated(text: string, attachments: Attachment[], chat: string = MAIN_CHAT, origin: MessageOrigin | JsonObject | undefined, take: string, options?: { voice?: boolean }): Promise<void> {
+  async sendDictated(text: string, attachments: Attachment[], chat: string = MAIN_CHAT, origin: MessageOrigin | JsonObject | undefined, take: string, options?: { voice?: boolean; transcriptionFailed?: boolean }): Promise<void> {
     const takes = this.takes
     if (takes === null) return this.send(text, attachments, chat, origin)
     if (attachments.length > 0) this.allowFiles(attachments.map((attachment) => attachment.path))
-    const caption = text.trim()
+    const caption = options?.transcriptionFailed === true || unusableTranscript(text) ? '' : text.trim()
     const meta: JsonObject = {
       attachments: attachments as unknown as JsonObject[],
       ...chatTag(chat),
@@ -790,7 +791,7 @@ export class Runner {
       // Not with any agent yet: a restart before the take settles still hands it over (restore).
       delivered: false,
     }
-    const row = await this.addUserItem(chat, caption === '' ? '…' : caption, JSON.stringify(meta))
+    const row = await this.addUserItem(chat, caption === '' ? UNTRANSCRIBED_VOICE_NOTE : caption, JSON.stringify(meta))
     this.takeRows.set(take, row.id)
     const line = this.line(chat)
     void this.afterTake(line, row.id, take, caption, attachments)
@@ -801,7 +802,10 @@ export class Runner {
     if (takes === null) return
     const settled = await takes.settled(take, Infinity, caption)
     const clean = settled?.clean === true
-    const said = (settled?.text ?? caption).trim() === '' ? caption : (settled?.text ?? caption)
+    const fallback = unusableTranscript(caption) || unusableTranscript(settled?.text ?? caption)
+      ? UNTRANSCRIBED_VOICE_NOTE
+      : (settled?.text ?? caption)
+    const said = clean ? settled.text : fallback
     if (this.disposing) return
     const audio = await takes.audioAttachment(take)
     if (audio === null) return
@@ -809,7 +813,7 @@ export class Runner {
     this.allowFiles([audio.path])
     await this.refineDictated(take, said, clean, line.chat, files)
     if (this.disposing) return
-    const note = clean ? 'transcript from full audio' : settled?.note
+    const note = clean ? 'transcript from full audio' : said === UNTRANSCRIBED_VOICE_NOTE ? null : settled?.note
     const prepared = await prepareMessage(note ? `${said}\n(${note})` : said, files)
     if (line.running) await this.patchMeta(rowId, QUEUED)
     // Keep this turn on the computer with the immutable source recording.

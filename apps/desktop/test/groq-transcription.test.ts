@@ -117,6 +117,23 @@ describe('the router', () => {
       expect(r.geminiCalls()).toBe(1)
     }
   })
+  it('tries Groq first on a long phone take and skips status text from both providers', async () => {
+    const quota = '⚠ Individual quota reached. Resets in 52h27m12s.'
+    const r = router({ body: { ...GOOD, text: quota } })
+    const out = await routeTranscription({
+      ...r.deps,
+      phoneTake: true,
+      antigravity: {
+        available: () => true,
+        transcribe: async () => {
+          expect(r.groq.seen).toHaveLength(1)
+          return quota
+        },
+      },
+    }, Buffer.alloc(70 * 32_000))
+    expect(out).toEqual({ text: 'from gemini', path: 'gemini-groq-failed' })
+    expect(r.geminiCalls()).toBe(1)
+  })
   it('quietly uses Gemini with no Groq key, without calling Groq', async () => {
     const r = router({ body: GOOD, key: null })
     expect((await routeTranscription(r.deps, PCM)).path).toBe('gemini-no-groq-key')

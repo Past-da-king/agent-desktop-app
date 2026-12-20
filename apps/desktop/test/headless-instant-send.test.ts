@@ -84,6 +84,46 @@ describe('agent-node instant send', () => {
     expect(prompt).not.toContain('construction head')
   })
 
+  const quota = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 52h27m12s.'
+
+  it('replaces a phone quota notice even when a provider returns a notice as successful text', async () => {
+    fake = await startFakeAi(() => ({ text: 'Done.' }))
+    const transcript = 'Please send the recording to my project chat.'
+    const transcribe = vi.spyOn(VoiceService.prototype, 'transcribe')
+      .mockResolvedValueOnce({ ok: true, text: quota })
+      .mockResolvedValueOnce({ ok: true, text: transcript })
+    const runtime = await boot(dataDir())
+    const id = 'take-quota'
+    await call(runtime, CHANNELS.chat.send, quota, [], MAIN_CHAT, { dictation: { id, voice: true } })
+    expect((await userRow(runtime)).text).toBe('[voice note, not transcribed]')
+    await call(runtime, CHANNELS.voice.takeAudio, { id, chat: MAIN_CHAT, caption: quota, audio: pcm() })
+    await waitFor(() => fake!.requests.length > 0, 10_000)
+    expect(transcribe).toHaveBeenLastCalledWith(expect.any(Buffer), expect.objectContaining({ phoneTake: true }))
+    expect((await userRow(runtime)).text).toBe(transcript)
+    const prompt = JSON.stringify(fake.requests)
+    expect(prompt).toContain(transcript)
+    expect(prompt).toContain('(transcript from full audio)')
+    expect(prompt).not.toContain(quota)
+  })
+
+  it('hands over the recording and a placeholder when text flagged by the phone cannot be recovered', async () => {
+    fake = await startFakeAi(() => ({ text: 'Done.' }))
+    vi.spyOn(VoiceService.prototype, 'transcribe').mockResolvedValue({ ok: false, error: 'quota' })
+    const runtime = await boot(dataDir())
+    const id = 'take-flag'
+    const caption = 'Unrecognized vendor status'
+    await call(runtime, CHANNELS.chat.send, caption, [], MAIN_CHAT, { dictation: { id, failed: true } })
+    await call(runtime, CHANNELS.voice.takeAudio, { id, chat: MAIN_CHAT, caption, audio: pcm() })
+    await waitFor(() => fake!.requests.length > 0, 10_000)
+    const row = await userRow(runtime)
+    expect(row.text).toBe('[voice note, not transcribed]')
+    const [file] = JSON.parse(row.meta).attachments
+    const prompt = JSON.stringify(fake.requests)
+    expect(prompt).toContain('[voice note, not transcribed]')
+    expect(prompt).toContain(file.path)
+    expect(prompt).not.toContain(caption)
+  })
+
   it('resumes a 38-second upload and attaches every sample after retrying a short transcript', async () => {
     fake = await startFakeAi(() => ({ text: 'Done.' }))
     const audio = Uint8Array.from({ length: 38 * 32_000 }, (_, i) => i % 251)

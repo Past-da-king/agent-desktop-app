@@ -790,7 +790,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   // Instant send (dictation/instant.ts, the same code the desktop app runs): a phone's dictated message is in the chat at
   // once, its whole take is written down here in one pass, and the agent's turn starts when the clean text lands.
   const takeBatch = createTakeBatch({
-    voice,
+    voice: { transcribe: (pcm, options) => voice.transcribe(pcm, { ...options, phoneTake: true }) },
     // His two languages, English and isiZulu, in front of whatever this machine reports: a node has no microphone, so
     // the phone's own list is all it would otherwise have to go on (11 Dec 2026).
     languages: () => speechLanguages(['en-ZA', 'zu-ZA'], Intl.DateTimeFormat().resolvedOptions().locale),
@@ -833,7 +833,12 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   const disposeIpc = registerIpc({
     acts,
     // No microphone on this node: a phone's take arrives by voice.takeAudio, the desktop's hand-off never applies.
-    instant: { handOff: () => null, accept: async (input) => void (await instant.queue.accept(input)), keepFinal: (id, final) => void instant.takeFinals.set(id, final) },
+    instant: {
+      handOff: () => null,
+      accept: async (input) => void (await instant.queue.accept(input)),
+      keepFinal: (id, final) => void instant.takeFinals.set(id, final),
+      attachedTake: (attachments) => instant.queue.attachedTake(attachments),
+    },
     recordings,
     store,
     settings,
