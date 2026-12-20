@@ -6,13 +6,14 @@
  *   'sandbox' for a development build, 'production' for TestFlight / App Store). Tokens are kept in
  *   `<userData>/devices/apns-tokens.json` (0600), one per paired device.
  * - A reply to him, an approval or question still waiting, is pushed to every registered iPhone. The payload is
- *   generic ("New message"): the words never go to Apple. The app fetches the rows from this node when it opens or
+ *   generic ("New message"), with the real words as an AES-256-GCM blob in `enc` that only the iPhone's notification
+ *   extension can open: the words never go to Apple in the clear. The app fetches the rows from this node when it opens or
  *   wakes (data.list / data.since) and posts the real text as a local notification with the same identifier (the
  *   apns-collapse-id), which replaces the generic one.
  * - The signing key comes from the Vault (items `apns-hina-agent` (the .p8) and `apns-hina-agent-keyid`), read on each
  *   use and never kept on disk or in the environment. Without it nothing is sent and nothing fails.
  */
-import { createPrivateKey, sign, type KeyObject } from 'node:crypto'
+import { createCipheriv, createPrivateKey, randomBytes, sign, type KeyObject } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { connect, type ClientHttp2Session } from 'node:http2'
 import { dirname, join } from 'node:path'
@@ -34,6 +35,8 @@ export type ApnsEnv = 'sandbox' | 'production'
 export interface PushItem {
   kind: 'reply' | 'approval' | 'question'
   rowId: string
+  /** Plain words for the lock screen. Only ever leaves this node encrypted (see sealPreview). */
+  preview?: string
 }
 
 interface RowLike {
@@ -57,8 +60,36 @@ export function pushOf(row: RowLike, now: number): PushItem | null {
   return wake === null ? null : { kind: 'reply', rowId: wake.id }
 }
 
-/** The JSON body APNs gets: generic words, the row id for the tap, content-available so the app can fetch. */
-export function payloadOf(item: PushItem): { body: string; collapseId: string } {
+/** Chat text as plain words: no code or OpenUI fences, no markdown marks, links reduced to their label, about 180 chars. */
+export function previewOf(text: unknown, max = 180): string {
+  if (typeof text !== 'string') return ''
+  let t = text.replace(/```[\s\S]*?(```|$)/g, ' ')
+  t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  t = t.replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '').replace(/[*_`~|]/g, '')
+  t = t.replace(/\s+/g, ' ').trim()
+  if (t.length <= max) return t
+  return `${t.slice(0, max - 1).trimEnd()}\u2026`
+}
+
+/** One line for a card: its first line of words, or null when there is nothing to say. */
+export function cardSummaryOf(row: RowLike): string {
+  return previewOf(row.text, 120)
+}
+
+/**
+ * End-to-end encryption of the lock-screen words. AES-256-GCM, key = the 32 bytes the iPhone made and sent in
+ * push.register (it also holds them in the App Group keychain for its notification extension). Output is base64 of
+ * nonce(12) || ciphertext || tag(16), the layout of CryptoKit's AES.GCM.SealedBox.combined. The plaintext is JSON
+ * {"t": title, "b": body}. Apple only ever sees this blob.
+ */
+export function sealPreview(key: Buffer, title: string, body: string, nonce: Buffer = randomBytes(12)): string {
+  const cipher = createCipheriv('aes-256-gcm', key, nonce)
+  const ct = Buffer.concat([cipher.update(JSON.stringify({ t: title, b: body }), 'utf8'), cipher.final()])
+  return Buffer.concat([nonce, ct, cipher.getAuthTag()]).toString('base64')
+}
+
+/** The JSON body APNs gets: generic words, the row id for the tap, content-available so the app can fetch. With a key and a preview, the real words ride along encrypted in `enc` and mutable-content lets the extension swap them in. */
+export function payloadOf(item: PushItem, key?: Buffer | null): { body: string; collapseId: string } {
   const alert =
     item.kind === 'approval' ? { title: 'Approval needed', body: 'Tap to review.' }
     : item.kind === 'question' ? { title: 'Hina has a question', body: 'Tap to answer.' }
@@ -70,7 +101,13 @@ export function payloadOf(item: PushItem): { body: string; collapseId: string } 
     'content-available': 1,
   }
   if (item.kind === 'approval') aps['interruption-level'] = 'time-sensitive'
-  return { body: JSON.stringify({ aps, kind: item.kind, rowId: item.rowId, chat: 'main' }), collapseId: `bg.${item.kind}.${item.rowId}`.slice(0, 64) }
+  const extra: Record<string, unknown> = {}
+  if (key && key.length === 32 && item.preview) {
+    aps['mutable-content'] = 1
+    const title = item.kind === 'approval' ? 'Approval needed' : item.kind === 'question' ? 'Hina has a question' : 'Hina'
+    extra.enc = sealPreview(key, title, item.preview)
+  }
+  return { body: JSON.stringify({ aps, kind: item.kind, rowId: item.rowId, chat: 'main', ...extra }), collapseId: `bg.${item.kind}.${item.rowId}`.slice(0, 64) }
 }
 
 /** ES256 provider token (Apple: valid up to an hour, never refreshed more often than every 20 minutes). */
@@ -94,6 +131,8 @@ interface Registration {
   env: ApnsEnv
   bundle: string
   at: number
+  /** base64 of the 32-byte AES key the iPhone made for the encrypted preview; absent for an older app. */
+  key?: string
 }
 
 export interface ApnsDeps {
@@ -151,9 +190,11 @@ export class Apns {
     if (!/^[0-9a-f]{32,200}$/.test(token)) throw new Error('That is not a push token.')
     const env: ApnsEnv = args[1] === 'sandbox' ? 'sandbox' : 'production'
     const bundle = typeof args[2] === 'string' && /^[A-Za-z0-9.-]{3,100}$/.test(args[2]) ? args[2] : APNS_TOPIC
-    this.regs[deviceId] = { token, env, bundle, at: this.now() }
+    const raw = typeof args[3] === 'string' ? Buffer.from(args[3], 'base64') : null
+    const key = raw !== null && raw.length === 32 ? raw.toString('base64') : undefined
+    this.regs[deviceId] = { token, env, bundle, at: this.now(), ...(key !== undefined ? { key } : {}) }
     this.save()
-    this.deps.log('apns registered', { device: deviceId, env, bundle, token: `${token.slice(0, 6)}...` })
+    this.deps.log('apns registered', { device: deviceId, env, bundle, token: `${token.slice(0, 6)}...`, encrypted: key !== undefined })
     return { ok: true, env }
   }
 
@@ -246,7 +287,7 @@ export class Apns {
     const reg = this.regs[deviceId]
     const jwt = this.jwt()
     if (reg === undefined || jwt === null) return null
-    const { body, collapseId } = payloadOf(item)
+    const { body, collapseId } = payloadOf(item, reg.key ? Buffer.from(reg.key, 'base64') : null)
     const post = this.deps.post ?? ((env, token, headers, text) => this.rawPost(env, token, headers, text))
     const headers: Record<string, string> = {
       authorization: `bearer ${jwt}`,
@@ -275,7 +316,7 @@ export class Apns {
     if (answer.status === 410) this.unregister(deviceId)
     const result: ApnsResult = { ...answer, env }
     this.last = result
-    this.deps.log('apns sent', { device: deviceId, kind: item.kind, status: answer.status, apnsId: answer.apnsId, reason: answer.reason, env })
+    this.deps.log('apns sent', { device: deviceId, kind: item.kind, status: answer.status, apnsId: answer.apnsId, reason: answer.reason, env, enc: body.includes('"enc":') })
     return result
   }
 
@@ -298,14 +339,15 @@ export class Apns {
 
   async test(deviceId: string): Promise<ApnsResult | null> {
     const id = `test-${this.now()}`
-    return this.deliver(deviceId, { kind: 'reply', rowId: id })
+    return this.deliver(deviceId, { kind: 'reply', rowId: id, preview: 'Test push. If you can read this, the lock-screen preview works.' })
   }
 
   private consider(change: DataChange): void {
     if (change.entity !== 'chat_item' || change.row === undefined || Object.keys(this.regs).length === 0) return
     const row = change.row as unknown as RowLike
-    const item = pushOf(row, this.now())
-    if (item === null) return
+    const found = pushOf(row, this.now())
+    if (found === null) return
+    const item: PushItem = { ...found, preview: cardSummaryOf(row) }
     // A row replayed by a restart or a late sync is not news: only what was written in the last ten minutes pushes.
     if (typeof row.createdAt === 'number' && this.now() - row.createdAt > 10 * 60_000) return
     if (item.kind === 'reply') {
@@ -317,7 +359,7 @@ export class Apns {
       void this.deps.store
         .get('chat_item', item.rowId)
         .then((fresh) => {
-          if (fresh !== null && pushOf(fresh, this.now()) !== null) return this.push(item)
+          if (fresh !== null && pushOf(fresh, this.now()) !== null) return this.push({ ...item, preview: cardSummaryOf(fresh) || item.preview })
           return undefined
         })
         .catch(() => undefined)
