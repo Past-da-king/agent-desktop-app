@@ -26,6 +26,7 @@ import { PASS_SECRET } from './pair'
 import { existsSync, readFileSync } from 'node:fs'
 
 import { DeviceToolHost } from '../main/devices/device-tool-host'
+import { Apns, type ApnsDeps } from '../main/devices/apns'
 import { DevicesService, setDevicesService } from '../main/devices/service'
 import type { DeviceFacts } from '../main/devices/types'
 import type { HeadlessRuntime } from './runtime'
@@ -121,6 +122,20 @@ export async function startHeadlessDevices(runtime: HeadlessRuntime, options: He
   node.host().addRpc(WHATSAPP_PHONE_RPC, (deviceId, args) => runtime.receivePhoneWhatsAppMessage(deviceId, args[0]))
   registerMediaFetch(node.host(), { get: (token) => runtime.shownMedia.get(token) })
   node.registerIpc(runtime.ipcMain)
+  // iPhone push (APNs): the signing key is read from the Vault on each use, never from a file or the environment.
+  const apns = new Apns({
+    host: node.host(),
+    store: runtime.store as unknown as ApnsDeps['store'],
+    credentials: () => {
+      const p8 = runtime.vault.resolve('apns-hina-agent')
+      const keyId = runtime.vault.resolve('apns-hina-agent-keyid')
+      if ('error' in p8 || 'error' in keyId) return null
+      return { p8: p8.value, keyId: keyId.value.trim() }
+    },
+    dir: join(runtime.dataDir, 'devices'),
+    log: (message, detail) => runtime.logger.info(message, detail),
+  })
+  const stopApns = apns.start()
   // The agent's Devices tools (tools/app-control.ts) find the node here, as on the desktop.
   setDevicesService(node)
   // Replication, the bundle, device commands, shared tools and turn failover (devices/attach.ts), as on the desktop.
@@ -172,6 +187,7 @@ export async function startHeadlessDevices(runtime: HeadlessRuntime, options: He
     clearInterval(brainTimer)
     offRows()
     detach()
+    stopApns()
     setDevicesService(null)
     await node.stop()
   })
