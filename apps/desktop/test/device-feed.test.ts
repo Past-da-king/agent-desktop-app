@@ -222,7 +222,7 @@ describe('a linked phone on mobile data', () => {
       const first = (await phone.call('data.list', 'chat_item', { v: 2, limit: 20, withSeq: true })) as { seq: number; rows: Array<{ id: string; text: string; kind: string; createdAt: number }>; more: boolean }
       const cost = phone.bytesIn() - before
       const texts = first.rows.map((r) => r.text)
-      expect(first.rows).toHaveLength(21) // 20 messages + the old open question from another chat
+      expect(first.rows).toHaveLength(20) // 19 messages + the old open question from another chat
       expect(first.rows.some((r) => r.id === seeded.question)).toBe(true)
       expect(first.rows.some((r) => r.kind === 'activity')).toBe(false)
       expect(texts.some((t) => t.startsWith('project line'))).toBe(false)
@@ -234,8 +234,8 @@ describe('a linked phone on mobile data', () => {
       const oldest = Math.min(...first.rows.filter((r) => r.kind !== 'question').map((r) => r.createdAt))
       const page = (await phone.call('data.page', oldest, 20)) as { rows: Array<{ text: string }>; more: boolean }
       expect(page.rows).toHaveLength(20)
-      expect(page.rows[page.rows.length - 1]?.text).toBe('message 279')
-      expect(page.rows[0]?.text).toBe('message 260')
+      expect(page.rows[page.rows.length - 1]?.text).toBe('message 280')
+      expect(page.rows[0]?.text).toBe('message 261')
       // The small kinds are only read when asked for.
       const memory = (await phone.call('data.list', 'memory', { v: 2, withSeq: true })) as { rows: unknown[] }
       expect(memory.rows).toHaveLength(1)

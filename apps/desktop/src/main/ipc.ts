@@ -57,7 +57,7 @@ import { DEVICE_CHANNELS } from '../shared/device-channels'
 import { rememberCards, trimHelperRow } from '../shared/device-feed'
 import { DEVICE_CHAT_ROWS, boundRows, isLiveHelper, isOpenCard } from '../shared/device-list'
 import { lightRow } from '../shared/light-row'
-import { listWhere } from './runtime/data'
+import { checkPage, pageBounds } from './list-limits'
 import { mentionList, replyToProjectChat, withMentions } from './runtime/mentions'
 import { parseRouteTarget } from '../shared/route-target'
 import { picksFrom } from './settings'
@@ -483,27 +483,22 @@ export function registerIpc(deps: IpcDeps): () => void {
 
   handle(CHANNELS.data.list, async (event, rawEntity, rawOpts) => {
     const entity = entityArg(rawEntity)
-    // Listed rows travel light (a run's long output stays behind); data.get has the whole row.
-    // A phone that asks for a small list (data use, shared/device-feed.ts) is sent just that.
-    if (wireOf(event) !== null && isPhoneListOpts(rawOpts)) return listForPhone(store, entity, rawOpts)
-    if (wireOf(event) !== null) {
-      // A linked device is sent a bounded list, never the whole table: one frame of hundreds of megabytes starves the
-      // link's pings and the device drops it (shared/device-list.ts).
-      const rows = entity === 'chat_item' ? await store.listChatItemsForDevice(DEVICE_CHAT_ROWS) : await store.list(entity)
-      const light = rows.map((row) => lightRow(entity, row))
-      return entity === 'chat_item' ? boundRows(light as Array<{ kind?: unknown; meta?: unknown; createdAt?: unknown }>, (row) => isOpenCard(row) || isLiveHelper(row, Date.now())) : boundRows(light)
+    // Options describe the requested page, regardless of which transport invoked the handler.
+    if (isPhoneListOpts(rawOpts)) return listForPhone(store, entity, rawOpts)
+    const bounds = pageBounds(rawOpts)
+    if (wireOf(event) !== null && entity === 'chat_item' && rawOpts == null) {
+      // Preserve the legacy snapshot (recent rows per project and waiting cards) within the same ceilings.
+      const light = await lightRowsSliced(entity, await store.listChatItemsForDevice(DEVICE_CHAT_ROWS))
+      return checkPage(boundRows(light, (row) => isOpenCard(row) || isLiveHelper(row, Date.now())))
     }
-    // Chat rows come light from the read workers already (db.ts listLight); lightRow then finds nothing to cut.
-    return lightRowsSliced(entity, await (typeof store.listLight === 'function' ? store.listLight(entity) : store.list(entity)))
+    const rows = await store.listPage(entity, { ...bounds, newestFirst: true })
+    return checkPage(await lightRowsSliced(entity, rows.reverse()))
   })
 
-  // A few rows by index (one chat, some kinds, the newest N): what the window and a linked computer ask instead of a
-  // whole entity when they need only some rows (28 Oct 2026: whole chat lists burned a core).
   handle(CHANNELS.data.where, async (_event, rawEntity, rawWhere) => {
     const entity = entityArg(rawEntity)
-    const where = listWhereArg(rawWhere)
-    const rows = await listWhere(store, entity, where)
-    return rows.map((row) => lightRow(entity, row))
+    const rows = await store.listPage(entity, listWhereArg(rawWhere))
+    return checkPage(await lightRowsSliced(entity, rows))
   })
 
   // ---- a linked phone's small reads (data use, 28 Oct 2026): see shared/device-feed.ts ----
@@ -540,7 +535,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     const before = typeof rawBefore === 'number' && Number.isFinite(rawBefore) ? rawBefore : undefined
     const after = typeof rawAfter === 'number' && Number.isFinite(rawAfter) ? rawAfter : undefined
     const page = await store.phoneChatPage(before, typeof rawLimit === 'number' ? rawLimit : 20, after)
-    return { rows: page.rows.map((row) => trimHelperRow(lightRow('chat_item', row))), more: page.more, ...(page.next === undefined ? {} : { next: page.next }) }
+    return { rows: checkPage(page.rows.map((row) => trimHelperRow(lightRow('chat_item', row)))), more: page.more, ...(page.next === undefined ? {} : { next: page.next }) }
   })
 
   // The @-mention picker's projects: small, and only "same" when the caller's copy is current (a phone on mobile data).
@@ -1306,14 +1301,13 @@ export function listWhereArg(value: unknown): ListWhere {
   if (since !== undefined) where.since = since
   const before = num(raw['before'])
   if (before !== undefined) where.before = before
-  const limit = num(raw['limit'])
-  where.limit = Math.max(1, Math.min(MAX_WHERE_ROWS, Math.floor(limit ?? MAX_WHERE_ROWS)))
+  const { limit, offset } = pageBounds(raw)
+  where.limit = limit
+  if (offset > 0) where.offset = offset
   if (raw['newestFirst'] === true) where.newestFirst = true
   return where
 }
 
-/** The most rows one data.where answers: it is for a few rows, never a whole table. */
-const MAX_WHERE_ROWS = 2000
 
 function parseHttpUrl(value: string): string {
   let url: URL

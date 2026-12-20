@@ -233,6 +233,32 @@ describe('registerIpc', () => {
     expect(sent.some((event) => event.channel === EVENTS.settings)).toBe(true)
   })
 
+  it('bounds local list and where in SQLite, including v2 and subsequent pages', async () => {
+    for (let i = 1; i <= 5; i++) await store.upsert('chat_item', { kind: 'report', text: String(i), createdAt: i, meta: '{"markdown":"body"}' })
+    const page = (opts: object) => invoke(CHANNELS.data.list, 'chat_item', opts)
+    expect(await page({ v: 2, limit: 2 })).toMatchObject([{ text: '4' }, { text: '5' }])
+    expect(await page({ limit: 2, offset: 2 })).toMatchObject([{ text: '2' }, { text: '3' }])
+    expect(await invoke(CHANNELS.data.where, 'chat_item', { limit: 1, offset: 1, kind: 'report' })).toMatchObject([{ text: '2' }])
+    await expect(page({ limit: 0 })).rejects.toThrow(/limit/i)
+    await expect(page({ limit: -1 })).rejects.toThrow(/limit/i)
+  })
+
+  it('refuses oversized IPC reads and keeps serving smaller pages', async () => {
+    for (let i = 0; i < 3; i++) await store.upsert('chat_item', { kind: 'report', text: 'é'.repeat(750_000) })
+    for (const channel of [CHANNELS.data.list, CHANNELS.data.where]) {
+      await expect(invoke(channel, 'chat_item', { limit: 3 })).rejects.toThrow(/smaller page/)
+      expect(await invoke(channel, 'chat_item', { limit: 1 })).toHaveLength(1)
+    }
+  })
+
+  it('rejects a single oversized row in a read worker without retrying an unbounded query', async () => {
+    await store.upsert('chat_item', { kind: 'report', text: 'z'.repeat(4_000_100), createdAt: 1 })
+    expect(store.startReader()).toBe(true)
+    await expect(invoke(CHANNELS.data.list, 'chat_item', { limit: 1 })).rejects.toThrow(/smaller page/)
+    await store.upsert('chat_item', { kind: 'report', text: 'ok', createdAt: 2 })
+    expect(await invoke(CHANNELS.data.list, 'chat_item', { limit: 1 })).toMatchObject([{ text: 'ok' }])
+  })
+
   it('creates, lists and removes data, notifying the renderer each time', async () => {
     const created = (await invoke(CHANNELS.data.upsert, 'memory', {
       title: 'A fact',

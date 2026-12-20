@@ -103,9 +103,9 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'account.syncNow': free('Sync now (Settings > Account > Sync now)'),
   'account.status': free('Sync status (Settings > Account)'),
   // Rows: tasks, goals, routines, memories, projects, chats...
-  'data.list': free('List rows of a kind: task, goal, routine, memory, project, chat, profile... (every list view)', 'entity'),
+  'data.list': free('Read a page of rows, newest page first. Optional { limit, offset } skips offset newest rows. At most 2000 rows and 4 MB.', 'entity, options?'),
   'data.get': free('Read one row', 'entity, id'),
-  'data.where': free('Read only the rows that match, by index: { chat, kind, kinds, exceptKinds, statuses, contains, since, limit, newestFirst }', 'entity, where'),
+  'data.where': free('Read only the rows that match, by index: { chat, kind, kinds, exceptKinds, statuses, contains, since, limit, offset, newestFirst }', 'entity, where'),
   'data.upsert': { ...free('Create or change a row (every edit form: task, goal, trigger = routine, project, memory)', 'entity, row'), firstArgIn: EDITABLE_ENTITIES },
   'data.remove': {
     ...ask('Delete a row (every Delete button: task, goal, trigger = routine, project, memory)', 'entity, id'),

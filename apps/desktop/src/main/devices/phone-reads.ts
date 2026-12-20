@@ -5,15 +5,17 @@
 import type { ChatItem, DataChange, EntityName } from '@agent/core'
 
 import { parsePrefs, shapeChange, trimHelperRow, type DevicePrefs } from '../../shared/device-feed'
-import { isOpenCard } from '../../shared/device-list'
+import { DEVICE_MAX_ROWS, isOpenCard } from '../../shared/device-list'
 import { lightRow } from '../../shared/light-row'
+import { checkPage, pageBounds } from '../list-limits'
 import type { Store } from '../db'
 
 /** The phone's own view of a list: `{ v: 2, limit }` for the newest messages and open cards of the main chat. */
 export interface PhoneListOpts {
   v: number
-  /** chat_item only: how many of the newest main-chat messages (open cards of any chat come besides). */
+  /** Maximum rows including open cards. Explicit offset pages contain only the ordered stream. */
   limit?: number
+  offset?: number
   /** Answer `{ seq, rows, more }` instead of a bare array, with the change-log seq the list was read at. */
   withSeq?: boolean
 }
@@ -42,24 +44,35 @@ export const SINCE_PAGE_SCAN = 20_000
 export const SINCE_PAGED_RESET = 400_000
 const SINCE_PAGE = 500
 
-type PhoneStore = Pick<Store, 'list' | 'listWhere' | 'logSeq' | 'changesAfter' | 'phoneChatPage'> & { logEntriesAfter?(seq: number): number }
+type PhoneStore = Pick<Store, 'logSeq' | 'changesAfter' | 'phoneChatPage'> & { logEntriesAfter?(seq: number): number }
 
-export async function listForPhone(store: PhoneStore, entity: EntityName, opts: PhoneListOpts): Promise<unknown> {
+export async function listForPhone(store: PhoneStore & Pick<Store, 'listPage'>, entity: EntityName, opts: PhoneListOpts): Promise<unknown> {
   const seq = store.logSeq()
+  const { limit, offset } = pageBounds(opts, entity === 'chat_item' ? 20 : undefined)
   let rows: unknown[]
   let more = false
   if (entity === 'chat_item') {
-    const page = await store.phoneChatPage(undefined, opts.limit ?? 20)
-    more = page.more
-    const waiting = [...(await store.listWhere('chat_item', { kind: 'question' })), ...(await store.listWhere('chat_item', { kind: 'approval' }))].filter((row) => isOpenCard(row))
+    const page = await store.phoneChatPage(undefined, limit, undefined, offset)
     const have = new Set(page.rows.map((row) => row.id))
-    const all: ChatItem[] = [...page.rows, ...waiting.filter((row) => !have.has(row.id))]
+    const waiting: ChatItem[] = []
+    // Include older open cards in the first page budget. Never pull the entire history of closed cards.
+    if (opts.offset === undefined) {
+      for (const kind of ['question', 'approval']) {
+        const cards = await store.listPage('chat_item', { kind, newestFirst: true, limit: DEVICE_MAX_ROWS })
+        waiting.push(...cards.filter((row) => !have.has(row.id) && isOpenCard(row)))
+      }
+    }
+    const count = Math.min(waiting.length, limit - (page.rows.length ? 1 : 0))
+    const all = [...page.rows.slice(-(limit - count)), ...waiting.slice(0, count)]
+    more = page.more || page.rows.length + waiting.length > all.length
     all.sort((a, b) => a.createdAt - b.createdAt)
     rows = all.map((row) => trimHelperRow(lightRow('chat_item', row)))
   } else {
-    const kept = (await store.list(entity)).filter((row) => shapeChange({ entity, row } as DataChange, V2) !== null)
-    rows = kept.map((row) => lightRow(entity, row))
+    const page = await store.listPage(entity, { limit, offset, newestFirst: true })
+    more = opts.withSeq === true && page.length === limit && (await store.listPage(entity, { limit: 1, offset: offset + limit, newestFirst: true })).length > 0
+    rows = page.reverse().filter((row) => shapeChange({ entity, row } as DataChange, V2) !== null).map((row) => lightRow(entity, row))
   }
+  checkPage(rows)
   return opts.withSeq === true ? { seq, rows, more } : rows
 }
 

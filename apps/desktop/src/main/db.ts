@@ -33,7 +33,8 @@ import {
 import { phoneKeepsChatRow } from '../shared/device-feed'
 import { lightRow } from '../shared/light-row'
 import { filterRows } from '../shared/list-where'
-import { isLiveHelper, isOpenCard } from '../shared/device-list'
+import { ReadTooLarge, pageBounds } from './list-limits'
+import { DEVICE_MAX_BYTES, DEVICE_MAX_ROWS, isLiveHelper, isOpenCard } from '../shared/device-list'
 import { changedFields, currentWriter, versionFields, type MemoryWriter } from './memory/history'
 import { redactDeep } from './vault/redact'
 import { cardWinners, withWinners } from './runtime/card-claim'
@@ -78,6 +79,9 @@ const MAX_BATCH_CHANGES = 5000
 
 /** Rows read per slice when a device's chat list is built, so no one slice holds the event loop for long. */
 const SLICE_ROWS = 500
+// SQLite projects an empty sentinel for a single oversized row, before it crosses the JS boundary.
+const PAGE_FIELDS = `cid, stamp, deleted, CASE WHEN octet_length(payload) <= ${DEVICE_MAX_BYTES} THEN payload ELSE '' END AS payload`
+const PAGE_SCAN_BYTES = DEVICE_MAX_BYTES * 4
 
 /** How many of the newest rows the walk looks through before the quiet chats are read by their own index. */
 const WALK_ROWS = 6000
@@ -392,7 +396,7 @@ export class Store implements SyncStore {
       this.noteRead({ at: Date.now(), what, caller: '', rows: stats.rows, bytes: stats.bytes, ms: Math.round(stats.ms), thread: 'worker', ...(capped?.(stats.rows) === true ? { capped: true } : {}) }, asked)
       return true
     } catch (error) {
-      if (this.closed) throw error
+      if (this.closed || error instanceof ReadTooLarge) throw error
       this.readLog?.('A read in the worker failed; reading on the main connection', { what, why: error instanceof Error ? error.message : String(error) })
       return false
     }
@@ -508,12 +512,20 @@ export class Store implements SyncStore {
     const want = Math.max(1, Math.floor(perChat))
     // The chats that exist, from the chat index alone (no row is parsed).
     const counts = new Map<string, number>([['main', 0]])
-    for (const row of this.db.prepare(`SELECT DISTINCT ${CHAT_KEY} AS chat FROM rows INDEXED BY rows_chat_kind_at WHERE entity = 'chat_item'`).all()) {
+    for (const row of this.db.prepare(`SELECT DISTINCT ${CHAT_KEY} AS chat FROM rows INDEXED BY rows_chat_kind_at WHERE entity = 'chat_item' LIMIT ${DEVICE_MAX_ROWS + 1}`).all()) {
       const chat = row['chat']
       if (typeof chat === 'string' && chat !== '') counts.set(chat, 0)
+      if (counts.size > DEVICE_MAX_ROWS) throw new ReadTooLarge()
     }
     const picked = new Map<string, StoredRow>()
-    const sliceSql = `SELECT cid, stamp, deleted, payload FROM rows WHERE entity = 'chat_item' AND deleted = 0 AND json_extract(payload, '$.createdAt') <= ? ORDER BY json_extract(payload, '$.createdAt') DESC, stamp DESC LIMIT ?`
+    let bytes = 0
+    const keep = (row: StoredRow): void => {
+      if (picked.has(row.cid)) return
+      bytes += Buffer.byteLength(JSON.stringify(row.payload))
+      if (bytes > PAGE_SCAN_BYTES || picked.size >= DEVICE_MAX_ROWS) throw new ReadTooLarge()
+      picked.set(row.cid, row)
+    }
+    const sliceSql = `SELECT ${PAGE_FIELDS} FROM rows WHERE entity = 'chat_item' AND deleted = 0 AND json_extract(payload, '$.createdAt') <= ? ORDER BY json_extract(payload, '$.createdAt') DESC, stamp DESC LIMIT ?`
     let at = Number.MAX_SAFE_INTEGER
     let scanned = 0
     const done = new Set<string>()
@@ -528,7 +540,7 @@ export class Store implements SyncStore {
         const n = counts.get(chat) ?? 0
         if (n >= want) continue
         counts.set(chat, n + 1)
-        picked.set(row.cid, row)
+        keep(row)
       }
       const last = rows[rows.length - 1]
       scanned += rows.length
@@ -540,21 +552,21 @@ export class Store implements SyncStore {
     for (const [chat, n] of counts) {
       if (n >= want || chat === 'main') continue
       const own = await this.readQuery(
-        `SELECT cid, stamp, deleted, payload FROM rows INDEXED BY rows_chat_kind_at WHERE entity = 'chat_item' AND deleted = 0 AND ${CHAT_KEY} = ? ORDER BY ${CREATED_SQL} DESC, stamp DESC LIMIT ?`,
+        `SELECT ${PAGE_FIELDS} FROM rows INDEXED BY rows_chat_kind_at WHERE entity = 'chat_item' AND deleted = 0 AND ${CHAT_KEY} = ? ORDER BY ${CREATED_SQL} DESC, stamp DESC LIMIT ?`,
         [chat, want],
         'device chat list (quiet chat)',
       )
-      for (const row of sortedRows(own, true).slice(0, want)) picked.set(row.cid, row)
+      for (const row of sortedRows(own, true).slice(0, want)) keep(row)
       await yieldNow()
     }
     const waiting = await this.readQuery(
-      `SELECT cid, stamp, deleted, payload FROM rows INDEXED BY rows_kind_at WHERE entity = 'chat_item' AND deleted = 0 AND ${KIND_SQL} IN ('question', 'approval', 'helper')`,
+      `SELECT ${PAGE_FIELDS} FROM rows INDEXED BY rows_kind_at WHERE entity = 'chat_item' AND deleted = 0 AND ${KIND_SQL} IN ('question', 'approval', 'helper') ORDER BY ${CREATED_SQL} DESC LIMIT ${DEVICE_MAX_ROWS}`,
       [],
       'device chat list (cards)',
     )
     for (const row of waiting) {
       if (picked.has(row.cid)) continue
-      if (isOpenCard(row.payload) || isLiveHelper(row.payload, now)) picked.set(row.cid, row)
+      if (isOpenCard(row.payload) || isLiveHelper(row.payload, now)) keep(row)
     }
     return sortedRows([...picked.values()], false).map((row) => ({ id: row.cid, ...row.payload }) as EntityMap['chat_item'])
   }
@@ -564,10 +576,11 @@ export class Store implements SyncStore {
    * newest), oldest first, leaving out what a phone never shows row by row (a helper's steps, other chats' lines).
    * Walks the created-at index in slices and yields between them, like listChatItemsForDevice.
    */
-  async phoneChatPage(before: number | undefined, limit: number, after?: number): Promise<{ rows: Array<EntityMap['chat_item']>; more: boolean; next?: number }> {
-    const want = Math.max(1, Math.min(200, Math.floor(limit)))
+  async phoneChatPage(before: number | undefined, limit: number, after?: number, offset = 0): Promise<{ rows: Array<EntityMap['chat_item']>; more: boolean; next?: number }> {
+    const want = Math.min(200, pageBounds({ limit, offset }).limit)
+    let keptBytes = 0
     const floor = after === undefined || !Number.isFinite(after) ? Number.NEGATIVE_INFINITY : after
-    const sliceSql = `SELECT cid, stamp, deleted, payload FROM rows WHERE entity = 'chat_item' AND deleted = 0 AND json_extract(payload, '$.createdAt') < ? AND json_extract(payload, '$.createdAt') > ? ORDER BY json_extract(payload, '$.createdAt') DESC, stamp DESC LIMIT ?`
+    const sliceSql = `SELECT ${PAGE_FIELDS} FROM rows WHERE entity = 'chat_item' AND deleted = 0 AND json_extract(payload, '$.createdAt') < ? AND json_extract(payload, '$.createdAt') > ? ORDER BY json_extract(payload, '$.createdAt') DESC, stamp DESC LIMIT ?`
     let at = before === undefined ? Number.MAX_SAFE_INTEGER : before
     const out: StoredRow[] = []
     let scanned = 0
@@ -577,10 +590,13 @@ export class Store implements SyncStore {
       const rows = await this.readQuery(sliceSql, [at, floor === Number.NEGATIVE_INFINITY ? -1 : floor, SLICE_ROWS], 'phone chat page')
       for (const row of rows) {
         if (!phoneKeepsChatRow(row.payload as { kind?: unknown; meta?: unknown })) continue
+        if (offset > 0) { offset--; continue }
         if (out.length >= want) {
           more = true
           break
         }
+        keptBytes += Buffer.byteLength(JSON.stringify(row.payload))
+        if (keptBytes > PAGE_SCAN_BYTES) throw new ReadTooLarge()
         out.push(row)
       }
       const last = rows[rows.length - 1]
@@ -641,15 +657,34 @@ export class Store implements SyncStore {
     return rowsOut<EntityMap[E]>(ordered)
   }
 
-  /** A query's rows, in the worker when it can, else on this connection. */
-  private async readQuery(sql: string, args: Array<string | number>, what: string): Promise<StoredRow[]> {
-    if (this.canUseReader()) {
-      const rows: StoredRow[] = []
-      if (await this.readInWorker(sql, args, what, null, (row) => rows.push(storedFromRaw(row)))) return rows
+  /** Public reads always push LIMIT and OFFSET into SQLite, including normally cached small entities. */
+  async listPage<E extends EntityName>(entity: E, where: ListWhere): Promise<Array<EntityMap[E]>> {
+    this.assertEntity(entity)
+    const query = listWhereSql(entity, { ...where, ...pageBounds(where) }, true)
+    if (!query) return []
+    await this.turn()
+    return rowsOut<EntityMap[E]>(await this.readQuery(query.sql, query.args, 'IPC page ' + entity))
+  }
+
+  /** Never buffer an unlimited result or transfer an oversized row from SQLite into JS. */
+  private async readQuery(sql: string, args: Array<string | number>, what: string, bounded = true): Promise<StoredRow[]> {
+    const rows: StoredRow[] = []
+    let bytes = 0
+    const accept = (row: RawRow): void => {
+      if (bounded) {
+        bytes += Buffer.byteLength(row[3]) + Buffer.byteLength(row[0])
+        if (!row[3] || bytes > PAGE_SCAN_BYTES || rows.length >= DEVICE_MAX_ROWS) throw new ReadTooLarge()
+      }
+      rows.push(storedFromRaw(row))
     }
+    if (this.canUseReader() && await this.readInWorker(sql, args, what, null, accept)) return rows
+    rows.length = 0
+    bytes = 0
     const started = performance.now()
-    const rows = this.db.prepare(sql).all(...args).map(rowFromSql)
-    this.noteRead({ at: Date.now(), what, caller: '', rows: rows.length, bytes: 0, ms: Math.round(performance.now() - started), thread: 'main' })
+    for (const row of this.db.prepare(sql).iterate(...args)) {
+      accept([stringField(row['cid']), stringField(row['stamp']), row['deleted'] === 1 ? 1 : 0, stringField(row['payload'])])
+    }
+    this.noteRead({ at: Date.now(), what, caller: '', rows: rows.length, bytes, ms: Math.round(performance.now() - started), thread: 'main' })
     return rows
   }
 
@@ -955,7 +990,7 @@ export class Store implements SyncStore {
     const picked = await this.readQuery(
       `SELECT cid, stamp, deleted, payload FROM rows INDEXED BY rows_kind_at WHERE entity = 'chat_item' AND ${KIND_SQL} = 'activity' AND ${CREATED_SQL} > ? AND ${CREATED_SQL} < ? AND deleted = 0 AND octet_length(payload) > ? ORDER BY ${CREATED_SQL} LIMIT ?`,
       [afterAt, before, ARCHIVE_MIN_BYTES, rows],
-      'archive slice',
+      'archive slice', false,
     )
     if (picked.length === 0) return { changed: 0, next: before, more: false }
     const last = picked[picked.length - 1]
@@ -1424,7 +1459,7 @@ export class Store implements SyncStore {
 }
 
 /** The SQL of a listWhere, or null when nothing can match (an empty kinds list, a kind outside it). */
-function listWhereSql(entity: EntityName, where: ListWhere): { sql: string; args: Array<string | number>; ordered: boolean } | null {
+function listWhereSql(entity: EntityName, where: ListWhere, page = false): { sql: string; args: Array<string | number>; ordered: boolean } | null {
   const clauses = ['entity = ?', 'deleted = 0']
   const args: Array<string | number> = [entity]
   if (where.thread !== undefined) {
@@ -1494,7 +1529,7 @@ function listWhereSql(entity: EntityName, where: ListWhere): { sql: string; args
   const capped = entity === 'chat_item' && where.limit === undefined && where.all !== true
   const newestFirst = where.newestFirst === true || capped
   const order = newestFirst ? 'DESC' : 'ASC'
-  let sql = `SELECT cid, stamp, deleted, payload FROM rows INDEXED BY ${index} WHERE ${clauses.join(' AND ')} ORDER BY ${CREATED_SQL} ${order}, stamp ${order}`
+  let sql = `SELECT ${page ? PAGE_FIELDS : 'cid, stamp, deleted, payload'} FROM rows INDEXED BY ${index} WHERE ${clauses.join(' AND ')} ORDER BY ${CREATED_SQL} ${order}, stamp ${order}`
   if (where.limit !== undefined && where.limit > 0) {
     sql += ' LIMIT ?'
     args.push(Math.floor(where.limit))
