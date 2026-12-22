@@ -78,6 +78,8 @@ import {
 } from './runner'
 
 export type HelperState = 'working' | 'done' | 'failed' | 'stopped'
+/** What a run that ended by itself came to. `done` says only that the run is over; this says whether the job is. */
+export type HelperOutcome = 'complete' | 'partial' | 'blocked' | 'unproven' | 'empty'
 
 export interface HelperTask {
   label: string
@@ -486,6 +488,55 @@ const STOPPED_TEXT = 'Stopped before it finished.'
 /** What the core loop says when a helper used every step it may take. */
 const OUT_OF_STEPS = /^I stopped after (\d+) steps without finishing/
 const MINUTE_MS = 60_000
+
+/** How a helper ends its last reply, so its job is never taken for finished when it is not (22 Dec 2026). */
+const OUTCOME_RULES = [
+  'HOW YOU END',
+  'Close your final reply with these two lines (a "Left behind:" line, if you have one, goes after them):',
+  'Outcome: complete, or partial, or blocked (one word)',
+  'Proof: for complete, where it can be checked: a link, a commit SHA, a full file path, or "check:" with what you ran or looked at and what it showed. For partial or blocked write "Left:" instead, with what is not done and what it needs.',
+  'Complete means every part of the job is done and you saw it work. If any part is not, it is partial. Without an outcome, or complete without proof, the agent that started you is told the job is not complete.',
+].join('\n')
+const OUTCOME_LINE = /^[\s>*_#-]*outcome[\s*_]*:[\s*_`]*(completed?|partial(?:ly)?|blocked)\b(?!\s*(?:[|/]|or\b))[\s*_`.,;]*(.*)$/i
+const PROOF_LINE = /^[\s>*_#-]*proof[\s*_]*:/i
+/** A link, a commit, or a path that says where the file is. */
+const PROOF_REF = /https?:\/\/\S+|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|\bcommit\W+[0-9a-f]{7,40}\b|(?:^|[\s`"'(])(?:~|\.{1,2})?\/\w|\b[a-z]:\\\w|[\w.@-]+\/[\w./@-]*\.[a-z]\w*/i
+const PROOF_CHECK = /\bcheck(?:ed)?[\s*_`]*:[\s*_`]*\w+/i
+/** Why a run that came to this is not finished work, as its card and its creator read it. */
+const NOT_COMPLETE: Record<Exclude<HelperOutcome, 'complete'>, string> = {
+  partial: 'only part of the job is done',
+  blocked: 'it is blocked',
+  unproven: 'it did not say whether the job is complete',
+  empty: 'it handed back no result',
+}
+
+/** The last outcome a result states: earlier ones may be quoted from another helper. */
+function statedOutcome(lines: string[]): { at: number; word: string; rest: string } | null {
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const match = OUTCOME_LINE.exec(lines[at] ?? '')
+    if (match !== null) return { at, word: (match[1] ?? '').toLowerCase(), rest: (match[2] ?? '').trim() }
+  }
+  return null
+}
+
+/** What a helper's result comes to. `acted`: it took a step, so a check it reports can be one it really ran. */
+export function outcomeOf(result: string, acted: boolean): HelperOutcome {
+  if (result.trim() === '') return 'empty'
+  const lines = result.trim().split('\n')
+  const stated = statedOutcome(lines)
+  if (stated === null) return 'unproven'
+  if (stated.word === 'blocked') return 'blocked'
+  if (stated.word.startsWith('partial')) return 'partial'
+  // "complete, except the phone" is not complete.
+  if (stated.rest !== '' && !PROOF_LINE.test(stated.rest)) return 'unproven'
+  // Its own proof only: on the same line, under it, or on the line just above it.
+  const under = lines.findIndex((line, index) => index > stated.at && PROOF_LINE.test(line))
+  const from = stated.rest !== '' ? stated.at : under >= 0 ? under : PROOF_LINE.test(lines[stated.at - 1] ?? '') ? stated.at - 1 : -1
+  if (from < 0) return 'unproven'
+  const end = lines.findIndex((line, index) => index > from && (line.trim() === '' || /^\W*left behind\W*:/i.test(line)))
+  const proof = lines.slice(from, end < 0 ? undefined : end).join('\n')
+  return PROOF_REF.test(proof) || (acted && PROOF_CHECK.test(proof)) ? 'complete' : 'unproven'
+}
 /** Default minutes with no new step before a helper's creator gets a heads-up (Settings can change it; 0 = never). */
 export const QUIET_MINUTES_DEFAULT = 10
 /** A helper's own steps read back when it is rebuilt from its rows; only the newest 120 are shown. */
@@ -1137,7 +1188,7 @@ export class HelperManager implements HelperHost {
     if (brain.kind === 'plan') {
       // Kept, so a session that cannot be continued is rebuilt with every message it was sent (rebuiltBrief).
       await this.recordMessage(id, message)
-      await this.updateMeta(id, { state: 'working', summary: 'Back on it', pushes, startedAt: this.now(), runToken: token, endReason: '', ...here })
+      await this.updateMeta(id, { state: 'working', summary: 'Back on it', pushes, startedAt: this.now(), runToken: token, endReason: '', outcome: '', ...here })
       this.runs.set(id, {
         ...this.placerShell(meta, origin),
         origin,
@@ -1173,6 +1224,7 @@ export class HelperManager implements HelperHost {
       startedAt: this.now(),
       runToken: token,
       endReason: '',
+      outcome: '',
       ...here,
     })
     this.runs.set(id, {
@@ -1416,7 +1468,9 @@ export class HelperManager implements HelperHost {
         // Held by the low-memory guard or the queue: it is not working, and nothing is going on to report.
         const held = helperHold({ state: helperState(state), queued: meta['queued'] === true, summary: stringField(meta['summary']) })
         const told = steerLines(meta)
-        const head = `#${row.id} ${stringField(meta['label'])} [${held?.kind ?? state}, ${minutes}m]\nBrief: ${clip(row.text, 240)}${told === '' ? '' : `\n${told}`}`
+        const outcome = stringField(meta['outcome'])
+        const ended = state === 'done' && outcome !== '' && outcome !== 'complete' ? `not complete: ${outcome}` : state
+        const head = `#${row.id} ${stringField(meta['label'])} [${held?.kind ?? ended}, ${minutes}m]\nBrief: ${clip(row.text, 240)}${told === '' ? '' : `\n${told}`}`
         if (held !== null) return `${head}\n${held.line}`
         if (state !== 'working') {
           return `${head}\nResult: ${clip(stringField(meta['result']), 500)}`
@@ -2188,6 +2242,22 @@ export class HelperManager implements HelperHost {
   }
 
   /**
+   * What a run that ended by itself came to, and why that is not finished work ('' when it is). A desk reports news,
+   * not a job, so it states no outcome: only one it does state, or an empty report, counts against it.
+   */
+  private judge(input: EndInput, desk: boolean, acted: boolean): { outcome: HelperOutcome | ''; reason: string } {
+    // Out of steps: its reason already says so, and its result is not its own words.
+    if (OUT_OF_STEPS.test(input.result.trim())) return { outcome: 'partial', reason: '' }
+    const outcome = outcomeOf(input.result, acted)
+    if (outcome === 'complete') return { outcome, reason: '' }
+    if (outcome === 'unproven') {
+      if (desk) return { outcome: '', reason: '' }
+      if (statedOutcome(input.result.split('\n')) !== null) return { outcome, reason: 'it says the job is complete, but with no proof or with a condition' }
+    }
+    return { outcome, reason: NOT_COMPLETE[outcome] }
+  }
+
+  /**
    * THE end of a helper run, whatever ended it: it finished, someone stopped it, its AI failed, it ran out of steps,
    * it could not start, the app restarted under it, or the brain running it went away. Every exit path comes here,
    * so the card always shows how it ended and the agent that started it always hears, exactly once per run (the
@@ -2214,6 +2284,10 @@ export class HelperManager implements HelperHost {
     const pushes = run?.pushes ?? numberField(meta['pushes'])
     const startedAt = run?.startedAt ?? (numberField(meta['startedAt']) || row?.createdAt || this.now())
     const lastStep = clip(run?.lastStep ?? stringField(meta['summary']), 200)
+    // The run is over; whether the job is, is the helper's to say and to show. The brain that ran it judged it already
+    // when its result comes from another device (keepRow).
+    const outcome = state === 'done' && input.keepRow !== true ? this.judge(input, desk, (run?.steps ?? 0) > 0 || pushes > 0) : { outcome: '' as const, reason: '' }
+    const reason = [outcome.reason, input.reason].filter((each) => each !== '').join('. ')
     const parentHelper = run?.parentHelper ?? stringField(meta['parentHelper'])
     const endedAt = this.now()
     const link = this.link()
@@ -2223,12 +2297,12 @@ export class HelperManager implements HelperHost {
     const away = origin !== '' && (link === null || !link.isSelf(origin)) ? origin : ''
     const summary =
       input.resuming === true
-        ? clip(`Cut off: ${input.reason}. Going back to work`, 160)
-        : state === 'done' && input.reason === ''
+        ? clip(`Cut off: ${reason}. Going back to work`, 160)
+        : state === 'done' && reason === ''
           ? summarise(input.result, 'done')
-          : clip(`${state === 'done' ? 'Ended' : state === 'stopped' ? 'Stopped' : 'Failed'}: ${input.reason}`, 160)
+          : clip(`${state === 'done' ? 'Ended' : state === 'stopped' ? 'Stopped' : 'Failed'}: ${reason}`, 160)
     if (input.keepRow === true) {
-      await this.updateMeta(input.id, { noticed: input.key, ...(input.reason === '' ? {} : { endReason: input.reason }) }).catch(() => undefined)
+      await this.updateMeta(input.id, { noticed: input.key, ...(reason === '' ? {} : { endReason: reason }) }).catch(() => undefined)
     } else {
       await this.updateMeta(input.id, {
         state,
@@ -2236,7 +2310,8 @@ export class HelperManager implements HelperHost {
         result: clip(input.result, MAX_META_RESULT_CHARS),
         endedAt,
         queued: false,
-        endReason: input.reason,
+        endReason: reason,
+        outcome: outcome.outcome,
         // The brain that placed it marks it told, when its creator hears.
         ...(away === '' ? { noticed: input.key } : {}),
       }).catch(() => undefined)
@@ -2258,14 +2333,14 @@ export class HelperManager implements HelperHost {
 
     const written =
       input.note ??
-      (await this.endNote({ id: input.id, label, state, result: input.result, reason: input.reason, pushes, minutes: Math.max(0, Math.round((endedAt - startedAt) / MINUTE_MS)), lastStep, said: run?.lastSaid ?? '', resuming: false }))
+      (await this.endNote({ id: input.id, label, state, result: input.result, reason, pushes, minutes: Math.max(0, Math.round((endedAt - startedAt) / MINUTE_MS)), lastStep, said: run?.lastSaid ?? '', resuming: false, unfinished: outcome.reason !== '' }))
     // Kept in memory as the run goes: the end of a helper never reads its steps back.
     const left = leftBehindLine(run?.commands ?? [])
     const note = left === '' ? written : `${written}\n${left}`
     if (left !== '' && input.keepRow !== true) await this.updateMeta(input.id, { leftBehind: left }).catch(() => undefined)
 
     if (away !== '') {
-      const info = JSON.stringify({ state, reason: input.reason, run: input.key })
+      const info = JSON.stringify({ state, reason, run: input.key })
       if (link === null) this.awayNotices.push({ to: away, id: input.id, text: note, info })
       else await link.send(away, 'result', input.id, { text: note, info }).catch(() => undefined)
       return true
@@ -2304,7 +2379,7 @@ export class HelperManager implements HelperHost {
   }
 
   /** The notice a helper's creator gets when it ends. */
-  private async endNote(info: { id: string; label: string; state: HelperState; result: string; reason: string; pushes: number; minutes: number; lastStep: string; said: string; resuming: boolean }): Promise<string> {
+  private async endNote(info: { id: string; label: string; state: HelperState; result: string; reason: string; pushes: number; minutes: number; lastStep: string; said: string; resuming: boolean; unfinished: boolean }): Promise<string> {
     const pushed = info.pushes > 0 ? ` (after ${info.pushes} push${info.pushes > 1 ? 'es' : ''})` : ''
     const first = info.result.trim().split(/(?<=[.!?])\s+|\n/)[0]?.slice(0, 300) ?? ''
     const gaveUp = info.state === 'done' && GAVE_UP.test(first)
@@ -2330,7 +2405,9 @@ export class HelperManager implements HelperHost {
     }
     const next =
       info.state === 'done'
-        ? ''
+        ? info.unfinished
+          ? '\n\nThis job is not complete. Do not report it as done: helper_push sends it back for what is left, or for its proof (it keeps what it found; its reply must end with "Outcome: complete" and "Proof: <link, commit, file path or check>"); or tell the user what is missing.'
+          : ''
         : limited
           ? '\n\nIt is not running now. The AI was at its limit, so sending it straight back fails the same way: wait for the limit to reset, then helper_push it once; or tell the user, if the work still matters.'
           : '\n\nIt is not running now. helper_push sends it back to carry on from where it stopped (it keeps what it found); or tell the user, if the work still matters.'
@@ -3200,7 +3277,9 @@ export class HelperManager implements HelperHost {
   }
 
   private async buildHelperPrompt(run: HelperRun): Promise<string> {
-    const base = await this.buildBasePrompt(run)
+    const prompt = await this.buildBasePrompt(run)
+    // A desk reports news, or QUIET, by its own rules (DESK_PREAMBLE).
+    const base = run.desk === true ? prompt : `${prompt}\n\n${OUTCOME_RULES}`
     const link = this.link()
     if (link === null || run.origin === undefined || run.origin === '' || link.isSelf(run.origin)) return base
     const here = (await link.deviceName(link.selfId())) || 'this server'

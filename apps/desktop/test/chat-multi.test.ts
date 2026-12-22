@@ -86,9 +86,9 @@ function script() {
     if (last !== undefined && last.text.includes('DELEGATE')) {
       return { toolCalls: [{ name: 'delegate', input: { tasks: [{ label: 'Lookup', brief: 'HELPER BRIEF find the price' }] } }] }
     }
-    if (last !== undefined && last.text.includes('HELPER BRIEF')) return { text: 'The price is R 42.' }
+    if (last !== undefined && last.text.includes('HELPER BRIEF')) return { text: 'The price is R 42.\n\nOutcome: complete\nProof: https://example.com/42' }
     if (last !== undefined && last.text.includes('SLOW')) return { toolCalls: [{ name: 'gate', input: {} }] }
-    return { text: `Done: ${(last?.text ?? '').slice(-60)}` }
+    return { text: `Done: ${(last?.text ?? '').slice(-90)}` }
   }
 }
 

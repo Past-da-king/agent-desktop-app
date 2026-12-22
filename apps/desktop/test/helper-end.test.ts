@@ -155,7 +155,7 @@ async function settledNotices(delivered: Delivery[]): Promise<Delivery[]> {
 
 describe('a helper never ends silently', () => {
   it('done: its creator gets the result once', async () => {
-    const { manager, delivered } = await harness({ script: () => ({ text: 'The answer is 42.' }) })
+    const { manager, delivered } = await harness({ script: () => ({ text: 'The answer is 42.\n\nOutcome: complete\nProof: https://example.com/answer' }) })
     await manager.delegate([{ label: 'Answer', brief: 'Work out the answer.' }])
     const notes = await settledNotices(delivered)
     expect(notes).toHaveLength(1)

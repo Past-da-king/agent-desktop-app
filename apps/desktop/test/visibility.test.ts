@@ -79,7 +79,7 @@ describe('the flag is written where the row is written', () => {
 
   it('a helper result is marked background by the helper that reports it', async () => {
     const store = new Store(':memory:')
-    const fake = await startFakeAi(() => ({ text: 'The answer is 42.' }))
+    const fake = await startFakeAi(() => ({ text: 'The answer is 42.\n\nOutcome: complete\nProof: https://example.com/answer' }))
     const notes: Array<{ note: string; chat: string; visibility?: ChatVisibility }> = []
     const manager = new HelperManager({
       store,
