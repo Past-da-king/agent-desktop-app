@@ -276,7 +276,7 @@ describe('helpers on another brain', () => {
   it('a helper delegated here runs on the server; its card works here and its result lands here', async () => {
     const { pc, srv } = await twoNodes({
       pc: { script: () => ({ text: 'PC should not think' }) },
-      server: { script: () => ({ text: 'Found three vendors.' }) },
+      server: { script: () => ({ text: 'Found three vendors.\n\nOutcome: complete\nProof: https://example.com/answer' }) },
     })
     const started = await pc.helpers.delegate([{ label: 'Market scan', brief: 'Research the market for standing desks and compare three' }])
     const id = idOf(started)
@@ -291,12 +291,25 @@ describe('helpers on another brain', () => {
     // The card, as this computer sees it: the server's own writes, replicated.
     await waitFor(async () => JSON.parse((await pc.db.get('chat_item', id))?.meta ?? '{}').state === 'done', 3000)
     const meta = JSON.parse((await pc.db.get('chat_item', id))?.meta ?? '{}') as Record<string, unknown>
-    expect(meta).toMatchObject({ runOn: 'dev_srv', placedBy: 'dev_pc', runsOnName: 'Box', result: 'Found three vendors.' })
+    expect(meta).toMatchObject({ runOn: 'dev_srv', placedBy: 'dev_pc', runsOnName: 'Box', outcome: 'complete', result: 'Found three vendors.\n\nOutcome: complete\nProof: https://example.com/answer' })
     expect(pc.helpers.live()).toEqual([])
     // It ran under the server's job lease.
     expect(await pc.db.get('turn_lease', `job-${id}`)).toMatchObject({ brainId: 'dev_srv', status: 'done' })
     // The server's helper prompt says where it runs, and how to reach the PC.
     expect(JSON.stringify(srv.fake.requests[0]?.body ?? {})).toContain('device_tool on \\"Desk\\"')
+  })
+
+  it('a helper on the server that did only part of its job reads so here too', async () => {
+    const { pc } = await twoNodes({
+      pc: { script: () => ({ text: 'PC should not think' }) },
+      server: { script: () => ({ text: 'Found one vendor of three.\n\nOutcome: partial\nLeft: two vendors' }) },
+    })
+    const id = idOf(await pc.helpers.delegate([{ label: 'Market scan', brief: 'Compare three vendors' }]))
+    await waitFor(() => pc.delivered.length === 1, 8000)
+    expect(pc.delivered[0]).toContain(`[Helper #${id} "Market scan" ended: only part of the job is done`)
+    expect(pc.delivered[0]).toContain('Left: two vendors')
+    await waitFor(async () => JSON.parse((await pc.db.get('chat_item', id))?.meta ?? '{}').outcome === 'partial', 3000)
+    expect(await pc.helpers.status()).toContain('[not complete: partial,')
   })
 
   it('steer and stop from this computer reach the brain running it', async () => {

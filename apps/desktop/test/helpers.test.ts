@@ -174,7 +174,7 @@ describe('HelperManager', () => {
     fake = await startFakeAi((body) => {
       if (isHelperRequest(body)) {
         return hasToolResult(body)
-          ? { text: 'The price is R120 at Shop A.' }
+          ? { text: 'The price is R120 at Shop A.\n\nOutcome: complete\nProof: https://example.com/answer' }
           : { toolCalls: [{ name: 'pause_tool', input: {} }] }
       }
       const last = lastMessage(body)
@@ -475,7 +475,7 @@ describe('HelperManager', () => {
     await waitFor(() => delivered.length === 1, 5_000)
 
     expect(delivered[0]).toContain('[Helper #')
-    expect(delivered[0]).toContain('finished]')
+    expect(delivered[0]).toContain('ended: it did not say whether the job is complete')
     expect(delivered[0]).toContain('helper_push')
     expect(delivered[0]).toContain("It says it couldn't do all of it")
   })
@@ -528,7 +528,7 @@ describe('HelperManager', () => {
   })
 
   it('reports what helpers are doing and what they returned', async () => {
-    fake = await startFakeAi(() => ({ text: 'The answer is 42.' }))
+    fake = await startFakeAi(() => ({ text: 'The answer is 42.\n\nOutcome: complete\nProof: https://example.com/answer' }))
     const { manager } = makeManager()
 
     await manager.delegate([{ label: 'Answer', brief: 'Work out the answer.' }])
