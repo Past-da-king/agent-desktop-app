@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChatItem, ProjectRow } from '@agent/core'
 
 import { helperCards, helperLine, helperOwner, helperView } from '../src/renderer/lib/helpers'
-import { HelperCardList } from '../src/renderer/shell/HelpersPanel'
+import { HelperCardList, HelperDetail } from '../src/renderer/shell/HelpersPanel'
 
 vi.mock('../src/renderer/bridge', () => ({ agent: {}, chat: {} }))
 
@@ -104,5 +104,46 @@ describe('side panel helper cards', () => {
     const rule = /\.hp-list\{([^}]*)\}/.exec(css)?.[1] ?? ''
     expect(rule).not.toBe('')
     expect(rule).not.toMatch(/max-height/)
+  })
+})
+
+describe('a helper that ended without finishing its job', () => {
+  const site = project('p-site', 'Shop Site', ['pc1'])
+  /** A project chat that answered, with one ended helper under it: its card in the list, and its own view. */
+  function drawn(state: string, outcome?: string): { list: string; view: string } {
+    const items = [
+      helper('pa-pc1', 1_000, 'done', { label: 'Shop Site', projectChat: 'pc1', endedAt: 1_200, result: 'Answered.', project: { id: 'p-site', name: 'Shop Site', glyph: 'code', color: 'iris' } }),
+      row('m1', 'user', 1_000, { chat: 'pc1' }),
+      helper('h1', 1_050, state, { chat: 'pc1', endedAt: 1_150, result: 'What it did.', ...(outcome === undefined ? {} : { outcome }) }),
+      row('r1', 'agent', 1_200, { chat: 'pc1' }),
+    ]
+    const cards = helperCards(items, [site]).filter((card) => card.id === 'h1')
+    expect(cards).toHaveLength(1)
+    return {
+      list: renderToStaticMarkup(createElement(HelperCardList, { cards, mascot: 'scout', onOpen: () => undefined })),
+      view: renderToStaticMarkup(createElement(HelperDetail, { id: 'h1', items, projects: [site], onClose: () => undefined })),
+    }
+  }
+
+  it.each([
+    ['partial', 'Partial'],
+    ['blocked', 'Blocked'],
+    ['unproven', 'Unproven'],
+    ['empty', 'No result'],
+  ])('%s: its chip says %s, never Done', (outcome, label) => {
+    const { list, view } = drawn('done', outcome)
+    for (const html of [list, view]) {
+      expect(html).toContain(`<span class="pill warn">${label}</span>`)
+      expect(html).not.toContain('>Done</span>')
+    }
+  })
+
+  it('complete, a card from before outcomes, and a desk with none still say Done; failed and stopped keep their own word', () => {
+    for (const outcome of ['complete', undefined, '']) {
+      const { list, view } = drawn('done', outcome)
+      for (const html of [list, view]) expect(html).toContain('<span class="pill ok">Done</span>')
+    }
+    expect(drawn('failed', 'partial').view).toContain('<span class="pill warn">Failed</span>')
+    expect(drawn('stopped').view).toContain('<span class="pill mute">Stopped</span>')
   })
 })

@@ -32,17 +32,22 @@ export function ago(at: number, now = Date.now()): string {
   return minutes < 1 ? 'now' : minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`
 }
 
-function stateLabel(helper: HelperView): { label: string; tone: string; icon: IconName } {
+/** A run that ended without its job being done (the row's `outcome`, main/runtime/helpers.ts): never "Done". */
+const NOT_DONE: Readonly<Record<string, string>> = { partial: 'Partial', blocked: 'Blocked', unproven: 'Unproven', empty: 'No result' }
+
+function stateLabel(helper: HelperView, row: ChatItem | undefined): { label: string; tone: string; icon: IconName } {
   const held = helperHold(helper)
   if (held !== null) return held.kind === 'paused' ? { label: 'Paused', tone: 'warn', icon: 'clock' } : { label: 'Queued', tone: 'mute', icon: 'clock' }
   if (helper.state === 'working') return { label: 'Working', tone: 'pri', icon: 'globe' }
+  const notDone = helper.state === 'done' && row !== undefined ? NOT_DONE[metaText(parseMeta(row.meta), 'outcome')] : undefined
+  if (notDone !== undefined) return { label: notDone, tone: 'warn', icon: 'x' }
   if (helper.state === 'done') return { label: 'Done', tone: 'ok', icon: 'check' }
   if (helper.state === 'failed') return { label: 'Failed', tone: 'warn', icon: 'x' }
   return { label: 'Stopped', tone: 'mute', icon: 'stop' }
 }
 
 /** A helper's picture from whose it is: the agent's own, the project's icon, or the plain helper icon. */
-export function OwnerAvatar({ owner, helper, mascot, size = 32 }: { owner: HelperOwner; helper: HelperView; mascot: MascotId; size?: number }): JSX.Element {
+export function OwnerAvatar({ owner, helper, row, mascot, size = 32 }: { owner: HelperOwner; helper: HelperView; row: ChatItem | undefined; mascot: MascotId; size?: number }): JSX.Element {
   if (owner.kind === 'main') {
     return (
       <span className="hp-av" aria-hidden="true">
@@ -51,7 +56,7 @@ export function OwnerAvatar({ owner, helper, mascot, size = 32 }: { owner: Helpe
     )
   }
   if (owner.kind === 'project') return <ProjectTile icon={owner.icon} size={size} />
-  const s = stateLabel(helper)
+  const s = stateLabel(helper, row)
   return (
     <span className={`hp-ic ${s.tone}`} aria-hidden="true">
       <Icon name={s.icon} size={16} />
@@ -68,7 +73,7 @@ export function HelperAvatar({ row, helper, size = 32 }: { row: ChatItem | undef
   const projects = useEntity('project')
   const mascot = useSettings((store) => store.settings?.mascot ?? 'scout')
   const owner: HelperOwner = row === undefined ? { kind: 'main' } : helperOwner(row, projects)
-  return <OwnerAvatar owner={owner} helper={helper} mascot={mascot} size={size} />
+  return <OwnerAvatar owner={owner} helper={helper} row={row} mascot={mascot} size={size} />
 }
 
 function stepText(item: ChatItem): string {
@@ -232,7 +237,7 @@ export function HelperCardList({
         ? { label: card.stall.kind === 'stalled' ? 'Stalled' : 'Not started', tone: 'warn' }
         : card.waiting
           ? { label: 'Your turn', tone: 'ok' }
-          : stateLabel(card)
+          : stateLabel(card, card.row)
     const target = cardTarget(card)
     // Every run at work has its stop on its card (28 Oct 2026: a routine and a background script ran unseen and
     // could only be stopped by killing processes). A project chat stops its own run; anything else by its id.
@@ -249,7 +254,7 @@ export function HelperCardList({
       <Fragment key={card.id}>
         <li className={`hp-li${nest}${card.waiting ? ' waiting' : ''}${closable || stoppable ? ' closable' : ''}`} data-card={card.id}>
           <button type="button" className="hp-card" data-kind={target.kind} aria-current={target.kind === 'project-chat' && current !== '' && target.chat === current ? true : undefined} onClick={() => onOpen(target)} aria-label={opens} title={card.line}>
-            <OwnerAvatar owner={card.owner} helper={card} mascot={mascot} size={card.depth === 1 || level > 0 ? 28 : 32} />
+            <OwnerAvatar owner={card.owner} helper={card} row={card.row} mascot={mascot} size={card.depth === 1 || level > 0 ? 28 : 32} />
             <span className="hp-t">
               <b>
                 {byChat ? card.chatTitle : card.label}
@@ -505,7 +510,7 @@ export function HelperDetail({ id, items, projects, onClose: close }: { id: stri
   const sourceId = parseMeta(row?.meta ?? '{}')['requestId']
   const source = items.find((item) => item.kind === 'user' && item.id === sourceId)
   const context = card !== undefined ? parseMeta(card.meta) : source === undefined ? {} : { request: { id: source.id, at: source.createdAt, text: source.text } }
-  const s = stateLabel(helper)
+  const s = stateLabel(helper, row)
   const current = [...helper.activity].reverse().find((step) => metaText(parseMeta(step.meta), 'status') === 'running')
   return (
     <div className="hp-stage" role="dialog" aria-modal="true" aria-label={`Helper ${helper.label}`}>
