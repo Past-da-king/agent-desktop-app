@@ -73,7 +73,7 @@ describe('a computer lends its tools to the brain', () => {
       tools: () => [fakeTool('files_move', async () => 'moved', long), fakeTool('screen_read', async () => 'a window'), fakeTool('shell_run', async () => 'ran')],
       context: (signal) => noCtx(signal),
       shared: () => shared,
-      inbox: tempDir(),
+      inbox: tempDir(), ranDir: tempDir(),
     })
     expect(host.catalogue().map((t) => [t.name, t.group])).toEqual([['files_move', 'files'], ['file_send', 'files'], ['file_receive', 'files'], ['receive_file', 'files'], ['transfer_serve', 'files']])
     expect(host.catalogue()[0]?.description).toHaveLength(600)
@@ -92,7 +92,7 @@ describe('a computer lends its tools to the brain', () => {
       })],
       context: (signal) => noCtx(signal),
       shared: () => DEFAULT_SHARE,
-      inbox: tempDir(),
+      inbox: tempDir(), ranDir: tempDir(),
     })
     const command = { kind: 'tool', id: 'cmd_twice', tool: 'files_move', args: {}, chatId: 'main', deadlineMs: 5000 }
     const [a, b] = await Promise.all([host.run(command), host.run({ ...command })])
@@ -369,7 +369,7 @@ async function node(name: string, tools: Tool[] = []): Promise<{ service: Device
     busy: () => false,
     rendererDir: join(dir, 'renderer'),
     emitWindow: () => undefined,
-    deviceTools: new DeviceToolHost({ tools: () => tools, context: (signal) => noCtx(signal), shared: () => service.shareGroups(), inbox: join(dir, 'received') }),
+    deviceTools: new DeviceToolHost({ tools: () => tools, context: (signal) => noCtx(signal), shared: () => service.shareGroups(), inbox: join(dir, 'received'), ranDir: tempDir() }),
   })
   cleanups.push(async () => {
     await service.stop()

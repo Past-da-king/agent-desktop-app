@@ -82,6 +82,7 @@ export async function startHeadlessDevices(runtime: HeadlessRuntime, options: He
     context: (signal, command) => runtime.runner.recordedDeviceToolContext(signal, command),
     shared: () => (service === null ? { browser: true, files: true, notifications: false, approval: false, shell: false } : service.shareGroups()),
     inbox: join(runtime.dataDir, 'attachments', 'received'),
+    ranDir: join(runtime.dataDir, 'devices', 'ran-commands'),
     log: (message, detail) => runtime.logger.info(message, detail),
   })
   service = new DevicesService({

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { coreTools } from '../src/main/tools/core'
 import { withOrigin } from '../src/main/runtime/toolset'
 import { DeviceToolHub, toolPayload } from '../src/main/devices/device-tools'
@@ -83,7 +86,9 @@ it.each(['webapp_run', 'webapp_test'])('runs a real asks-first %s over the devic
  const x = setup()
  const learned: LearnedTool = { name: 'get_onedrive_access', description: 'Get access to the drive', params: {}, required: [], js: 'return {ok:true}', readOnly: false, asksFirst: true }
  const app: LearnedApp = { id: 'example', name: 'Example', startUrl: 'https://example.org', about: '', tools: [learned], trusted: false, updatedAt: 1 }
- const host = new DeviceToolHost({ shared: () => DEFAULT_SHARE, inbox: '/tmp/unused-request-proof',
+ const ranDir = mkdtempSync(join(tmpdir(), 'ran-commands-'))
+ cleanups.push(() => rmSync(ranDir, { recursive: true, force: true }))
+ const host = new DeviceToolHost({ shared: () => DEFAULT_SHARE, inbox: '/tmp/unused-request-proof', ranDir,
   tools: () => [{ spec: { name: toolName, description: 'Run learned tool', schema: {} }, run: (input, ctx) => callLearned(app, learned, input, ctx, { ensure: async () => undefined, evaluate: async () => undefined, run: async () => ({ ok: true, v: 'PROVED' }) }) }],
   context: (signal, command) => x.runner.recordedDeviceToolContext(signal, command),
  })

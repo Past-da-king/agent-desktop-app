@@ -181,7 +181,7 @@ describe('this node\'s tools for other devices', () => {
       ],
       context: (signal) => noCtx(signal),
       shared: () => shared,
-      inbox: join(dir, 'inbox'),
+      inbox: join(dir, 'inbox'), ranDir: tempDir(),
     })
     const names = host.catalogue().map((tool) => tool.name)
     expect(names).toEqual(['browser_look', 'ask_user', 'file_send', 'file_receive', 'receive_file', 'transfer_serve'])
@@ -212,7 +212,7 @@ describe('this node\'s tools for other devices', () => {
           return new Promise<ToolContext>((resolve) => { finishLookup = resolve })
         },
         shared: () => DEFAULT_SHARE,
-        inbox: tempDir(),
+        inbox: tempDir(), ranDir: tempDir(),
       })
       let result: DeviceToolResult | undefined
       const pending = host.run({ kind: 'tool', id: 'slow-context', tool: 'notify_user', args: {}, chatId: '', deadlineMs: 1000 })
@@ -236,7 +236,7 @@ describe('this node\'s tools for other devices', () => {
       tools: () => [fakeTool('notify_user', () => new Promise(() => undefined))],
       context: (signal) => noCtx(signal),
       shared: () => DEFAULT_SHARE,
-      inbox: tempDir(),
+      inbox: tempDir(), ranDir: tempDir(),
     })
     const started = Date.now()
     const result = await host.run({ kind: 'tool', id: 'slow', tool: 'notify_user', args: {}, chatId: '', deadlineMs: 1000 })
@@ -246,7 +246,7 @@ describe('this node\'s tools for other devices', () => {
 
   it('sends and receives a file in one step', async () => {
     const dir = tempDir()
-    const host = new DeviceToolHost({ tools: () => [], context: (signal) => noCtx(signal), shared: () => DEFAULT_SHARE, inbox: join(dir, 'received') })
+    const host = new DeviceToolHost({ tools: () => [], context: (signal) => noCtx(signal), shared: () => DEFAULT_SHARE, inbox: join(dir, 'received'), ranDir: tempDir() })
     const got = await host.run({ kind: 'tool', id: 'r', tool: 'file_receive', args: { name: '../report.txt', data: Buffer.from('hello').toString('base64') }, chatId: '', deadlineMs: 0 })
     expect(got.ok).toBe(true)
     const path = (got as { value: { path: string } }).value.path
@@ -293,7 +293,7 @@ async function node(name: string, tools: Tool[] = []): Promise<{ service: Device
     busy: () => false,
     rendererDir: join(dir, 'renderer'),
     emitWindow: () => undefined,
-    deviceTools: new DeviceToolHost({ tools: () => tools, context: (signal) => noCtx(signal), shared: () => service.shareGroups(), inbox: join(dir, 'in') }),
+    deviceTools: new DeviceToolHost({ tools: () => tools, context: (signal) => noCtx(signal), shared: () => service.shareGroups(), inbox: join(dir, 'in'), ranDir: tempDir() }),
   })
   services.push(service)
   await service.start()

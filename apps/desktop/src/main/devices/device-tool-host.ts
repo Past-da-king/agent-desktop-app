@@ -11,6 +11,7 @@ import { basename, extname, isAbsolute, join } from 'node:path'
 import type { JsonObject, Tool, ToolContext } from '@agent/core'
 
 import { TransferInbox, TransferSource, type TransferChunk, type TransferReply } from './file-transfer'
+import { RanCommands, type AlreadyRan } from './ran-commands'
 import { contentTypeFor } from './server'
 import type { DeviceTool, DeviceToolCommand, DeviceToolGroup, DeviceToolResult } from './types'
 
@@ -30,7 +31,8 @@ const IMAGE_MARKER = /\[\[image:([^\]]+)]]/g
 const MAX_DESCRIPTION = 600
 /**
  * How long a command id is remembered. One command can reach this node twice: over its link to the brain (the
- * device.command event) and as the replicated device_command row (DeviceToolRunner). It must run once.
+ * device.command event) and as the replicated device_command row (DeviceToolRunner). It must run once. This memory
+ * shares the first run's answer; `ran-commands.ts` keeps the ids on disk for a repeat after a restart.
  */
 const RAN_TTL_MS = 30 * 60_000
 
@@ -59,6 +61,9 @@ const FIXED_GROUPS: Record<string, ShareGroup> = {
 
 const READ_ONLY = new Set(['browser_look', 'browser_read', 'browser_wait_for', 'files_list', 'files_read', 'files_find', 'file_send', 'transfer_serve'])
 
+/** Safe to repeat, so not written down: reading changes nothing, and receive_file keeps a repeated chunk once. */
+const REPEATABLE = new Set([...READ_ONLY, 'receive_file'])
+
 /** The group a tool of this app belongs to, or null when it is not one this node shares. */
 export function groupOf(name: string): ShareGroup | null {
   if (name.startsWith('browser_') || name === 'webapp_run' || name === 'webapp_test') return 'browser'
@@ -74,6 +79,8 @@ export interface DeviceToolHostDeps {
   shared: () => Record<ShareGroup, boolean>
   /** Where file_receive puts what it is given. */
   inbox: string
+  /** The folder that keeps which commands already ran here, across restarts. */
+  ranDir: string
   log?: (message: string, detail?: Record<string, unknown>) => void
 }
 
@@ -220,9 +227,12 @@ export class DeviceToolHost {
   private readonly own: Tool[]
   /** Commands started here, by id, so a second delivery of one gets the first run's answer instead of a second run. */
   private readonly ran = new Map<string, { at: number; result: Promise<DeviceToolResult> }>()
+  /** The same, on disk: a repeat after a restart is answered, never run (ran-commands.ts). */
+  readonly kept: RanCommands
 
   constructor(private readonly deps: DeviceToolHostDeps) {
     this.own = fileTools(deps.inbox)
+    this.kept = new RanCommands(deps.ranDir)
   }
 
   private available(): Map<string, { tool: Tool; group: ShareGroup }> {
@@ -277,17 +287,34 @@ export class DeviceToolHost {
       controller.signal.addEventListener('abort', () => reject(expired()), { once: true })
     })
     const timer = setTimeout(() => controller.abort(), deadline)
+    let claimed = false
+    const ended = (result: DeviceToolResult): DeviceToolResult => {
+      if (claimed) this.kept.finish(command.id, command.tool, result.ok)
+      return result
+    }
     try {
       const run = (async () => {
         const context = await this.deps.context(controller.signal, command)
         if (controller.signal.aborted) throw expired()
+        if (!REPEATABLE.has(command.tool)) {
+          // On disk before it runs. When that cannot be saved it does not run: a repeat could not be told apart.
+          let before: AlreadyRan | null
+          try {
+            before = this.kept.claim(command.id, command.tool)
+          } catch (error) {
+            throw new Error(`${command.tool} was not run: this device could not save that it was starting (${error instanceof Error ? error.message : 'disk error'}).`)
+          }
+          if (before !== null) return before
+          claimed = true
+        }
         return found.tool.run(command.args as JsonObject, context)
       })()
       const text = await Promise.race([run, timeout])
-      return { ok: true, value: resultValue(text) }
+      if (typeof text !== 'string') return text.ok ? { ok: true, value: { text: text.text } } : { ok: false, error: text.text }
+      return ended({ ok: true, value: resultValue(text) })
     } catch (error) {
       this.deps.log?.('Device tool failed', { tool: command.tool })
-      return { ok: false, error: error instanceof Error ? error.message.slice(0, 2000) : 'The tool failed.' }
+      return ended({ ok: false, error: error instanceof Error ? error.message.slice(0, 2000) : 'The tool failed.' })
     } finally {
       clearTimeout(timer)
     }
