@@ -224,7 +224,7 @@ describe('shared device tools: a phone', () => {
     await waitFor(() => host.events.filter((e) => e.name === 'device.command').length === 1, 3000)
     host.connected.delete('dev_phone')
     await hub.refresh()
-    expect((await pending).text).toMatch(/offline since \d\d:\d\d, so browser_open has not run/)
+    expect((await pending).text).toMatch(/^Result unknown: .* offline since \d\d:\d\d and dropped after it was sent browser_open/)
     host.connected.add('dev_phone')
     await hub.refresh()
     const sent = host.events.filter((e) => e.name === 'device.command').map((e) => (e.payload as { id: string }).id)

@@ -38,6 +38,7 @@ import {
 import { listWhere, type DataStore } from '../runtime/data'
 import { OPEN_STATUSES } from './commands'
 import { latestOrigin } from './origin'
+import { RESULT_UNKNOWN } from './ran-commands'
 import { MAIN_IDLE_MS, runEnded } from '../browser/run-tabs'
 import type { DeviceTool, DeviceToolGroup, DeviceToolResult, DevicesHost } from './types'
 import { appNow } from '../clock/app-clock'
@@ -549,6 +550,9 @@ export class DeviceToolHub {
     if (done === null) {
       const fresh = (await this.deps.store.get('device', row.id)) ?? row
       if (this.isOnline(fresh)) return { ok: false, state: 'waiting', device: row.name, text: `${row.name} is still working on ${tool}. Its result will come to you as a message when it arrives.` }
+      // It was handed over before the device dropped: it may have run, so never "has not run" (that invites a second one).
+      const last = await this.deps.store.get('device_command', command.id)
+      if (last !== null && last.status !== 'queued') return { ok: false, state: 'waiting', device: row.name, text: this.unknownText(fresh, tool, command.id) }
       return { ok: false, state: 'waiting', device: row.name, text: this.offlineText(fresh, tool, command.id, at) }
     }
     return this.outcome(done, row.name)
@@ -568,6 +572,11 @@ export class DeviceToolHub {
   /** What the agent is told when the device is away: since when, that nothing ran, and what happens to the call. */
   private offlineText(row: DeviceRow, tool: string, id: string, at: number): string {
     return `${row.name} is ${this.offlineSince(row)}, so ${tool} has not run. Retrying: the call (${id}) is queued since ${hhmm(at)} and runs once if ${row.name} reconnects within 10 minutes; its result then comes to you as a message. If it stays offline you get a final note that ${row.name} stayed offline and ${tool} was not run. Tell the user if it matters.`
+  }
+
+  /** What the agent is told when the device dropped after it was sent the call. */
+  private unknownText(row: DeviceRow, tool: string, id: string): string {
+    return `${RESULT_UNKNOWN}: ${row.name} is ${this.offlineSince(row)} and dropped after it was sent ${tool} (${id}), so it may or may not have run. Do not send it again yet: if ${row.name} reconnects within 10 minutes its answer comes to you as a message, and it never runs twice. If nothing comes, check what it changed first.`
   }
 
   /**
@@ -735,7 +744,7 @@ export class DeviceToolHub {
     await this.deps.store.upsert('device_command', { id: row.id, note: 'told' })
     const device = (await this.deps.store.get('device', row.target))?.name ?? 'the device'
     const outcome = this.outcome(row, device)
-    await this.deps.noteBack(row.chat, `[Device result: ${row.tool ?? 'tool'} on ${device} ${outcome.ok ? 'finished' : 'failed'}: ${outcome.text}]`, row.owner ?? '')
+    await this.deps.noteBack(row.chat, `[Device result: ${row.tool ?? 'tool'} on ${device} ${outcome.ok ? 'finished' : outcome.text.startsWith(RESULT_UNKNOWN) ? 'may or may not have finished' : 'failed'}: ${outcome.text}]`, row.owner ?? '')
   }
 
   private outcome(row: DeviceCommandRow, device: string): ToolOutcome {

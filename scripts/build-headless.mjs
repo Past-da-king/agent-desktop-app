@@ -19,7 +19,8 @@ import { build } from 'esbuild'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = join(root, 'apps', 'desktop')
-const out = join(root, 'dist-headless')
+// Two test files that build at once each need their own folder (inside the repo, so its node_modules resolve).
+const out = join(root, 'dist-headless', process.env.AGENT_HEADLESS_OUT ?? '')
 const bundleOnly = process.argv.includes('--bundle')
 
 const pkg = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'))

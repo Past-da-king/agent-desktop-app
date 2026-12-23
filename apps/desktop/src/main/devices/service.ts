@@ -487,7 +487,34 @@ export class DevicesService {
     return this.enabled ? (this.deps.deviceTools?.catalogue() ?? []) : []
   }
 
-  private async otherCommand(command: Record<string, unknown>): Promise<{ ok: boolean; note: string }> {
+  /** Commands other than tools being done now, by id: a second delivery shares the first one's answer. */
+  private readonly doing = new Map<string, Promise<{ ok: boolean; note: string }>>()
+
+  /** Opening a link or showing a notification, once per command id, also across a restart (ran-commands.ts). */
+  private otherCommand(command: Record<string, unknown>): Promise<{ ok: boolean; note: string }> {
+    const id = String(command['id'] ?? '')
+    const kept = this.deps.deviceTools?.kept
+    if (kept === undefined || id === '') return this.doOther(command)
+    const now = this.doing.get(id)
+    if (now !== undefined) return now
+    const answer = (async () => {
+      const kind = String(command['kind'] ?? 'the command')
+      const before = kept.claim(id, kind)
+      if (before !== null) return { ok: before.ok, note: before.text }
+      try {
+        const done = await this.doOther(command)
+        kept.finish(id, kind, done.ok)
+        return done
+      } catch (error) {
+        kept.finish(id, kind, false)
+        throw error
+      }
+    })().finally(() => this.doing.delete(id))
+    this.doing.set(id, answer)
+    return answer
+  }
+
+  private async doOther(command: Record<string, unknown>): Promise<{ ok: boolean; note: string }> {
     const kind = command['kind']
     const url = command['url']
     if (kind === 'open_url' && typeof url === 'string' && /^https?:\/\//i.test(url) && this.deps.openUrl !== undefined) {

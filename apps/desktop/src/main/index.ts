@@ -2262,6 +2262,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
         },
         shared: () => devices?.shareGroups() ?? DEFAULT_SHARE,
         inbox: join(dir, 'attachments', 'received'),
+        ranDir: join(dir, 'devices', 'ran-commands'),
         log: (message, detail) => logger.info(message, detail),
       }),
       firewall: new WindowsFirewall({ platform: process.platform, program: process.execPath }),
