@@ -8,6 +8,8 @@
  */
 import type { ChatItem, ChatMemoryNote, ListWhere } from '@agent/core'
 
+import { listWhere, type DataStore } from '../runtime/data'
+
 export interface ChatSegment {
   id: string
   /** The chat it is part of ('main' for the first chat). */
@@ -112,6 +114,41 @@ function segmentsOfOneChat(rows: ChatItem[], chat: string): ChatSegment[] {
   }
   if (current !== null) segments.push(current)
   return segments
+}
+
+/**
+ * One chat by its id, found by index without reading the chat table (23 Dec 2026: chat_read read 138,000 rows and
+ * held 830 MB per call; six at once ran the server node out of memory). `segment.items` is empty: `said` is the read
+ * of what was said in it, for the caller to count, page through or take whole. The id is the divider that started the
+ * chat; for the stretch before a chat's first divider, any of its rows.
+ */
+export async function findSegment(store: DataStore, id: string): Promise<{ segment: ChatSegment; said: ListWhere } | null> {
+  const row = await store.get('chat_item', id)
+  if (row === null || row.kind === 'branch' || isHelperStep(row)) return null
+  const chat = chatIdOf(row)
+  const dividers = (await listWhere(store, 'chat_item', { kind: 'notice', all: true })).filter(isDividerRow).sort((a, b) => a.createdAt - b.createdAt)
+  const own = dividers.filter((divider) => chatIdOf(divider) === chat)
+  const startDivider = isDividerRow(row) ? row : null
+  if (startDivider === null && own.some((divider) => divider.createdAt <= row.createdAt)) return null
+  const next = own.find((divider) => divider.id !== id && divider.createdAt > (startDivider?.createdAt ?? row.createdAt))
+  // New chat opened elsewhere closes this one for its summary without cutting it (see chatSegments).
+  const endDivider = next ?? dividers.find((divider) => chatIdOf(divider) !== chat && memoryNote(divider)?.chat === id) ?? null
+  const said: ListWhere = {
+    chat,
+    kinds: [...SPOKEN],
+    withText: true,
+    ...(startDivider === null ? {} : { since: startDivider.createdAt - 1 }),
+    ...(next === undefined ? {} : { before: next.createdAt }),
+  }
+  const startedAt = startDivider?.createdAt ?? row.createdAt
+  return { segment: { id, chat, startDivider, endDivider, items: [], startedAt, endedAt: startedAt }, said }
+}
+
+/** A chat by its id with everything said in it (no steps, no cards): what a summary or memory filing reads. */
+export async function readSegment(store: DataStore, id: string): Promise<ChatSegment | null> {
+  const found = await findSegment(store, id)
+  if (found === null) return null
+  return { ...found.segment, items: await listWhere(store, 'chat_item', { ...found.said, all: true }) }
 }
 
 /** The newest divider's time, or 0 when there is none. Turns older than it are out of the model's context. */

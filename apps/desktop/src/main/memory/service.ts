@@ -8,7 +8,7 @@ import type { ChatItem, ChatMemoryNote, PastChatHit } from '@agent/core'
 
 import type { DataStore } from '../runtime/data'
 import type { ChatIndex } from './chat-index'
-import { chatSegments, hasSubstance, isDividerRow, memoryNote, parseMeta, SEGMENT_ROWS, transcript } from './chats'
+import { chatSegments, hasSubstance, isDividerRow, memoryNote, parseMeta, readSegment, transcript, type ChatSegment } from './chats'
 import { DEFAULT_DAILY_AT, dayKey, dueDay, runDaily, undoChange } from './daily'
 import { asWriter } from './history'
 import { FILE_SYSTEM, candidatesFor, fileEntries, filePrompt, parseDigest, type ChatDigest, type Complete } from './summarise'
@@ -41,7 +41,11 @@ export interface MemoryServiceDeps {
 
 const CHECK_MS = 60_000
 
+/** Rows no chat segment is made of: steps (nine tenths of the bytes), helpers' cards and branch markers. */
+const NOT_SAID = ['activity', 'helper', 'branch']
+
 export class MemoryService {
+  private searching: Promise<ChatSegment[]> | null = null
   private readonly deps: MemoryServiceDeps
   private readonly now: () => number
   private chain: Promise<void> = Promise.resolve()
@@ -121,7 +125,7 @@ export class MemoryService {
    */
   private async chatWithDividers(...chats: string[]): Promise<ChatItem[]> {
     const lists = await Promise.all([
-      ...chats.map((chat) => listWhere(this.deps.store, 'chat_item', { chat, all: true })),
+      ...chats.map((chat) => listWhere(this.deps.store, 'chat_item', { chat, exceptKinds: NOT_SAID, all: true })),
       listWhere(this.deps.store, 'chat_item', { kind: 'notice' }),
     ])
     const byId = new Map<string, ChatItem>()
@@ -160,11 +164,10 @@ export class MemoryService {
   }
 
   private async compress(dividerId: string, segmentId: string): Promise<void> {
-    const items = await listWhere(this.deps.store, 'chat_item', SEGMENT_ROWS)
-    const segment = chatSegments(items).find((item) => item.id === segmentId)
+    const segment = await readSegment(this.deps.store, segmentId)
     let carry = ''
     let status: 'done' | 'failed' = 'failed'
-    if (segment !== undefined) {
+    if (segment !== null) {
       // A stretch that began with a summary of its own carries that one forward too.
       const before = segment.startDivider === null ? '' : String(parseMeta(segment.startDivider.meta)['carry'] ?? '')
       try {
@@ -215,9 +218,8 @@ export class MemoryService {
     if (divider === null) return
     const note = memoryNote(divider)
     if (note === null) return
-    const items = await listWhere(this.deps.store, 'chat_item', SEGMENT_ROWS)
-    const segment = chatSegments(items).find((item) => item.id === note.chat)
-    if (segment === undefined) {
+    const segment = await readSegment(this.deps.store, note.chat)
+    if (segment === null) {
       await this.writeNote(divider, { chat: note.chat, status: 'failed', error: 'That chat is no longer here.' })
       return
     }
@@ -278,9 +280,16 @@ export class MemoryService {
 
   async searchChats(query: string, limit = 5, excludeCurrent = true): Promise<PastChatHit[]> {
     // What was said, without the steps (nine tenths of the bytes): a search must not page in every output there is.
-    const items = await listWhere(this.deps.store, 'chat_item', { exceptKinds: ['activity'], all: true })
-    this.deps.index.refresh(items)
-    const segments = chatSegments(items)
+    // Searches asked for together share one read and one index refresh, not one copy of every message each.
+    this.searching ??= listWhere(this.deps.store, 'chat_item', { exceptKinds: NOT_SAID, all: true })
+      .then((items) => {
+        this.deps.index.refresh(items)
+        return chatSegments(items)
+      })
+      .finally(() => {
+        this.searching = null
+      })
+    const segments = await this.searching
     const current = segments[segments.length - 1]
     return this.deps.index.search(query, {
       limit,

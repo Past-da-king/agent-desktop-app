@@ -1214,6 +1214,8 @@ export interface ListWhere {
    * needs all of them (a chat being branched or filed): it runs off the main thread, but it still costs memory.
    */
   all?: boolean
+  /** Only rows whose `text` holds something besides white space (chat_read numbers messages inside the database). */
+  withText?: boolean
 }
 
 /** How one message goes (AgentApi chat.send). */
