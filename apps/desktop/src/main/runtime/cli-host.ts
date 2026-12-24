@@ -135,6 +135,7 @@ export interface CliTurnRequest {
   context: ToolContext
   signal: AbortSignal
   onEvent: (event: AgentEvent) => Promise<void>
+  onTurnCompleted?: () => Promise<void>
   onCall: (call: CliCall) => Promise<void>
   onResult: (call: CliCall, result: string, isError: boolean) => Promise<void>
 }
@@ -717,6 +718,7 @@ export class CliHost {
           access: engineAccess(settings().shell),
           signal: request.signal,
           onEvent: request.onEvent,
+          ...(request.onTurnCompleted === undefined ? {} : { onTurnCompleted: request.onTurnCompleted }),
           ...(messages === undefined ? {} : { messages }),
           ...(request.refuse === undefined ? {} : { refuse: request.refuse }),
           permission: async (name, input) => {

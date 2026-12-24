@@ -4,7 +4,7 @@
  * main agent gave them (an automatic "is it done?" check, bounded), report to the main agent once, and never ring him
  * themselves. A reply to him that another device wrote rings this computer too, once.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_SETTINGS, MAIN_CHAT, providerFor, schema, type ChatItem, type DataChange, type Tool } from '@agent/core'
 
@@ -191,6 +191,27 @@ describe('a background turn\'s final words reach him (8 Dec 2026)', () => {
     const rows = await rowsAtFinish
     expect(rows).toBeDefined()
     expect(splitThreadRows(rows!, MAIN_CHAT).foreground.map((row) => row.text)).toEqual(['The new build is ready.'])
+  })
+
+  it('keeps a completed background reply when a person message joins the running chat', async () => {
+    const { runner, store } = await rig((body) => ({
+      text: JSON.stringify(body).includes('Unrelated question') ? 'Here is the other answer.' : 'The new build is ready.',
+    }))
+    const upsert = store.upsert.bind(store)
+    let queued = false
+    vi.spyOn(store, 'upsert').mockImplementation(async (entity, value) => {
+      const row = await upsert(entity, value)
+      if (!queued && entity === 'chat_item' && 'text' in value && value.text === 'The new build is ready.') {
+        queued = true
+        await runner.send('Unrelated question')
+      }
+      return row
+    })
+    await runner.deliver('A routine finished.', MAIN_CHAT, undefined, 'background')
+    await idle(runner, MAIN_CHAT)
+    const replies = splitThreadRows(await store.list('chat_item'), MAIN_CHAT).foreground
+      .filter((row) => row.kind === 'agent').map((row) => row.text)
+    expect(replies).toEqual(['The new build is ready.', 'Here is the other answer.'])
   })
 
   it('QUIET writes nothing and rings nothing', async () => {

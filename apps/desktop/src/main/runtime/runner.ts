@@ -1833,6 +1833,12 @@ export class Runner {
       if (signal.aborted) break
       const queued = line.steer.splice(0)
       if (queued.length === 0) break
+      // The completed answer belongs to the previous input, even when both share one running chat.
+      if (line.chat === MAIN_CHAT) {
+        if (error === undefined) await this.surfaceBackgroundReply(line)
+        else delete line.backgroundSaid
+        line.toldHim = false
+      }
       await this.adoptAudience(line, queued)
       await this.markDelivered(queued)
       // Sent in the last instant of the turn: the next turn starts with them, in the order they were sent.
@@ -2134,6 +2140,11 @@ export class Runner {
           if (budget !== null && brain.cli === 'codex' && event.type === 'tool_started') budget.take(event.call.name)
           await this.render(event, chat)
         },
+        ...(chat === MAIN_CHAT ? { onTurnCompleted: async () => {
+          await line.audienceReady
+          if (!signal.aborted) await this.surfaceBackgroundReply(line)
+          line.toldHim = false
+        } } : {}),
         onCall: async (call) => {
           if (this.git !== null && !isInterruptible(call.name, (call.input ?? {}) as Record<string, unknown>)) await this.git.touch(`chat:${chat}`, call.input).catch(() => undefined)
           await this.startActivity({ t: 'call', id: call.id, name: call.name, input: call.input }, chat)
