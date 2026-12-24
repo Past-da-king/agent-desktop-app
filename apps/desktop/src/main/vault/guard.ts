@@ -17,9 +17,9 @@ import type { JsonObject, Tool, ToolContext } from '@agent/core'
 import { recordRun, takeRun, type ToolRun } from '../tools/run-capture'
 import { VAULT_PLACEHOLDER } from '@agent/core'
 
-import { SECRET_STORE_REFUSAL, touchesSecretStore, gateGrants, grantCovers, currentGrant, type GateGrant, type GrantEntry, type VaultGate } from './card-gate'
+import { SECRET_STORE_REFUSAL, touchesSecretStore, gateGrants, grantCovers, currentGrant, isPaymentCard, type GateGrant, type GrantEntry, type VaultGate } from './card-gate'
 import { fillInput, hasPlaceholder, vaultRuns, type VaultResolved, type VaultRun } from './placeholders'
-import type { VaultStore } from './store'
+import { formsOf, isSecretField, isVaultTombstone, type VaultStore } from './store'
 
 /** Tools whose text input may carry placeholders, filled in before the tool sees it. */
 export const VAULT_FILL_TOOLS: ReadonlySet<string> = new Set([
@@ -54,7 +54,7 @@ export function envNameFor(ref: string, field: string): string {
 }
 
 /** The resolver a tool call gets: items visible to its profile only; each use is counted. */
-export function vaultRunFor(vault: VaultStore, ctx: Pick<ToolContext, 'profile'>): VaultRun {
+export function vaultRunFor(vault: VaultStore, ctx: Pick<ToolContext, 'profile'>, usedForms?: Map<string, string>): VaultRun {
   return {
     env: {},
     wroteValue: false,
@@ -62,7 +62,11 @@ export function vaultRunFor(vault: VaultStore, ctx: Pick<ToolContext, 'profile'>
       const hit = vault.resolve(raw, undefined, ctx.profile)
       if ('error' in hit) return hit
       vault.markUsed(hit.item.id)
-      return { value: hit.value, label: `[vault:${hit.item.ref}]`, env: envNameFor(hit.item.ref, hit.field) }
+      const label = `[vault:${hit.item.ref}]`
+      if (usedForms !== undefined && !isVaultTombstone(hit.value) && isSecretField(hit.item.kind, hit.field, isPaymentCard(hit.item))) {
+        for (const form of formsOf(hit.value)) usedForms.set(form, label)
+      }
+      return { value: hit.value, label, env: envNameFor(hit.item.ref, hit.field) }
     },
   }
 }
@@ -176,9 +180,16 @@ export function guardTool(tool: Tool, vault: VaultStore, gate: GuardGate = {}): 
   const guarded: Tool = {
     spec: tool.spec,
     run: async (input, ctx) => {
-      const scrub = (text: string): string => (vault.count() === 0 ? text : vault.redact(text))
+      const usedForms = new Map<string, string>()
+      const scrub = (text: string): string => {
+        // A tool that actually used a credential must never echo it, even when it is too short for ambient masking.
+        for (const [form, label] of [...usedForms].sort((a, b) => b[0].length - a[0].length)) {
+          text = text.split(form).join(label)
+        }
+        return vault.count() === 0 ? text : vault.redact(text)
+      }
       const elsewhere = typeof input['device'] === 'string' && input['device'].trim() !== ''
-      const run = vaultRunFor(vault, ctx)
+      const run = vaultRunFor(vault, ctx, usedForms)
       // The biometric lock is asked for HERE, before any value can resolve: a locked item resolves only inside the
       // grant his fingerprint opened for this one call (VaultStore.resolve checks it), never because of words.
       let grant: GateGrant | null = null

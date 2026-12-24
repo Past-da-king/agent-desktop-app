@@ -34,8 +34,30 @@ export const VAULT_SECRET = 'vault'
 const MAX_ITEMS = 5_000
 const MAX_VALUE = 20_000
 const MAX_AUDIT = 300
-/** Values shorter than this are not scrubbed out of text: too likely to be ordinary words or numbers. */
-export const MIN_REDACT = 6
+const MIN_REDACT = 12
+const MIN_SCAN = 6
+export function isVaultTombstone(value: string): boolean {
+  return /^(?:removed|revoked)$/i.test(value.trim())
+}
+const WORD = /^(?:\p{Ll}+|\p{Lu}+|\p{Lu}\p{Ll}+)$/u
+const TOKEN_CHAR = String.raw`[\p{L}\p{M}\p{N}_-]`
+
+type Redaction = { needle: string; label: string; pattern: RegExp | null }
+
+function isDistinctive(value: string): boolean {
+  if (value.length < MIN_REDACT || WORD.test(value)) return false
+  const counts = new Map<string, number>()
+  const chars = [...value]
+  for (const char of chars) counts.set(char, (counts.get(char) ?? 0) + 1)
+  let bits = 0
+  for (const count of counts.values()) bits += count * Math.log2(chars.length / count)
+  return bits >= 32
+}
+
+function tokenPattern(needle: string): RegExp {
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<!${TOKEN_CHAR})${escaped}(?!${TOKEN_CHAR})`, 'gu')
+}
 
 /**
  * The fields that hold a secret, per kind. Everything else an item holds is ordinary information and is NEVER scrubbed
@@ -121,7 +143,7 @@ export interface VaultHit {
 export class VaultStore {
   private cache: VaultFile | null = null
   private readonly listeners = new Set<() => void>()
-  private redactList: Array<{ needle: string; label: string }> | null = null
+  private redactList: Redaction[] | null = null
 
   constructor(
     private readonly secrets: SecretsLike,
@@ -418,25 +440,33 @@ export class VaultStore {
   }
 
   /**
-   * Every SECRET value to scrub out of text, with the label it becomes, longest first (so a value that contains another
-   * is taken out whole). Also its JSON-escaped, URL-encoded and base64 forms.
+   * Secret forms for the Git scanner, with token patterns for ambient text masking where eligible.
+   * Sort longest first to handle overlapping JSON-escaped, URL-encoded and base64 forms.
    *
    * Only a secret field (isSecretField) is scrubbed. An email address typed into a login's user name field, a site, a
    * note's plain text and an item's name are his own information and are left exactly as he wrote them.
    */
-  redactions(): ReadonlyArray<{ needle: string; label: string }> {
+  redactions(): ReadonlyArray<Redaction> {
     if (this.redactList !== null) return this.redactList
-    const out = new Map<string, string>()
+    const out = new Map<string, Redaction>()
     for (const item of this.file().items) {
       const card = isPaymentCard(item)
       for (const [field, value] of Object.entries(item.values)) {
         if (!isSecretField(item.kind, field, card)) continue
-        if (value.length < MIN_REDACT) continue
+        if (value.length < MIN_SCAN || isVaultTombstone(value)) continue
+        // Payment fields have a known format and retain their existing masking.
+        const maskText = (card && CARD_SECRET_FIELDS.includes(field)) || isDistinctive(value)
         const label = `[vault:${item.ref}${field === VAULT_DEFAULT_FIELD[item.kind] ? '' : `.${field}`}]`
-        for (const form of formsOf(value)) if (form.length >= MIN_REDACT && !out.has(form)) out.set(form, label)
+        for (const needle of formsOf(value)) {
+          if (needle.length < MIN_SCAN) continue
+          const existing = out.get(needle)
+          if (existing === undefined || (existing.pattern === null && maskText)) {
+            out.set(needle, { needle, label, pattern: maskText ? tokenPattern(needle) : null })
+          }
+        }
       }
     }
-    this.redactList = [...out.entries()].map(([needle, label]) => ({ needle, label })).sort((a, b) => b.needle.length - a.needle.length)
+    this.redactList = [...out.values()].sort((a, b) => b.needle.length - a.needle.length)
     return this.redactList
   }
 
@@ -446,7 +476,9 @@ export class VaultStore {
   redact(text: string): string {
     if (text === '') return text
     let result = text
-    for (const { needle, label } of this.redactions()) if (result.includes(needle)) result = result.split(needle).join(label)
+    for (const { needle, label, pattern } of this.redactions()) {
+      if (pattern !== null && result.includes(needle)) result = result.replace(pattern, () => label)
+    }
     const now = this.now()
     for (const [code, { expiresAt, ref }] of this.usedTotpCodes) {
       if (expiresAt < now) this.usedTotpCodes.delete(code)
@@ -647,7 +679,7 @@ export function hostsOf(url: string): string[] {
   return out.slice(0, 10)
 }
 
-function formsOf(value: string): string[] {
+export function formsOf(value: string): string[] {
   const forms = [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), Buffer.from(value, 'utf8').toString('base64')]
   // base64 without its padding, as it sits inside a longer encoded string
   forms.push(forms[3]!.replace(/=+$/, ''))

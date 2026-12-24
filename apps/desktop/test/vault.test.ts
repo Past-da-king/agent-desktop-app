@@ -112,6 +112,14 @@ describe('vault guard', () => {
     expect(lines.join('\n')).not.toContain(SECRET)
   })
 
+  it('scrubs a short credential only from the tool call that receives it', async () => {
+    const key = 'x4Yp9rz'
+    vault.save({ name: 'Short key', kind: 'api_key', fields: { key } })
+    const tool = guardTool(echoTool('web_fetch'), vault)
+    expect(await tool.run({ text: 'prefix{{vault:short-key}}suffix' }, testContext())).toContain('prefix[vault:short-key]suffix')
+    expect(await tool.run({ text: key }, testContext())).toContain(key)
+  })
+
   it('does not fill tools that would write it down, nor a call for another device', async () => {
     const memory = guardTool(echoTool('memory_save'), vault)
     expect(await memory.run({ body: 'use {{vault:test-key}}' }, testContext())).toContain('{{vault:test-key}}')
@@ -296,7 +304,7 @@ describe('what the Vault scrubs out of text', () => {
   })
 
   it('leaves a note as he wrote it, and scrubs only a field whose name says it is a secret', () => {
-    const pin = '9' + randomBytes(5).toString('hex')
+    const pin = '91-3f129a846e54'
     const note = 'The guest network is on the second floor, ask at reception.'
     vault.save({ name: 'Office Wi-Fi', kind: 'note', notes: note, fields: { text: note, 'secret-pin': pin } })
     expect(vault.redact(note)).toBe(note)
@@ -320,6 +328,27 @@ describe('what the Vault scrubs out of text', () => {
   it('leaves a short ordinary word alone, even in a secret field', () => {
     vault.save({ name: 'Short PIN', kind: 'api_key', fields: { key: '4821' } })
     expect(vault.redact('the code 4821 is on the door')).toBe('the code 4821 is on the door')
+  })
+
+  it('keeps tombstones, dictionary words and low-entropy or short values out of chat masking', () => {
+    const values = ['removed', 'revoked', 'Uncharacteristically', 'aaaaaaaaaaaaaaaa', 'a4B8Q2w1x9Z']
+    values.forEach((key, index) => vault.save({ name: `Retired key ${index}`, kind: 'api_key', fields: { key } }))
+    expect(vault.redact('I removed the file')).toBe('I removed the file')
+    expect(vault.redact(values.join(' '))).toBe(values.join(' '))
+    const scanNeedles = vault.redactions().map(entry => entry.needle)
+    expect(scanNeedles).not.toContain('removed')
+    expect(scanNeedles).not.toContain('revoked')
+    expect(scanNeedles).toContain('a4B8Q2w1x9Z')
+  })
+
+  it('masks a 32-character key only as a case-sensitive whole token', () => {
+    const key = Buffer.from(Array.from({ length: 16 }, (_, index) => index * 13 + 20)).toString('hex')
+    vault.save({ name: 'Long key', kind: 'api_key', fields: { key } })
+    expect(vault.redact(`key="${key}"`)).toBe('key="[vault:long-key]"')
+    expect(vault.redact(key.toUpperCase())).toBe(key.toUpperCase())
+    for (const larger of [`x${key}`, `${key}2`, `id-${key}`, `${key}_suffix`, `é${key}`]) {
+      expect(vault.redact(larger)).toBe(larger)
+    }
   })
 
   it('only a genuinely secret field counts as one', () => {
