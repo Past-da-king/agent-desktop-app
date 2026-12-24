@@ -51,6 +51,8 @@ export interface FileHandleLike {
 /** The file operations the tools use, so a Windows-shaped fake can run on Linux. */
 export interface FileSystemLike {
   realpath(path: string): Promise<string>
+  /** Where a link points; rejects for anything that is not a link. Fakes without links leave it out. */
+  readlink?(path: string): Promise<string>
   stat(path: string): Promise<StatsLike>
   readdir(path: string): Promise<DirEntryLike[]>
   writeFile(path: string, data: string): Promise<void>
@@ -63,6 +65,7 @@ export interface FileSystemLike {
 
 const nodeFileSystem: FileSystemLike = {
   realpath: (path) => fs.realpath(path),
+  readlink: (path) => fs.readlink(path),
   stat: (path) => fs.stat(path),
   readdir: (path) => fs.readdir(path, { withFileTypes: true }),
   writeFile: (path, data) => fs.writeFile(path, data, 'utf8'),
@@ -120,12 +123,14 @@ export function insideFolder(
 /**
  * The real path a write would land on. If the file (or part of its parent chain) does not exist
  * yet, the nearest existing ancestor is made real and the rest is appended unchanged, so a symlink
- * higher up cannot be used to slip out of a granted folder.
+ * higher up cannot be used to slip out of a granted folder. A link whose target does not exist yet
+ * is followed too, since writing to it creates the target.
  */
 export async function realPathForWrite(
   path: string,
   api: PathApi = posix,
   io: FileSystemLike = nodeFileSystem,
+  links = 0,
 ): Promise<string> {
   const absolute = api.resolve(path)
   try {
@@ -133,7 +138,12 @@ export async function realPathForWrite(
   } catch {
     const parent = api.dirname(absolute)
     if (parent === absolute) return absolute
-    return api.join(await realPathForWrite(parent, api, io), api.basename(absolute))
+    const folder = await realPathForWrite(parent, api, io, links)
+    const here = api.join(folder, api.basename(absolute))
+    const target = await io.readlink?.(here).catch(() => null)
+    if (target === undefined || target === null) return here
+    if (links >= 32) throw new Error('Too many links.')
+    return realPathForWrite(api.resolve(folder, target), api, io, links + 1)
   }
 }
 
