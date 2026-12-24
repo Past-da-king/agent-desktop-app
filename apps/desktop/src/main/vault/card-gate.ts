@@ -309,6 +309,7 @@ export class VaultGate {
   ) {}
 
   async confirm(ask: GateAsk, notify: (title: string, body: string) => Promise<void> | void = this.notify): Promise<{ entry: GrantEntry } | { error: string }> {
+    if (ask.fields.includes('totp')) return { error: 'Open this locked code on the paired phone and confirm there.' }
     const base: Omit<VaultGateDetail, 'decision'> = {
       fields: [...ask.fields],
       action: ask.action,

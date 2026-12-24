@@ -40,6 +40,13 @@ export function phoneFieldHandler(vault: VaultStore) {
     if (enrolled.publicKey !== key.publicKey || enrolled.deviceId !== wire.deviceId || request.itemId !== id ||
         request.action !== action || request.fields[0] !== target.field || request.itemName !== target.name) throw denied
     vault.logGate(id, 'gate-granted', { ...detail, decision: 'granted' }, requester)
+    if (target.field === 'totp') {
+      const current = vault.authenticatorDetails(id, Date.now(), false)
+      if (!current?.code) throw denied
+      vault.logGate(id, 'gate-use', { ...detail, decision: 'used' }, requester)
+      vault.log(id, action, requester)
+      return { value: current.code }
+    }
     const entry = { itemId: id, fields: new Set(detail.fields), used: new Set<string>(), expiresAt: request.expiresAt, detail }
     return gateGrants.run({ entries: [entry], closed: false }, read)
   }

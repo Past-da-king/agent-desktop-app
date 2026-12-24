@@ -254,10 +254,10 @@ export class VoiceService {
     } = {},
   ): Promise<VoiceResult<{ text: string }>> {
     const settings = this.deps.settings.get()
-    const provider = options.phoneTake ? 'groq' : settings.transcriptionProvider
+    const provider = settings.transcriptionProvider
     const agy = this.deps.antigravity
     const agyReady = provider !== 'gemini' && (agy?.available() ?? false)
-    const groqReady = (this.deps.groqKey?.() ?? null) !== null
+    const groqReady = provider !== 'gemini' && (this.deps.groqKey?.() ?? null) !== null
     if (!this.anyKey() && !groqReady && !agyReady) return { ok: false, error: 'Add a Gemini key in Settings to talk.' }
     if (pcm.length === 0) return { ok: true, text: '' }
     if (pcm.length > MAX_DICTATION_BYTES) return { ok: false, error: 'That recording is too long. Keep it under ten minutes.' }
@@ -307,7 +307,7 @@ export class VoiceService {
               names,
               ...(options.languageCodes === undefined ? {} : { languageCodes: options.languageCodes }),
               ...(options.mode === undefined ? {} : { mode: options.mode }),
-              model: options.phoneTake ? 'gemini-3.5-flash-lite' : settings.dictationModel,
+              model: options.phoneTake && provider === 'groq' ? 'gemini-3.5-flash-lite' : settings.dictationModel,
               signal,
             }),
         },

@@ -297,6 +297,9 @@ export class VaultStore {
   resolve(text: string, field?: string, profile?: string, options: ResolveOptions = {}): VaultHit | { error: string } {
     const hit = this.hitOf(text, field, profile)
     if ('error' in hit) return hit
+    if (hit.field === 'totp' && isGated(hit.item)) {
+      return { error: 'Open this locked code on the paired phone and confirm there.' }
+    }
     if (options.person !== true && isGated(hit.item)) {
       const taken = takeFromGrant(hit.item.id, hit.field, this.now())
       if ('error' in taken) return taken

@@ -1,3 +1,4 @@
+import { checkBrowserUrl } from '../src/main/browser/url-policy'
 import { createServer, type Server } from 'node:http'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,7 +37,7 @@ beforeAll(async () => {
   const address = server.address()
   base = `http://127.0.0.1:${typeof address === 'object' && address !== null ? address.port : 0}`
   dir = mkdtempSync(join(tmpdir(), 'agent-node-browser-'))
-  if (chromium !== null) browser = new HeadlessBrowser({ dir: join(dir, 'browser'), executable: chromium, idleMs: 60_000 })
+  if (chromium !== null) browser = new HeadlessBrowser({ dir: join(dir, 'browser'), executable: chromium, idleMs: 60_000, navigationPolicy: url => checkBrowserUrl(url, { personTyped: true }) })
 })
 
 afterAll(async () => {
@@ -48,6 +49,60 @@ afterAll(async () => {
 const as = <T>(owner: string, work: () => Promise<T>): Promise<T> => browserOwner.run({ owner }, work)
 
 describe.skipIf(chromium === null)('headless browser (real Chromium)', () => {
+  it('blocks a private redirect before the redirected server sees it', async () => {
+    let requests = 0
+    const site = createServer((request, response) => {
+      if (request.url === '/redirect') {
+        response.writeHead(302, { location: `http://127.0.0.1:${(site.address() as { port: number }).port}/private` }).end()
+      } else {
+        if (request.url === '/private') requests += 1
+        response.end('Private document')
+      }
+    })
+    await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
+    const port = (site.address() as { port: number }).port
+    const start = `http://127.0.0.1:${port}/redirect`
+    const guarded = new HeadlessBrowser({
+      dir: join(dir, 'guarded'), executable: chromium!,
+      navigationPolicy: url => checkBrowserUrl(url, { personTyped: url === start }),
+    })
+    try {
+      expect(await guarded.open(start)).toMatch(/blocked|aborted/i)
+      expect(requests).toBe(0)
+    } finally {
+      await guarded.close()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+    }
+  }, 30_000)
+
+  it('guards private document requests in new windows and embedded frames', async () => {
+    const requests: string[] = []
+    const site = createServer((request, response) => {
+      requests.push(request.url ?? '')
+      response.setHeader('content-type', 'text/html')
+      response.end(request.url === '/start'
+        ? `<title>Start</title><iframe src="/embedded"></iframe><button onclick="window.open('/popup')">Open</button>`
+        : '<title>Private</title>')
+    })
+    await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
+    const port = (site.address() as { port: number }).port
+    const start = `http://127.0.0.1:${port}/start`
+    const guarded = new HeadlessBrowser({
+      dir: join(dir, 'guarded-windows'), executable: chromium!,
+      navigationPolicy: url => checkBrowserUrl(url, { personTyped: url === start }),
+    })
+    try {
+      expect(await guarded.open(start)).toContain('Title: Start')
+      expect(await guarded.act({ action: 'click', name: 'Open' })).toMatch(/^Done: click/)
+      expect(requests).toContain('/start')
+      expect(requests).not.toContain('/embedded')
+      expect(requests).not.toContain('/popup')
+    } finally {
+      await guarded.close()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+    }
+  }, 30_000)
+
   it('opens a page, reads its outline, types and clicks with trusted input, and runs a script', async () => {
     const outline = await as('main', () => browser.open(`${base}/`))
     expect(outline).toContain('Title: Test page')

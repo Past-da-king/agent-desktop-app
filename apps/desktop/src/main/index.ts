@@ -1703,8 +1703,8 @@ async function startServices(win: BrowserWindow): Promise<void> {
         const tool = saved?.tools.find((each) => each.name === String(args['tool'] ?? '').trim())
         return tool === undefined ? null : tool.readOnly
       },
-      ask: async (row, text) => {
-        await runner?.send(`(From my mini-app "${row.name}") ${text}`)
+      ask: async (text, via) => {
+        await runner?.send(text, [], MAIN_CHAT, undefined, via)
       },
       // agent.openUrl and link clicks: checked https links in his default browser (or the app that owns the link).
       openUrl: (url) => shell.openExternal(url),

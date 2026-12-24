@@ -1,3 +1,4 @@
+import type { ChatVia } from '../../shared/sender'
 /**
  * The bridge's far end (docs/plans/mini-apps.md): every message a mini-app sends through agent.js lands here, is
  * checked against the app's own permissions, and runs through the SAME tools agents use (their account rules and
@@ -53,7 +54,7 @@ export interface MiniAppHostDeps {
    */
   reads?: (tool: string, args: JsonObject) => boolean | null
   /** Hands a line from the app to his agent (agent.ask). */
-  ask?: (app: MiniAppRow, text: string) => Promise<void>
+  ask?: (text: string, via: ChatVia) => Promise<void>
   /**
    * Opens an https link from the app on this computer (shell.openExternal: his default browser, or the app that owns
    * the link). Absent: links open nowhere. A phone session never opens here: the phone opens it itself.
@@ -332,7 +333,7 @@ export class MiniAppHost {
         const text = str(raw.text).trim().slice(0, 2000)
         if (session.mode === 'check') return { op: 'reply', id, ok: true, result: 'Not sent during the check.' }
         if (text === '' || this.deps.ask === undefined) return fail('Nothing to ask.')
-        await this.deps.ask(app, text)
+        await this.deps.ask(text, { from: 'system', id: app.id, name: `mini-app ${app.name}`, chat: '' })
         return { op: 'reply', id, ok: true, result: 'Sent to your agent.' }
       }
       case 'open':

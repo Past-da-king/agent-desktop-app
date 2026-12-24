@@ -1,3 +1,4 @@
+import { checkBrowserUrl } from '../main/browser/url-policy'
 /**
  * The headless node's own browser: a Chromium the machine already has (Playwright's, or chromium / google-chrome on
  * the PATH, or AGENT_CHROMIUM_PATH), run headless and driven over the Chrome DevTools Protocol. It reuses the desktop
@@ -83,6 +84,7 @@ class TabSocket implements DebuggerLike {
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   private readonly listeners = new Map<string, Set<(params: Record<string, unknown>) => void>>()
   private open = false
+  onClose?: () => void
 
   private constructor(private readonly ws: WebSocket) {}
 
@@ -99,13 +101,14 @@ class TabSocket implements DebuggerLike {
         tab.open = false
         for (const { reject: fail } of tab.pending.values()) fail(new Error('The browser tab closed.'))
         tab.pending.clear()
+        tab.onClose?.()
       })
       ws.addEventListener('message', (event) => tab.onMessage(String(event.data)))
     })
   }
 
   private onMessage(text: string): void {
-    let message: { id?: number; result?: unknown; error?: { message?: string }; method?: string; params?: Record<string, unknown> }
+    let message: { id?: number; result?: unknown; error?: { message?: string }; method?: string; params?: Record<string, unknown>; sessionId?: string }
     try {
       message = JSON.parse(text) as typeof message
     } catch {
@@ -119,17 +122,17 @@ class TabSocket implements DebuggerLike {
       else waiter.resolve(message.result)
       return
     }
-    if (message.method === 'Inspector.targetCrashed' || message.method === 'Inspector.detached') {
+    if (message.sessionId === undefined && (message.method === 'Inspector.targetCrashed' || message.method === 'Inspector.detached')) {
       this.open = false
       this.detach()
     }
     if (typeof message.method === 'string') {
       for (const listener of this.listeners.get(message.method) ?? []) listener(message.params ?? {})
-      for (const listener of this.anyListeners) listener(message.method, message.params ?? {})
+      for (const listener of this.anyListeners) listener(message.method, message.params ?? {}, message.sessionId)
     }
   }
 
-  readonly anyListeners = new Set<(method: string, params: Record<string, unknown>) => void>()
+  readonly anyListeners = new Set<(method: string, params: Record<string, unknown>, sessionId?: string) => void>()
 
   isAttached(): boolean {
     return this.open
@@ -143,12 +146,12 @@ class TabSocket implements DebuggerLike {
     this.ws.close()
   }
 
-  sendCommand(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  sendCommand(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<unknown> {
     if (!this.open) return Promise.reject(new Error('The browser tab is closed.'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
-      this.ws.send(JSON.stringify({ id, method, params }))
+      this.ws.send(JSON.stringify({ id, method, params, sessionId }))
     })
   }
 
@@ -181,11 +184,13 @@ export interface HeadlessBrowserOptions {
   executable: string
   /** Close Chromium after this long without a browser tool call. */
   idleMs?: number
+  navigationPolicy?: typeof checkBrowserUrl
   log?: (message: string, detail?: Record<string, string | number>) => void
 }
 
 class BrowserSession {
   proc: ChildProcess | null = null
+  navigation: TabSocket | null = null
   port = 0
   starting: Promise<void> | null = null
   closing: Promise<void> | null = null
@@ -337,11 +342,19 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
         proc.once('exit', (code, signal) => {
           if (session.proc === proc) {
             session.proc = null
+            session.navigation?.detach()
+            session.navigation = null
             session.port = 0
             session.tabs.clear()
             this.options.log?.('Browser exited', { partition: session.partition, code: code ?? -1, signal: signal ?? '' })
           }
         })
+        try {
+          session.navigation = await this.guardNavigations(proc)
+        } catch (error) {
+          proc.kill('SIGKILL')
+          throw error
+        }
         this.options.log?.('Browser started', { partition: session.partition, sandbox: sandbox ? 1 : 0 })
         return
       }
@@ -358,6 +371,47 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
       return JSON.parse(text) as unknown
     } catch {
       return text
+    }
+  }
+
+  /** Attach before any page, popup or out-of-process frame starts its first navigation. */
+  private async guardNavigations(proc: ChildProcess): Promise<TabSocket> {
+    const { webSocketDebuggerUrl } = (await this.devtools('/json/version')) as { webSocketDebuggerUrl?: string }
+    if (!webSocketDebuggerUrl) throw new Error('The browser did not expose a navigation guard.')
+    const session = this.session
+    const socket = await TabSocket.connect(webSocketDebuggerUrl)
+    const stop = (): void => {
+      if (session.proc === proc && proc.exitCode === null) proc.kill('SIGKILL')
+    }
+    socket.onClose = stop
+    const policy = this.options.navigationPolicy ?? checkBrowserUrl
+    const autoAttach = {
+      autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
+      filter: [{ type: 'page' }, { type: 'iframe' }, { exclude: true }],
+    }
+    socket.anyListeners.add((method, params, sessionId) => {
+      if (method === 'Target.attachedToTarget' && typeof params.sessionId === 'string') {
+        const child = params.sessionId
+        void (async () => {
+          await socket.sendCommand('Fetch.enable', { patterns: [{ resourceType: 'Document' }] }, child)
+          await socket.sendCommand('Target.setAutoAttach', autoAttach, child)
+          await socket.sendCommand('Runtime.runIfWaitingForDebugger', {}, child)
+        })().catch(stop)
+      }
+      if (method === 'Fetch.requestPaused' && sessionId !== undefined && typeof params.requestId === 'string') {
+        const url = (params.request as { url?: unknown } | undefined)?.url
+        const requestId = params.requestId
+        const allowed = typeof url === 'string' && policy(url).ok
+        void (allowed ? socket.sendCommand('Fetch.continueRequest', { requestId }, sessionId)
+          : socket.sendCommand('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId)).catch(stop)
+      }
+    })
+    try {
+      await socket.sendCommand('Target.setAutoAttach', autoAttach)
+      return socket
+    } catch (error) {
+      socket.detach()
+      throw error
     }
   }
 
@@ -440,6 +494,8 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
     this.session.tabs.clear()
     const proc = this.session.proc
     this.session.proc = null
+    this.session.navigation?.detach()
+    this.session.navigation = null
     this.session.port = 0
     if (proc !== null && proc.exitCode === null) {
       await new Promise<void>((resolve) => {
@@ -521,7 +577,8 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
   open(url: string): Promise<string> {
     return this.withTab(true, async (tab) => {
       const target = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`
-      if (!/^(https?|about|data):/i.test(target)) return 'Only web addresses (https://...) open here.'
+      const policy = (this.options.navigationPolicy ?? checkBrowserUrl)(target)
+      if (!policy.ok && !/^(?:about:blank$|data:)/i.test(target)) return policy.reason
       const failed = await this.navigate(tab, target)
       if (failed !== null) return `The page did not load: ${failed}`
       return this.outline(tab)

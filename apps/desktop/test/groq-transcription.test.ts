@@ -203,10 +203,10 @@ describe('VoiceService.transcribe (shared by the mic, the shortcut, recordings a
     expect(out.ok).toBe(false)
     expect(groq.seen).toHaveLength(0)
   })
-  it('uses Groq when the chosen Gemini provider cannot transcribe', async () => {
+  it.each([false, true])('keeps audio off Groq when Gemini is selected and fails (phone take: %s)', async (phoneTake) => {
     const groq = fakeGroq({ body: GOOD })
-    const out = await service(KEY, 'gemini', groq.fetchImpl).transcribe(PCM)
-    expect(out).toEqual({ ok: true, text: GOOD.text })
-    expect(groq.seen).toHaveLength(1)
+    const out = await service(KEY, 'gemini', groq.fetchImpl).transcribe(PCM, { phoneTake })
+    expect(out.ok).toBe(false)
+    expect(groq.seen).toHaveLength(0)
   })
 })

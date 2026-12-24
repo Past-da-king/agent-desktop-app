@@ -32,7 +32,7 @@ import type { DevicesHost, DeviceTool, DeviceToolResult, MessageOrigin } from '.
 
 export interface DevicesSyncDeps {
   /** The local database (db.ts Store). */
-  store: ReplicaStore & DataStore & { onChange(listener: (change: DataChange) => void): () => void }
+  store: ReplicaStore & DataStore & { onChange(listener: (change: DataChange) => void): () => void; setPairingBrain?: (check: (id: string) => boolean) => void }
   /** This node's own pass (from pairing, valid at every brain), or null before it has one. */
   pass: () => string | null
   /** A replication link went up or down. */
@@ -127,6 +127,7 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
   host.addRpc('device.location_live', async (deviceId, args) => { acceptLiveLocation(deviceId, args[0]); return true })
   const store = deps.store
   store.setLocalValue(SELF_ID_KEY, host.self().id)
+  store.setPairingBrain?.(id => deps.extraPeers?.().some(peer => peer.id === id && peer.fp !== '') ?? false)
   const keeper = new BundleKeeper({ ...deps.bundle, local: store })
   keeper.watch()
   const clock = deps.clock ?? appClock

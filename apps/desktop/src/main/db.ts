@@ -1199,6 +1199,13 @@ export class Store implements SyncStore {
    * read (an unknown entity, a stamp that is not a stamp, an empty row) is never passed over in silence, because the
    * caller's cursor would move past it and that row would never come again (11 Dec 2026).
    */
+  private pairingBrain: (id: string) => boolean = () => false
+
+  /** Only certificate-pinned peers learned through pairing can bootstrap role rows before their own row arrives. */
+  setPairingBrain(check: (id: string) => boolean): void {
+    this.pairingBrain = check
+  }
+
   async applyRemote(changes: Change[], via = ''): Promise<AppliedRemote> {
     await this.turn()
     // One transaction for the whole page, not two commits per change: a pull of 200 changes was 400 commits on the
@@ -1229,6 +1236,22 @@ export class Store implements SyncStore {
     /** Helper cards (chat_item ids) whose end is kept over an incoming stale "working" write. */
     const keep: string[] = []
     for (const change of changes) {
+      if (change.entity === 'device' && this.localValue('devices_self_id')) {
+        const sender = this.readRow('device', via)
+        const senderRoles = sender?.payload['roles']
+        const trusted = sender === null
+          ? via !== '' && this.pairingBrain(via)
+          : !sender.deleted && sender.payload['revoked'] !== true && Array.isArray(senderRoles) && senderRoles.includes('brain')
+        const previousRoles = change.id === via ? senderRoles : undefined
+        const nextRoles = change.payload['roles']
+        const selfEdit = previousRoles !== undefined && (change.deleted || !Array.isArray(previousRoles)
+          || !Array.isArray(nextRoles) || previousRoles.length !== nextRoles.length
+          || previousRoles.some(role => !nextRoles.includes(role)))
+        if (!trusted || selfEdit) {
+          refused.push({ entity: change.entity, id: change.id, reason: 'Device roles must come from an existing brain.' })
+          continue
+        }
+      }
       if (!isEntityName(change.entity) || typeof change.id !== 'string' || change.id === '') {
         refused.push({ entity: String(change.entity), id: String(change.id), reason: 'not a change this version knows' })
         continue

@@ -86,7 +86,6 @@ export type TranscriptionPath =
   | 'antigravity-no-groq-key'
   | 'gemini-antigravity-fallback'
   | 'groq-antigravity-fallback'
-  | 'groq-gemini-fallback'
   | 'groq-garbled-fallback'
 
 export class GroqError extends Error {
@@ -400,13 +399,18 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     }
   }
 
-  // Explicit Gemini choices still get an independent fallback when the selected service fails.
-  if (deps.provider !== 'groq') {
-    const attempt = deps.provider === 'antigravity' ? await tryAntigravity('antigravity-chosen') : undefined
-    if (attempt?.ok) return { text: attempt.text, path: attempt.path }
-    let failure = attempt?.error
-    if (deps.provider === 'gemini' || hasGemini()) {
-      const path = deps.provider === 'gemini' ? 'gemini-chosen' : 'gemini-antigravity-fallback'
+  if (deps.provider === 'gemini') {
+    const text = await deps.gemini()
+    log('gemini-chosen')
+    return { text, path: 'gemini-chosen' }
+  }
+
+  if (deps.provider === 'antigravity') {
+    const attempt = await tryAntigravity('antigravity-chosen')
+    if (attempt.ok) return { text: attempt.text, path: attempt.path }
+    let failure = attempt.error
+    if (hasGemini()) {
+      const path = 'gemini-antigravity-fallback'
       try {
         const text = await deps.gemini()
         log(path)
@@ -418,7 +422,7 @@ export async function routeTranscription(deps: RouterDeps, pcm: Buffer): Promise
     }
     if (!hasGroqKey()) throw failure
     const groq = await callGroq()
-    const path = deps.provider === 'gemini' ? 'groq-gemini-fallback' : 'groq-antigravity-fallback'
+    const path = 'groq-antigravity-fallback'
     log(path)
     return { text: groq.text, path }
   }

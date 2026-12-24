@@ -189,6 +189,7 @@ async function hostFixture(engine: 'cordis' | 'plain') {
   if (!made.ok) throw new Error(made.why)
   const ran: Array<{ tool: string; args: JsonObject; app: string }> = []
   const asked: string[] = []
+  const messages: unknown[] = []
   let answer = true
   const host = new MiniAppHost({
     apps,
@@ -201,14 +202,30 @@ async function hostFixture(engine: 'cordis' | 'plain') {
       asked.push(summary)
       return answer
     },
+    ask: async (text, via) => { messages.push({ text, via }) },
     host: engine === 'cordis' ? cordisHost() : plainHost(),
   })
   await host.start()
   const pushed: Array<Parameters<Push>[0]> = []
-  return { store, apps, app: made.app, host, ran, asked, pushed, setAnswer: (v: boolean) => (answer = v) }
+  return { store, apps, app: made.app, host, ran, asked, pushed, messages, setAnswer: (v: boolean) => (answer = v) }
 }
 
 describe.each(['cordis', 'plain'] as const)('mini-app host (%s)', (engine) => {
+  it('attributes bridge messages to the mini-app', async () => {
+    const f = await hostFixture(engine)
+    const session = f.host.openSession(f.app.id, () => undefined, 'window')
+    try {
+      expect(await f.host.handle(session!, { op: 'ask', id: 1, text: 'Show my tasks' })).toMatchObject({ ok: true })
+      expect(f.messages).toEqual([{
+        text: 'Show my tasks',
+        via: { from: 'system', id: f.app.id, name: `mini-app ${f.app.name}`, chat: '' },
+      }])
+    } finally {
+      await f.host.stop()
+      f.store.close()
+    }
+  })
+
   it('runs granted reads, asks before changes, refuses the rest', async () => {
     const f = await hostFixture(engine)
     expect(f.host.engine.kind).toBe(engine)

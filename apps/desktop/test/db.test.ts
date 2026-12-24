@@ -182,3 +182,24 @@ describe('Store', () => {
     expect(rightTitles).toEqual(leftTitles)
   })
 })
+
+it('limits sync device roles to existing brains and preserves the local pairing roles', async () => {
+  const local = new Store(':memory:', () => 1)
+  const remote = new Store(':memory:', () => 2)
+  try {
+    local.setLocalValue('devices_self_id', 'local-brain')
+    await local.upsert('device', { id: 'local-brain', roles: ['brain', 'hands'] })
+    await local.upsert('device', { id: 'server', roles: ['brain', 'hands'] })
+    await local.upsert('device', { id: 'phone', roles: ['screen', 'hands'] })
+    await remote.upsert('device', { id: 'phone', roles: ['brain', 'screen', 'hands'] })
+    const incoming = remote.changesAfter(0).changes
+    expect((await local.applyRemote(incoming, 'phone')).applied).toBe(0)
+    expect((await local.get('device', 'phone'))?.roles).toEqual(['screen', 'hands'])
+    expect((await local.applyRemote(incoming, 'server')).applied).toBe(1)
+    expect((await local.get('device', 'phone'))?.roles).toEqual(['brain', 'screen', 'hands'])
+    expect((await local.get('device', 'local-brain'))?.roles).toEqual(['brain', 'hands'])
+  } finally {
+    local.close()
+    remote.close()
+  }
+})

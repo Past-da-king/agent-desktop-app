@@ -498,6 +498,20 @@ describe('paired phone field RPC', () => {
     await expect(call([itemId('test-card'), 'cvv', 'reveal'])).rejects.toThrow()
     await expect(call(args)).resolves.toMatchObject({ value: expect.stringMatching(/^plain-/) })
   })
+  it('only returns a locked one-time code on the phone that signs its challenge', async () => {
+    const seed = Array.from({ length: 16 }, (_, index) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[(index * 7) % 32]).join('')
+    const login = vault.save({ name: 'Code account', kind: 'login', fields: { totp: `otpauth://totp/Fixture?secret=${seed}` } })
+    vault.lock(login.id, 'person')
+    expect(vault.resolve(login.id, 'totp', undefined, { person: true })).toHaveProperty('error')
+    const call = await setup()
+    const args = [login.id, 'totp', 'reveal']
+    const { challenge } = await call(args)
+    const { nonce } = JSON.parse(challenge.slice(GATE_PREFIX.length))
+    const signed = [...args, nonce, sig(challenge, phoneKey.privateKey)]
+    const other = { deviceId: 'other-phone' }
+    await expect(call(signed, other)).resolves.toEqual({ needsEnrolment: true })
+    await expect(call(signed)).resolves.toEqual({ value: expect.stringMatching(/^\d{6}$/) })
+  })
   it.each(['android', 'ios'] as const)('binds a %s one-use signature to the item, field, phone and operation', async (platform) => {
     const call = await setup(platform)
     const args = [itemId('locked-key'), 'key', 'reveal']
