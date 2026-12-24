@@ -55,7 +55,7 @@ export function checkBrowserUrl(raw: string, options: UrlPolicyOptions = {}): Ur
 
 /** Null when the host is on the public internet; otherwise a short plain-words reason. */
 export function privateHostReason(host: string): string | null {
-  const clean = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  const clean = host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   if (clean === '') return 'That address has no website in it.'
   if (clean === 'localhost' || clean.endsWith('.localhost')) return 'That address is this computer.'
   if (clean.endsWith('.local') || clean.endsWith('.internal') || clean.endsWith('.lan') || clean.endsWith('.home.arpa')) {

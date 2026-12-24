@@ -40,6 +40,8 @@ describe('browser url policy', () => {
   it('blocks this computer and private networks for the agent', () => {
     for (const url of [
       'http://localhost:3000',
+      'http://localhost.:3000',
+      'http://printer.internal./',
       'http://127.0.0.1/',
       'http://10.0.0.5/',
       'http://172.20.1.1/',

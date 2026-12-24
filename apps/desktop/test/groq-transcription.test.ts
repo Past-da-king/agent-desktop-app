@@ -144,6 +144,12 @@ describe('the router', () => {
     expect((await routeTranscription(r.deps, PCM)).path).toBe('gemini-chosen')
     expect(r.groq.seen).toHaveLength(0)
   })
+  it('does not fall back to Groq when the configured Gemini API fails', async () => {
+    const r = router({ body: GOOD, provider: 'gemini' })
+    const failure = new Error('Gemini API unavailable')
+    await expect(routeTranscription({ ...r.deps, gemini: async () => { throw failure } }, PCM)).rejects.toBe(failure)
+    expect(r.groq.seen).toHaveLength(0)
+  })
   it('does not start Gemini when the caller already gave up', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -205,7 +211,9 @@ describe('VoiceService.transcribe (shared by the mic, the shortcut, recordings a
   })
   it.each([false, true])('keeps audio off Groq when Gemini is selected and fails (phone take: %s)', async (phoneTake) => {
     const groq = fakeGroq({ body: GOOD })
-    const out = await service(KEY, 'gemini', groq.fetchImpl).transcribe(PCM, { phoneTake })
+    const voice = service(KEY, 'gemini', groq.fetchImpl)
+    expect(voice.canTranscribe()).toBe(false)
+    const out = await voice.transcribe(PCM, { phoneTake })
     expect(out.ok).toBe(false)
     expect(groq.seen).toHaveLength(0)
   })

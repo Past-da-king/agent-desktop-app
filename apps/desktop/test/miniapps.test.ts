@@ -222,7 +222,6 @@ describe.each(['cordis', 'plain'] as const)('mini-app host (%s)', (engine) => {
       }])
     } finally {
       await f.host.stop()
-      f.store.close()
     }
   })
 

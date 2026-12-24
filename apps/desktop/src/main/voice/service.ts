@@ -344,8 +344,8 @@ export class VoiceService {
   canTranscribe(): boolean {
     const provider = this.deps.settings.get().transcriptionProvider
     return (
-      this.key() !== null ||
-      (this.deps.groqKey?.() ?? null) !== null || (provider !== 'gemini' && (this.deps.antigravity?.available() ?? false))
+      this.anyKey() ||
+      (provider !== 'gemini' && ((this.deps.groqKey?.() ?? null) !== null || (this.deps.antigravity?.available() ?? false)))
     )
   }
 
