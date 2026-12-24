@@ -12,6 +12,7 @@ export interface DataStore {
   list<E extends EntityName>(entity: E): Promise<Array<EntityMap[E]>>
   /** The rows that match, read inside the database (the real Store); a small fake may leave it out. */
   listWhere?<E extends EntityName>(entity: E, where: ListWhere): Promise<Array<EntityMap[E]>>
+  countWhere?<E extends EntityName>(entity: E, where: ListWhere): Promise<number>
   get<E extends EntityName>(entity: E, id: string): Promise<EntityMap[E] | null>
   /**
    * Writes the fields given over the row's current ones. A row that was deleted is NOT brought back (the real Store
@@ -40,6 +41,12 @@ export interface DataStore {
 export async function listWhere<E extends EntityName>(store: DataStore, entity: E, where: ListWhere): Promise<Array<EntityMap[E]>> {
   if (store.listWhere !== undefined) return store.listWhere(entity, where)
   return filterRows(await store.list(entity), where)
+}
+
+/** How many rows match, without reading them where the store can count. */
+export async function countWhere<E extends EntityName>(store: DataStore, entity: E, where: ListWhere): Promise<number> {
+  if (store.countWhere !== undefined) return store.countWhere(entity, where)
+  return (await listWhere(store, entity, { ...where, limit: undefined, offset: undefined, all: true })).length
 }
 
 /**

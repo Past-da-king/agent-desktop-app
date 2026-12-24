@@ -246,6 +246,8 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
   }
 
   const store = new Store(join(dir, 'agent.db'), () => appClock.now())
+  // As on the computer: big reads run in worker threads. Without this every query held the node's one thread (23 Dec 2026).
+  store.startReader({ log: (line, detail) => logger.warn(line, detail) })
   watchOsClock()
   const settings = new SettingsStore(join(dir, 'settings.json'))
   const secrets = new Secrets(join(dir, 'secrets'), new FileKeyCipher(join(dir, 'secrets.key')))
@@ -963,6 +965,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
       account.dispose()
       diskWatch.stop()
       chatIndex.close()
+      await store.settleReads(2_000)
       store.close()
     },
   }

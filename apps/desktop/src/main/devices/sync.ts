@@ -227,7 +227,11 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
   registerTransferLink({
     host,
     callConnected: (target, tool, args) => tools.callEphemeral(target, tool, args as JsonObject),
-    callSelf: async (tool, args) => (tool === 'receive_file' ? runReceiveFile(selfInbox, args) : tool === 'file_receive' ? JSON.parse(await runFileReceive(selfInbox, args)) : runServeFile(args)),
+    callSelf: async (tool, args) => {
+      // This node's share switches apply here as they do to a tool command.
+      if (deps.lent !== undefined && !deps.lent.catalogue().some((item) => item.name === tool)) throw new Error('File sharing is switched off on that device.')
+      return tool === 'receive_file' ? runReceiveFile(selfInbox, args) : tool === 'file_receive' ? JSON.parse(await runFileReceive(selfInbox, args)) : runServeFile(args)
+    },
     peers: async () => (await peerRows()).filter((row) => row.id !== host.self().id && row.urls.length > 0).map((row) => ({ id: row.id, urls: row.urls, fp: row.fp })),
     pass: deps.pass,
     selfId: () => host.self().id,

@@ -42,6 +42,7 @@ export function filterRows<R>(input: readonly R[], where: ListWhere): R[] {
       return typeof helper !== 'string' || helper === ''
     } catch { return true }
   })
+  if (where.withText === true) rows = rows.filter((row) => String(row['text'] ?? '').trim() !== '')
   if (where.statuses !== undefined) {
     const statuses = new Set(where.statuses)
     rows = rows.filter((row) => statuses.has(String(row['status'])))

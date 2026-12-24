@@ -144,6 +144,8 @@ export interface ApnsDeps {
     onChange(listener: (change: DataChange) => void): () => void
     get(entity: 'chat_item', id: string): Promise<RowLike | null>
   }
+  /** Is this device still paired here? A device that was taken out gets nothing more. */
+  paired: (deviceId: string) => boolean
   /** The signing key and its id from the Vault, or null when not set up. */
   credentials: () => { p8: string; keyId: string } | null
   dir: string
@@ -327,6 +329,7 @@ export class Apns {
     if (this.sent.size > DEDUPE) this.sent.delete(this.sent.values().next().value as string)
     const out: ApnsResult[] = []
     for (const deviceId of this.registered()) {
+      if (!this.deps.paired(deviceId)) continue
       try {
         const result = await this.deliver(deviceId, item)
         if (result !== null) out.push(result)

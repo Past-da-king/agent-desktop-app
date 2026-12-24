@@ -145,6 +145,7 @@ export interface CliTurn {
   access?: EngineAccess
   signal: AbortSignal
   onEvent: (event: AgentEvent) => Promise<void>
+  onTurnCompleted?: () => Promise<void>
   /** Claude: asked before each of Claude Code's own tools runs (see sdk-permissions.ts). */
   permission?: (name: string, input: Record<string, unknown>) => Promise<{ allow: true } | { allow: false; message: string }>
   /** The engine named its conversation: told at once, so it is kept even if the app stops mid-turn. */
@@ -543,6 +544,7 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
             mail?.read(sending.map((note) => note.id))
             sending = []
           }
+          if (e['type'] === 'turn.completed' && failure === undefined) await turn.onTurnCompleted?.()
           if (e['type'] === 'thread.started' && typeof e['thread_id'] === 'string') {
             sessionNamed(turn, sessionId, e['thread_id'])
             sessionId = e['thread_id']

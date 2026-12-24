@@ -384,6 +384,7 @@ export class Store implements SyncStore {
   ): Promise<boolean> {
     const reader = this.reader
     if (reader === null || !reader.usable) return false
+    this.reading += 1
     try {
       const stats = await reader.read(
         sql,
@@ -399,7 +400,18 @@ export class Store implements SyncStore {
       if (this.closed || error instanceof ReadTooLarge) throw error
       this.readLog?.('A read in the worker failed; reading on the main connection', { what, why: error instanceof Error ? error.message : String(error) })
       return false
+    } finally {
+      this.reading -= 1
     }
+  }
+
+  /** Reads a worker has not answered yet. */
+  private reading = 0
+
+  /** Waits (up to `ms`) for those, so a stop does not close the database under a background read. */
+  async settleReads(ms: number): Promise<void> {
+    const until = Date.now() + ms
+    while (this.reading > 0 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20))
   }
 
   /** Keeps a slow read for the watchdog's report, and says so in main.log when it is very slow or hit the cap. */
@@ -655,6 +667,22 @@ export class Store implements SyncStore {
     }
     const ordered = rows.length > SORT_ROWS_MAX && query.ordered === (where.newestFirst === true) ? rows : sortedRows(rows, where.newestFirst === true)
     return rowsOut<EntityMap[E]>(ordered)
+  }
+
+  /** How many rows a listWhere would match, counted inside SQLite: none of them reaches this thread. */
+  async countWhere<E extends EntityName>(entity: E, where: ListWhere): Promise<number> {
+    this.assertEntity(entity)
+    await this.turn()
+    const query = listWhereSql(entity, { ...where, limit: undefined, offset: undefined, all: true })
+    if (query === null) return 0
+    const sql = `SELECT count(*) AS cid, '' AS stamp, 0 AS deleted, '' AS payload FROM (${query.sql})`
+    let count = 0
+    const inWorker =
+      this.canUseReader() &&
+      (await this.readInWorker(sql, query.args, `countWhere ${entity} ${JSON.stringify(where)}`, null, (row) => {
+        count = Number(row[0])
+      }))
+    return inWorker ? count : Number(this.db.prepare(sql).get(...query.args)?.['cid'] ?? 0)
   }
 
   /** Public reads always push LIMIT and OFFSET into SQLite, including normally cached small entities. */
@@ -1458,6 +1486,9 @@ export class Store implements SyncStore {
   }
 }
 
+/** What String.trim() takes off, for SQLite's trim(). */
+const BLANK_SQL = `char(${[9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279].join(',')})`
+
 /** The SQL of a listWhere, or null when nothing can match (an empty kinds list, a kind outside it). */
 function listWhereSql(entity: EntityName, where: ListWhere, page = false): { sql: string; args: Array<string | number>; ordered: boolean } | null {
   const clauses = ['entity = ?', 'deleted = 0']
@@ -1490,6 +1521,7 @@ function listWhereSql(entity: EntityName, where: ListWhere, page = false): { sql
       `(${KIND_SQL} != 'activity' OR CASE WHEN json_valid(json_extract(payload, '$.meta')) AND json_type(json_extract(payload, '$.meta'), '$.helper') = 'text' THEN json_extract(json_extract(payload, '$.meta'), '$.helper') = '' ELSE 1 END)`,
     )
   }
+  if (where.withText === true) clauses.push(`trim(coalesce(json_extract(payload, '$.text'), ''), ${BLANK_SQL}) != ''`)
   if (where.statuses !== undefined) {
     if (where.statuses.length === 0) return null
     const statuses = [...new Set(where.statuses)]

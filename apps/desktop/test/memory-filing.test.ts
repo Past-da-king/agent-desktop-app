@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatItem } from '@agent/core'
 
@@ -88,7 +88,8 @@ describe('New Chat filing', () => {
     expect(memoryNote(first)).toEqual({ chat: chatSegments(await store.list('chat_item'))[0]?.id, status: 'saving' })
     expect(forgot).toBe(1)
     expect(await store.list('memory')).toHaveLength(0)
-    expect(prompt).toContain('Person: Can you help me plan the invoices')
+    // Filing runs in the background: the chat is read a moment after the divider is there.
+    await vi.waitFor(() => expect(prompt).toContain('Person: Can you help me plan the invoices'))
 
     model.resolve(
       reply([

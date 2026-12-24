@@ -4,8 +4,8 @@
  */
 import { int, schema, str, type PastChatHit, type Tool } from '@agent/core'
 
-import { listWhere, type DataStore } from '../runtime/data'
-import { chatSegments, clip, SEGMENT_ROWS, segmentSummary, segmentTitle, speaker, spokenRows } from '../memory/chats'
+import { countWhere, listWhere, type DataStore } from '../runtime/data'
+import { clip, findSegment, segmentSummary, segmentTitle, speaker } from '../memory/chats'
 
 export interface ChatToolDeps {
   store: DataStore
@@ -64,22 +64,28 @@ function chatRead(deps: ChatToolDeps): Tool {
     run: async (input) => {
       const id = typeof input['chat_id'] === 'string' ? input['chat_id'].trim() : ''
       if (id === '') return 'Pass the chat id from chats_search.'
-      const segment = chatSegments(await listWhere(deps.store, 'chat_item', SEGMENT_ROWS)).find((item) => item.id === id)
-      if (segment === undefined) return `No chat with id ${id}.`
-      const rows = spokenRows(segment)
+      const found = await findSegment(deps.store, id)
+      if (found === null) return `No chat with id ${id}.`
+      const { segment, said } = found
+      const total = await countWhere(deps.store, 'chat_item', said)
       const from = Math.max(1, typeof input['from'] === 'number' ? Math.trunc(input['from']) : 1)
       const wantedTo = typeof input['to'] === 'number' ? Math.trunc(input['to']) : from + READ_DEFAULT - 1
-      const to = Math.min(rows.length, Math.max(from, Math.min(wantedTo, from + READ_MAX - 1)))
-      const head = [`chat ${segment.id}: ${segmentTitle(segment)} (${dateLine(rows[0]?.createdAt ?? segment.startedAt)}), ${rows.length} messages`]
+      const to = Math.min(total, Math.max(from, Math.min(wantedTo, from + READ_MAX - 1)))
+      // Only the messages asked for leave the database.
+      const rows = from > total ? [] : await listWhere(deps.store, 'chat_item', { ...said, offset: from - 1, limit: to - from + 1 })
+      const [opening] = from === 1 ? rows : await listWhere(deps.store, 'chat_item', { ...said, limit: 1 })
+      const [asked] = await listWhere(deps.store, 'chat_item', { ...said, kinds: ['user'], limit: 1 })
+      segment.items = asked === undefined ? [] : [asked]
+      const head = [`chat ${segment.id}: ${segmentTitle(segment)} (${dateLine(opening?.createdAt ?? segment.startedAt)}), ${total} messages`]
       const summary = segmentSummary(segment)
       if (summary !== '') head.push(`summary: ${summary}`)
-      if (rows.length === 0) return `${head.join('\n')}\n(no messages)`
-      if (from > rows.length) return `${head.join('\n')}\nIt has only ${rows.length} messages.`
+      if (total === 0) return `${head.join('\n')}\n(no messages)`
+      if (from > total) return `${head.join('\n')}\nIt has only ${total} messages.`
       const out: string[] = []
       let used = 0
       let last = from - 1
       for (let index = from; index <= to; index += 1) {
-        const row = rows[index - 1]
+        const row = rows[index - from]
         if (row === undefined) break
         const line = `[${index}] ${speaker(row)} (${timeLine(row.createdAt)}): ${clip(row.text.trim(), 4_000)}`
         if (used + line.length > READ_BUDGET && out.length > 0) break
@@ -87,7 +93,7 @@ function chatRead(deps: ChatToolDeps): Tool {
         used += line.length
         last = index
       }
-      const more = last < rows.length ? `\n(messages ${last + 1} to ${rows.length} not shown: pass from ${last + 1})` : ''
+      const more = last < total ? `\n(messages ${last + 1} to ${total} not shown: pass from ${last + 1})` : ''
       return `${head.join('\n')}\n\n${out.join('\n\n')}${more}`
     },
   }

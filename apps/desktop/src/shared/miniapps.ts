@@ -82,8 +82,16 @@ const READS: ReadonlySet<string> = new Set([
 ])
 
 /** A Composio action that only reads, by its name (GOOGLECALENDAR_EVENTS_LIST, GMAIL_FETCH_EMAILS). */
+/** A word that says the action changes something, whatever else its name holds (CLICKUP_DELETE_LIST). */
+const CHANGE_WORDS: ReadonlySet<string> = new Set([
+  'ACCEPT', 'ADD', 'APPEND', 'APPROVE', 'ARCHIVE', 'CANCEL', 'CLEAR', 'COPY', 'CREATE', 'DECLINE', 'DELETE', 'DESTROY', 'EDIT',
+  'EMPTY', 'FORWARD', 'INSERT', 'INVITE', 'MARK', 'MODIFY', 'MOVE', 'PATCH', 'PUBLISH', 'PURGE', 'REJECT', 'REMOVE', 'RENAME',
+  'REPLACE', 'REPLY', 'SEND', 'SET', 'SUBMIT', 'TRASH', 'UPDATE', 'UPLOAD', 'WRITE',
+])
+
 export function readsBySlug(slug: string): boolean {
-  return /_(LIST|GET|FETCH|SEARCH|FIND|READ|VIEW)(_|$)/.test(slug.toUpperCase())
+  const name = slug.toUpperCase()
+  return /_(LIST|GET|FETCH|SEARCH|FIND|READ|VIEW)(_|$)/.test(name) && !name.split('_').some((word) => CHANGE_WORDS.has(word))
 }
 
 /** The tool part of a permission ("apps_run:GMAIL_FETCH_EMAILS" -> "apps_run"). */
