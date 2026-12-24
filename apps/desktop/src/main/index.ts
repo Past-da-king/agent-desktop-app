@@ -1705,7 +1705,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
         return tool === undefined ? null : tool.readOnly
       },
       ask: async (text, via) => {
-        await runner?.send(text, [], MAIN_CHAT, undefined, via)
+        await runner?.send(text, [], MAIN_CHAT, undefined, via, 'foreground')
       },
       // agent.openUrl and link clicks: checked https links in his default browser (or the app that owns the link).
       openUrl: (url) => shell.openExternal(url),

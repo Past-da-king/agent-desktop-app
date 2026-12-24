@@ -703,7 +703,7 @@ export class Runner {
    * (or it starts the next turn, if the run ended meanwhile). The agent decides itself whether to fold it into what it
    * is doing or give it to a helper.
    */
-  async send(text: string, attachments: Attachment[] = [], chat: string = MAIN_CHAT, origin?: MessageOrigin | JsonObject, via?: ChatVia): Promise<void> {
+  async send(text: string, attachments: Attachment[] = [], chat: string = MAIN_CHAT, origin?: MessageOrigin | JsonObject, via?: ChatVia, visibility?: ChatVisibility): Promise<void> {
     const clean = text.trim()
     via ??= viaFromMeta((origin ?? {}) as Record<string, unknown>) ?? undefined
     if (clean === '' && attachments.length === 0) return
@@ -726,6 +726,7 @@ export class Runner {
       ...chatTag(chat),
       ...this.originMeta(origin as JsonObject | undefined),
       ...(via === undefined ? { own: true } : { via: via as unknown as JsonObject }),
+      ...(visibility === undefined ? {} : { visibility }),
       ...(live === null ? {} : { live: live as unknown as JsonObject }),
     }
     const line = this.line(chat)

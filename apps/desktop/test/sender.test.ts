@@ -18,7 +18,7 @@ import { voiceTools } from '../src/main/tools/voice'
 import { callHandoff, type CallHandoffDeps } from '../src/main/voice/handoff'
 import { callIdentity } from '../src/main/voice/service'
 import { viaOf } from '../src/renderer/lib/projects'
-import { callVia, senderLine, viaFromMeta, legacyVia, senderBody, isOwnMessage, toolVia } from '../src/shared/sender'
+import { callVia, senderLine, viaFromMeta, legacyVia, senderBody, isOwnMessage, rowVisibility, toolVia } from '../src/shared/sender'
 import { secretsView, settingsView } from './support'
 
 /** Third-person talk about the agent, as if it were someone else. */
@@ -120,6 +120,29 @@ describe('every message says who really sent it', () => {
     const mine = users.find((item) => item.text === 'my own words')
     expect(viaOf(fromCall!)?.line).toBe('From your call on Pixel')
     expect(viaOf(mine!)).toBeNull()
+  }, 15_000)
+
+  it('shows replies to a mini-app request without making the request the owner’s words', async () => {
+    fake = await startFakeAi(() => ({ text: 'Here are the tasks.' }))
+    store = new Store(':memory:')
+    const db = store
+    const runner = new Runner({
+      store: db,
+      settings: settingsView({ ...DEFAULT_SETTINGS, hasKey: true, mode: 'api_key', provider: 'openai', model: 'fake-model', allowHttp: true, notifications: false }),
+      secrets: secretsView('test-key'),
+      tools: buildToolset({ store: db }),
+      providerFactory: () => (fake === null ? null : providerFor({ provider: 'openai', key: 'test-key', baseUrl: fake.url, allowHttp: true })),
+      timeZone: 'UTC',
+    })
+    runners.push(runner)
+    await runner.send('Show my tasks', [], MAIN_CHAT, undefined, { from: 'system', id: 'tasks', name: 'mini-app Tasks', chat: '' }, 'foreground')
+    await waitFor(() => !runner.state(MAIN_CHAT).running, 8_000)
+    const rows = await db.list('chat_item')
+    const request = rows.find(item => item.kind === 'user' && item.text === 'Show my tasks')!
+    expect(isOwnMessage(request)).toBe(false)
+    expect(viaOf(request)?.line).toBe('From mini-app Tasks')
+    expect(rowVisibility(request)).toBe('foreground')
+    expect(rowVisibility(rows.find(item => item.kind === 'agent' && item.text === 'Here are the tasks.')!)).toBe('foreground')
   }, 15_000)
 
   it('the window draws each sender: him, the call, a project (message_main), the main agent, a helper, a routine', () => {
