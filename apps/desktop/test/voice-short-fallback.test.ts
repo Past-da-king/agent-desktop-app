@@ -44,10 +44,11 @@ it('recovers the whole note through Groq chunks when Gemini is rate limited', as
   expect(groq.calls()).toBe(3)
 })
 
-it('uses Groq when the explicitly chosen Gemini API is rate limited', async () => {
+it('returns the failure without sending audio to Groq when the chosen Gemini API is rate limited', async () => {
   const groq = groqSequence([{ text: PIECE, lp: -0.2 }])
   await expect(routeTranscription({
     provider: 'gemini', key: () => 'gsk_test', fetchImpl: groq.fetchImpl,
     gemini: async () => { throw new Error('HTTP 429') },
-  }, PCM)).resolves.toEqual({ text: PIECE, path: 'groq-gemini-fallback' })
+  }, PCM)).rejects.toThrow('HTTP 429')
+  expect(groq.calls()).toBe(0)
 })

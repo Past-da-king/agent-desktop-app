@@ -1,3 +1,4 @@
+import { checkBrowserUrl } from '../src/main/browser/url-policy'
 /**
  * browser_upload on the headless node's own browser (a real Chromium driven the way the server drives it): the same
  * routes as the app, and the file counts only when the sample site received its bytes.
@@ -31,7 +32,7 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'agent-node-upload-'))
   file = join(dir, 'cv.txt')
   writeFileSync(file, 'x'.repeat(777))
-  if (chromium !== null) browser = new HeadlessBrowser({ dir: join(dir, 'browser'), executable: chromium, idleMs: 60_000 })
+  if (chromium !== null) browser = new HeadlessBrowser({ dir: join(dir, 'browser'), executable: chromium, idleMs: 60_000, navigationPolicy: url => checkBrowserUrl(url, { personTyped: true }) })
 })
 
 afterAll(async () => {
