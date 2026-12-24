@@ -1330,6 +1330,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
     antigravity: antigravityMedia,
     geminiDescribe: (bytes: Buffer, mime: string, prompt: string, signal?: AbortSignal) =>
       voice === null ? Promise.resolve(null) : voice.describeMediaWithGemini(bytes, mime, prompt, signal),
+    transcriptionProvider: () => settings.get().transcriptionProvider,
     groqKey: () => vaultGroqKey(vault),
     groqModel: () => settings.get().groqModel,
     log: (message: string, fields: Record<string, unknown>) => logger.info(message, fields),

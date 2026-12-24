@@ -473,6 +473,22 @@ describe('media_describe tool (video and audio understanding)', () => {
     }
   })
 
+  it('keeps media files off Groq when Gemini transcription is selected', async () => {
+    const wav = join(tempDir('agy-gemini-only-'), 'note.wav')
+    writeFileSync(wav, Buffer.from('fake-wav'))
+    const agy = createAntigravityMedia({ env: { PATH: '' }, home: tempDir('agy-empty-'), platform: 'linux' })
+    const groq = fakeGroqFetch(GOOD_GROQ)
+    const result = await runMediaDescribe({
+      antigravity: agy,
+      geminiDescribe: async () => null,
+      transcriptionProvider: () => 'gemini',
+      groqKey: () => 'gsk_test',
+      fetchImpl: groq.fetchImpl,
+    }, wav)
+    expect(result.ok).toBe(false)
+    expect(groq.calls).toHaveLength(0)
+  })
+
   it('rejects relative paths, missing files, and unsupported file types cleanly', async () => {
     const dir = tempDir('agy-err-')
     const txt = join(dir, 'readme.txt')

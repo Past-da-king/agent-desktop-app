@@ -89,6 +89,7 @@ export interface MediaDescribeDeps {
   /** Gemini API fallback for both video and audio when `agy` is unavailable or rate-limited. */
   geminiDescribe?: (bytes: Buffer, mimeType: string, prompt: string, signal?: AbortSignal) => Promise<{ text: string; model: string } | null>
   /** Groq Whisper fallback for audio files and video soundtracks when both `agy` and Gemini API are unavailable. */
+  transcriptionProvider?: () => 'groq' | 'antigravity' | 'gemini'
   groqKey?: () => string | null
   groqModel?: () => string
   fetchImpl?: typeof fetch
@@ -201,7 +202,7 @@ export async function runMediaDescribe(
   }
 
   // 3. Groq Whisper can transcribe the audio track even when visual understanding is unavailable.
-  const groqKey = deps.groqKey?.() ?? null
+  const groqKey = deps.transcriptionProvider?.() === 'gemini' ? null : deps.groqKey?.() ?? null
   if (groqKey !== null && groqKey.trim() !== '') {
     try {
       const video = media.kind === 'video'
