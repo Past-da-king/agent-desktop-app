@@ -48,7 +48,7 @@ interface Rig {
   replies: Array<{ chat: string; body: string }>
 }
 
-async function rig(script: Parameters<typeof startFakeAi>[0], tools: (store: Store) => Tool[] = () => []): Promise<Rig> {
+async function rig(script: Parameters<typeof startFakeAi>[0], tools: (store: Store) => Tool[] = () => [], onFinished?: (store: Store) => void): Promise<Rig> {
   const store = new Store(':memory:')
   const fake = await startFakeAi(script)
   const rang: Rig['rang'] = []
@@ -59,7 +59,9 @@ async function rig(script: Parameters<typeof startFakeAi>[0], tools: (store: Sto
     secrets: secretsView('test-key'),
     tools: tools(store),
     providerFactory: (_current, key) => providerFor({ provider: 'openai', key, baseUrl: fake.url, allowHttp: true }),
-    emit: () => undefined,
+    emit: (event) => {
+      if (event.type === 'run_finished') onFinished?.(store)
+    },
     notify: (title, body) => void rang.push({ title, body }),
     notifyReply: (chat, body) => void replies.push({ chat, body }),
     isFocused: () => false,
@@ -175,6 +177,20 @@ describe('a background turn\'s final words reach him (8 Dec 2026)', () => {
     expect(drawn).not.toContain('Checking the result.')
     expect(drawn.some((text) => text.includes('[Helper #'))).toBe(false)
     expect(replies).toEqual([{ chat: MAIN_CHAT, body: 'The release went live at 15:30.' }])
+  })
+
+  it('makes a routine result visible before announcing that the turn finished', async () => {
+    let rowsAtFinish: Promise<ChatItem[]> | undefined
+    const { runner } = await rig(
+      () => ({ text: 'The new build is ready.' }),
+      undefined,
+      (store) => { rowsAtFinish = store.list('chat_item') },
+    )
+    await runner.deliver('A routine finished and the new build is ready.', MAIN_CHAT, undefined, 'background')
+    await idle(runner, MAIN_CHAT)
+    const rows = await rowsAtFinish
+    expect(rows).toBeDefined()
+    expect(splitThreadRows(rows!, MAIN_CHAT).foreground.map((row) => row.text)).toEqual(['The new build is ready.'])
   })
 
   it('QUIET writes nothing and rings nothing', async () => {

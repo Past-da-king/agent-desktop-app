@@ -1698,6 +1698,8 @@ export class Runner {
         }
       }
       } catch { /* A relay failure must not strand the project chat in the running state. */ }
+      // Persist the final reply before listeners observe an idle chat or a completed lease.
+      if (error === undefined && line.chat === MAIN_CHAT && !controller.signal.aborted) await this.surfaceBackgroundReply(line)
       if (lease !== null && !this.disposing) this.devices?.leases?.end(lease, error === undefined ? 'done' : 'failed')
       line.leaseId = null
       if (line.controller === controller) line.controller = null
@@ -1705,8 +1707,6 @@ export class Runner {
       // The turn is over: its tabs close after a few idle minutes, unless the next turn browses again first.
       runEnded(browserOwnerOf('main', line.chat), MAIN_IDLE_MS)
       this.emitFor(line.chat, error === undefined ? { type: 'run_finished' } : { type: 'run_finished', error })
-      // A main-chat turn that answered another agent: its last words are what he is told (8 Dec 2026).
-      if (error === undefined && line.chat === MAIN_CHAT && !controller.signal.aborted) await this.surfaceBackgroundReply(line)
       // A turn that finished with a reply while the window was not in front of the person says so once.
       if (error === undefined) this.announceReply(line.chat)
       // Messages that landed in the last instant of the run, or while it was being stopped, still get an answer.
