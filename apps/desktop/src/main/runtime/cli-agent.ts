@@ -12,6 +12,7 @@
  * Every SDK event is mapped onto the same AgentEvents the API-key loop produces.
  */
 import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -274,7 +275,13 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
   // Messages that arrive mid-turn go in as streamed input, the engine's own way of taking a message while it works:
   // it puts each in the conversation at its next boundary, and tells us when (--replay-user-messages).
   const mail = turn.messages
-  const withEngine: TurnMessage[] = []
+  const withEngine: Array<TurnMessage & { uuid: string }> = []
+  const acknowledge = async (uuids: string[]): Promise<void> => {
+    const read = withEngine.filter((note) => uuids.includes(note.uuid))
+    if (read.length === 0) return
+    await mail?.read(read.map((note) => note.id))
+    for (const note of read) withEngine.splice(withEngine.indexOf(note), 1)
+  }
   let inputOpen = true
   let wake: (() => void) | null = null
   const rouse = (): void => {
@@ -288,8 +295,9 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
   const offBell = mail?.bell.on(rouse)
   turn.signal.addEventListener('abort', closeInput, { once: true })
 
-  const streamed = (content: string | Array<Record<string, unknown>>) =>
-    ({ type: 'user' as const, parent_tool_use_id: null, session_id: '', message: { role: 'user' as const, content } }) as SDKUserMessage
+  const initialUuid = randomUUID()
+  const streamed = (content: string | Array<Record<string, unknown>>, uuid: string) =>
+    ({ type: 'user' as const, parent_tool_use_id: null, session_id: '', uuid, message: { role: 'user' as const, content } }) as SDKUserMessage
   const prompt =
     turn.images.length === 0 && mail === undefined
       ? turn.prompt
@@ -309,12 +317,14 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
                   })),
                   { type: 'text' as const, text: turn.prompt },
                 ],
+            initialUuid,
           )
           while (inputOpen && mail !== undefined) {
             const notes = mail.take()
             for (const note of notes) {
-              withEngine.push(note)
-              yield streamed(note.text)
+              const uuid = randomUUID()
+              withEngine.push({ ...note, uuid })
+              yield streamed(note.text, uuid)
             }
             if (notes.length === 0 && inputOpen) await new Promise<void>((resolve) => (wake = resolve))
           }
@@ -406,10 +416,20 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
         continue
       }
       if (m['type'] === 'user' && m['isReplay'] === true) {
-        // The engine took a streamed message in. The turn's own first prompt comes back this way too: it matches nothing.
+        // Claude can merge consecutive streamed inputs into a single replay. Match the entire queued prefix.
+        if (m['uuid'] === initialUuid) continue
         const said = textOf((m['message'] as { content?: unknown } | undefined)?.content).trim()
-        const at = withEngine.findIndex((note) => note.text.trim() === said)
-        if (at >= 0) mail?.read(withEngine.splice(at, 1).map((note) => note.id))
+        const uuids: string[] = []
+        let prefix = ''
+        for (const note of withEngine) {
+          prefix = uuids.length === 0 ? note.text : `${prefix}\n${note.text}`
+          uuids.push(note.uuid)
+          if (prefix.trim() === said) {
+            await acknowledge(uuids)
+            break
+          }
+          if (!said.startsWith(prefix.trimEnd())) break
+        }
         continue
       }
       if (m['type'] === 'assistant' || m['type'] === 'user') {
@@ -449,6 +469,11 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
         if (m['is_error'] === true || (typeof m['subtype'] === 'string' && m['subtype'] !== 'success')) {
           const errors = Array.isArray(m['errors']) ? (m['errors'] as unknown[]).map(String).join('\n') : ''
           failure = finalText || errors || String(m['subtype'] ?? 'error')
+        }
+        // Successful results can identify the inputs even if Claude omitted their replay.
+        if (failure === undefined) {
+          const ids = Array.isArray(m['user_message_uuids']) ? m['user_message_uuids'] : [m['user_message_uuid']]
+          await acknowledge(ids.filter((id): id is string => typeof id === 'string'))
         }
         // A message the engine has not taken yet starts its next turn, in this same run. Nothing left: the input
         // closes and the engine ends. One that arrives after this is the helper manager's (its next run).
