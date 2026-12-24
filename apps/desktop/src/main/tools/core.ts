@@ -299,7 +299,15 @@ async function blockedReason(url: URL, allowLoopback: boolean): Promise<string |
 
 /** Loopback may be allowed; private, link-local and unspecified addresses never are. */
 export function addressAllowed(address: string, allowLoopback = true): boolean {
-  const clean = address.trim().toLowerCase().replace(/^::ffff:/, '')
+  const clean = address
+    .trim()
+    .toLowerCase()
+    // An IPv4 address written as IPv6 in hex (::ffff:a00:1) is judged as that IPv4 address.
+    .replace(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/, (_all, high: string, low: string) => {
+      const [a, b] = [Number.parseInt(high, 16), Number.parseInt(low, 16)]
+      return `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`
+    })
+    .replace(/^::ffff:/, '')
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(clean)) {
     const parts = clean.split('.').map((part) => Number(part))
     const a = parts[0] ?? -1

@@ -5,7 +5,7 @@ import { OutboundClaims, type Finish } from '../runtime/outbound-claims'
  * else (replication, the bundle, device commands, turn leases) plugs in through `host()` (DevicesHost).
  */
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { join, normalize, resolve, sep } from 'node:path'
+import { isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
 
@@ -147,6 +147,19 @@ function sortDevices(rows: DeviceRow[]): DeviceRow[] {
 export function fingerprintWords(fp: string): string {
   const hex = Buffer.from(fp, 'base64url').toString('hex').slice(0, 16).toUpperCase()
   return (hex.match(/.{1,4}/g) ?? []).join(' ')
+}
+
+/** True when `text` names exactly this path, not a longer one that only starts or ends with it. */
+export function namesPath(text: string, path: string): boolean {
+  if (path === '') return false
+  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
+    const before = text.slice(Math.max(0, at - 2), at)
+    const after = text.slice(at + path.length, at + path.length + 2)
+    // In a row's JSON a new line reads as a backslash and a letter; "file://" also comes right before a path.
+    const starts = /\\[nrt]$/.test(before) || before.endsWith('//') || !/[\p{L}\p{N}_.~/-]$/u.test(before)
+    if (starts && !/^(?:[\p{L}\p{N}_~-]|\.[\p{L}\p{N}_])/u.test(after)) return true
+  }
+  return false
 }
 
 /** True when `child` is `parent` or inside it (both already real paths). */
@@ -1252,7 +1265,7 @@ export class DevicesService {
 
   /** Whether a device may fetch this file (protocol s5: named in a chat, the attachments folder, a project folder). */
   async fileAllowed(raw: string): Promise<string | null> {
-    if (raw === '' || raw.length > 4096 || raw.includes('\0')) return null
+    if (raw === '' || raw.length > 4096 || raw.includes('\0') || !isAbsolute(raw)) return null
     const target = real(resolve(normalize(raw)))
     if (target === null || !statSync(target).isFile()) return null
     const cached = this.allowedCache.get(target)
@@ -1272,7 +1285,7 @@ export class DevicesService {
         const where: ListWhere = { contains: form, limit: 200 }
         const store = this.deps.store
         const hits = store.listWhere !== undefined ? await store.listWhere('chat_item', where) : filterRows(await store.list('chat_item'), where)
-        ok = hits.some((row) => [...forms].some((each) => row.text.includes(each) || row.meta.includes(each)))
+        ok = hits.some((row) => [...forms].some((each) => namesPath(row.text, each) || namesPath(row.meta, each)))
       }
     }
     if (ok) this.allowedCache.set(target, this.now())
