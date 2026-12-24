@@ -439,6 +439,7 @@ export class DevicesService {
         void this.reloadRows()
           .then(() => this.repairOrder())
           .then(() => {
+            this.closeRemoved()
             this.applyRelay()
             return this.uplink.tick()
           })
@@ -1188,6 +1189,11 @@ export class DevicesService {
   private async saveRow(record: Partial<DeviceRecord | DeviceRow> & { id: string }): Promise<void> {
     const saved = await this.deps.store.upsert('device', record)
     this.rows.set(saved.id, saved)
+  }
+
+  /** A removal made on another node arrives as a row change: end that device's open links here too. */
+  private closeRemoved(): void {
+    for (const id of this.srv?.connectedIds() ?? []) if (this.rolesOf(id) === null) this.srv?.closeDevice(id)
   }
 
   private nextPriorityNow(): number {

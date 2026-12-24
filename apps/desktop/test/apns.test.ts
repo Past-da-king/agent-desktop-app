@@ -41,6 +41,7 @@ describe('apns', () => {
     const apns = new Apns({
       host: { addRpc: () => undefined, factsOf: () => null },
       store: { onChange: () => () => undefined, get: async () => null },
+      paired: () => true,
       credentials: () => ({ p8, keyId: 'KEYID12345' }),
       dir: mkdtempSync(join(tmpdir(), 'apns-')),
       log: () => undefined,
@@ -89,6 +90,7 @@ describe('apns', () => {
     const apns = new Apns({
       host: { addRpc: () => undefined, factsOf: () => null },
       store: { onChange: () => () => undefined, get: async () => null },
+      paired: () => true,
       credentials: () => ({ p8: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), keyId: 'KEYID12345' }),
       dir: mkdtempSync(join(tmpdir(), 'apns-')),
       log: () => undefined,
@@ -101,5 +103,29 @@ describe('apns', () => {
     apns.register('d1', ['ab'.repeat(32), 'production', 'com.past9.agent.ios', Buffer.alloc(32, 1).toString('base64')])
     await apns.push({ kind: 'reply', rowId: 'r9', preview: 'Hello there' })
     expect(JSON.parse(bodies[0] as string).enc).toBeTruthy()
+  })
+  it('pushes only to devices that are still paired', async () => {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    const p8 = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const tokens: string[] = []
+    const paired = new Set(['kept', 'gone'])
+    const apns = new Apns({
+      host: { addRpc: () => undefined, factsOf: () => null },
+      store: { onChange: () => () => undefined, get: async () => null },
+      paired: (id) => paired.has(id),
+      credentials: () => ({ p8, keyId: 'KEYID12345' }),
+      dir: mkdtempSync(join(tmpdir(), 'apns-')),
+      log: () => undefined,
+      now: () => NOW,
+      post: async (_env, token) => {
+        tokens.push(token)
+        return { status: 200, apnsId: 'ID', reason: '' }
+      },
+    })
+    apns.register('kept', ['aa'.repeat(32), 'production'])
+    apns.register('gone', ['bb'.repeat(32), 'production'])
+    paired.delete('gone')
+    await apns.push({ kind: 'reply', rowId: 'r9' })
+    expect(tokens).toEqual(['aa'.repeat(32)])
   })
 })

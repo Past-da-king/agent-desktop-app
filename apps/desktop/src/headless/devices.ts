@@ -127,6 +127,7 @@ export async function startHeadlessDevices(runtime: HeadlessRuntime, options: He
   const apns = new Apns({
     host: node.host(),
     store: runtime.store as unknown as ApnsDeps['store'],
+    paired: (id) => node.list().some((row) => row.id === id && !row.revoked),
     credentials: () => {
       const p8 = runtime.vault.resolve('apns-hina-agent')
       const keyId = runtime.vault.resolve('apns-hina-agent-keyid')
