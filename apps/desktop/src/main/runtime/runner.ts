@@ -1698,6 +1698,8 @@ export class Runner {
         }
       }
       } catch { /* A relay failure must not strand the project chat in the running state. */ }
+      // Persist the final reply before listeners observe an idle chat or a completed lease.
+      if (error === undefined && line.chat === MAIN_CHAT && !controller.signal.aborted) await this.surfaceBackgroundReply(line)
       if (lease !== null && !this.disposing) this.devices?.leases?.end(lease, error === undefined ? 'done' : 'failed')
       line.leaseId = null
       if (line.controller === controller) line.controller = null
@@ -1705,8 +1707,6 @@ export class Runner {
       // The turn is over: its tabs close after a few idle minutes, unless the next turn browses again first.
       runEnded(browserOwnerOf('main', line.chat), MAIN_IDLE_MS)
       this.emitFor(line.chat, error === undefined ? { type: 'run_finished' } : { type: 'run_finished', error })
-      // A main-chat turn that answered another agent: its last words are what he is told (8 Dec 2026).
-      if (error === undefined && line.chat === MAIN_CHAT && !controller.signal.aborted) await this.surfaceBackgroundReply(line)
       // A turn that finished with a reply while the window was not in front of the person says so once.
       if (error === undefined) this.announceReply(line.chat)
       // Messages that landed in the last instant of the run, or while it was being stopped, still get an answer.
@@ -1833,6 +1833,12 @@ export class Runner {
       if (signal.aborted) break
       const queued = line.steer.splice(0)
       if (queued.length === 0) break
+      // The completed answer belongs to the previous input, even when both share one running chat.
+      if (line.chat === MAIN_CHAT) {
+        if (error === undefined) await this.surfaceBackgroundReply(line)
+        else delete line.backgroundSaid
+        line.toldHim = false
+      }
       await this.adoptAudience(line, queued)
       await this.markDelivered(queued)
       // Sent in the last instant of the turn: the next turn starts with them, in the order they were sent.
@@ -2134,6 +2140,11 @@ export class Runner {
           if (budget !== null && brain.cli === 'codex' && event.type === 'tool_started') budget.take(event.call.name)
           await this.render(event, chat)
         },
+        ...(chat === MAIN_CHAT ? { onTurnCompleted: async () => {
+          await line.audienceReady
+          if (!signal.aborted) await this.surfaceBackgroundReply(line)
+          line.toldHim = false
+        } } : {}),
         onCall: async (call) => {
           if (this.git !== null && !isInterruptible(call.name, (call.input ?? {}) as Record<string, unknown>)) await this.git.touch(`chat:${chat}`, call.input).catch(() => undefined)
           await this.startActivity({ t: 'call', id: call.id, name: call.name, input: call.input }, chat)
