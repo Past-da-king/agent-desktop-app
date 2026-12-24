@@ -2,7 +2,7 @@ import { isLiveCard } from '../../shared/card-state'
 import { ApprovalContext } from '../ui/ApprovalContext'
 import { MAIN_CHAT, type ChatItem, type MascotId, type ProjectRow } from '@agent/core'
 import { PlaceChip } from '../ui/PlaceChip'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { agent } from '../bridge'
 import { cardTarget, dismissCard, mainCard, openTarget, type CardTarget, type MainCard } from '../lib/card-open'
@@ -10,6 +10,7 @@ import { openChat } from '../lib/chat-actions'
 import { chatOf, chatTitleOf, itemsOfChat } from '../lib/chats'
 import { helperCards, helperIdOf, helperOwner, helperView, isHelper, type HelperCard, type HelperOwner, type HelperView } from '../lib/helpers'
 import { metaText, parseMeta } from '../lib/meta'
+import { isStopArmed, movedTooFar, tapStop, type Point, type StopArm } from '../lib/stop-guard'
 import { cardNeeds, foldCards, groupCards, HELPER_STALE_MS, helperHold, helperParentChat, MAIN_GROUP, workCounts, type FoldedCard } from '../../shared/helper-cards'
 import { useWorkList } from '../lib/work-list-pref'
 import { useChats } from '../state/useChats'
@@ -97,6 +98,112 @@ function useStop(): { stopping: string | null; stop: (id: string) => void } {
         .finally(() => setStopping(null))
     },
   }
+}
+
+/**
+ * The two taps every stop control shares (lib/stop-guard.ts): one armed at a time, and it goes back by itself after
+ * the window, on Escape, on a press anywhere else, or when the app loses focus. `tap` says true when it is time to stop.
+ */
+function useStopTap(): { armed: (id: string) => boolean; tap: (id: string) => boolean; disarm: (id: string) => void } {
+  const [arm, setArm] = useState<StopArm>(null)
+  useEffect(() => {
+    if (arm === null) return
+    const clear = (): void => setArm(null)
+    const timer = setTimeout(clear, Math.max(0, arm.until - Date.now()))
+    // On the window, ahead of the page's own Escape handlers: the first Escape only disarms, it closes nothing.
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      clear()
+    }
+    const onPress = (event: PointerEvent): void => {
+      if (event.target instanceof Element && event.target.closest('[data-stop-tap="armed"]') !== null) return
+      clear()
+    }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', clear)
+    document.addEventListener('pointerdown', onPress, true)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', clear)
+      document.removeEventListener('pointerdown', onPress, true)
+    }
+  }, [arm])
+  return {
+    armed: (id) => isStopArmed(arm, id, Date.now()),
+    tap: (id) => {
+      const next = tapStop(arm, id, Date.now())
+      setArm(next.arm)
+      return next.stop
+    },
+    disarm: (id) => setArm((before) => (before?.id === id ? null : before)),
+  }
+}
+
+/** A stop control: its resting look is `children`, and once armed it says "Stop?" in place. */
+export function StopTap({
+  id,
+  label,
+  armed,
+  busy = false,
+  className,
+  title,
+  onTap,
+  onDisarm,
+  children,
+}: {
+  id: string
+  /** Whose run it stops. */
+  label: string
+  armed: boolean
+  busy?: boolean
+  className: string
+  title?: string
+  /** A real tap or key press; a swipe never gets here. */
+  onTap: () => void
+  onDisarm: (id: string) => void
+  children: ReactNode
+}): JSX.Element {
+  const pressed = useRef<Point | null>(null)
+  // A control that leaves the screen takes its arming with it.
+  const gone = useRef(() => onDisarm(id))
+  useEffect(() => () => gone.current(), [])
+  return (
+    <button
+      type="button"
+      className={armed ? `${className} armed` : className}
+      data-stop-tap={armed ? 'armed' : undefined}
+      aria-label={armed ? `Confirm stop ${label}` : busy ? `Stopping ${label}` : `Stop ${label}`}
+      title={armed ? 'Click again to stop it now (its run, its process and its browser tabs end)' : title}
+      disabled={busy}
+      onPointerDown={(event) => {
+        pressed.current = { x: event.clientX, y: event.clientY }
+      }}
+      onKeyDown={(event) => {
+        // A held Enter repeats its click: one press must not both arm and confirm.
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+      }}
+      onBlur={() => onDisarm(id)}
+      onClick={(event) => {
+        const from = pressed.current
+        pressed.current = null
+        // `detail` is 0 for a click from the keyboard, which has no travel.
+        if (event.detail !== 0 && from !== null && movedTooFar(from, { x: event.clientX, y: event.clientY })) return
+        onTap()
+      }}
+    >
+      {armed ? (
+        <>
+          <Icon name="stop" size={14} />
+          <span>Stop?</span>
+        </>
+      ) : (
+        children
+      )}
+    </button>
+  )
 }
 
 /**
@@ -190,6 +297,7 @@ export function HelperCardList({
 }): JSX.Element | null {
   const waiting = useWaiting()
   const { stopping, stop } = useStop()
+  const guard = useStopTap()
   // A helper's own helpers sit folded under it, closed until its row is opened.
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(NONE)
   // While nothing runs the block folds itself; a tap still opens it, for as long as this list is on screen.
@@ -223,9 +331,19 @@ export function HelperCardList({
       </button>
       {waiting.filter((item) => chatOf(item) === MAIN_CHAT && metaText(parseMeta(item.meta), 'helper') === '').map((item) => <ApprovalContext key={item.id} meta={parseMeta(item.meta)} />)}
       {shown.waiting ? null : (
-        <button type="button" className="hp-close hp-stop" aria-label={`Stop ${shown.label}`} title="Stop the main chat's run now" onClick={() => void agent.chat.stop(MAIN_CHAT).catch(stopFailed)}>
+        <StopTap
+          id={MAIN_CHAT}
+          label={shown.label}
+          armed={guard.armed(MAIN_CHAT)}
+          className="hp-close hp-stop"
+          title="Stop the main chat's run now"
+          onDisarm={guard.disarm}
+          onTap={() => {
+            if (guard.tap(MAIN_CHAT)) void agent.chat.stop(MAIN_CHAT).catch(stopFailed)
+          }}
+        >
           <Icon name="x" size={16} />
-        </button>
+        </StopTap>
       )}
     </li>
   )
@@ -285,20 +403,23 @@ export function HelperCardList({
           </button>
           {waiting.filter((item) => metaText(parseMeta(item.meta), 'helper') === card.id || (target.kind === 'project-chat' && chatOf(item) === target.chat && metaText(parseMeta(item.meta), 'helper') === '')).map((item) => <ApprovalContext key={item.id} meta={parseMeta(item.meta)} />)}
           {stoppable ? (
-            <button
-              type="button"
+            <StopTap
+              id={card.id}
+              label={card.label}
+              armed={guard.armed(card.id)}
+              busy={stopping === card.id}
               className="hp-close hp-stop"
-              aria-label={`Stop ${card.label}`}
               title="Stop it now (its run, its process and its browser tabs end)"
-              disabled={stopping === card.id}
-              onClick={() => {
+              onDisarm={guard.disarm}
+              onTap={() => {
+                if (!guard.tap(card.id)) return
                 if (onClose !== undefined) onClose(card)
                 else if (target.kind === 'project-chat') void agent.chat.stop(target.chat).catch(stopFailed)
                 else stop(card.id)
               }}
             >
               <Icon name="x" size={16} />
-            </button>
+            </StopTap>
           ) : null}
           {closable ? (
             <button
@@ -485,6 +606,7 @@ export function HelperStage(): JSX.Element | null {
 /** The helper's view itself, drawn from the rows it is given (HelperStage gives it the live ones). */
 export function HelperDetail({ id, items, projects, onClose: close }: { id: string; items: ChatItem[]; projects: ProjectRow[]; onClose: () => void }): JSX.Element {
   const { stopping, stop } = useStop()
+  const guard = useStopTap()
   const row = items.find((item) => isHelper(item) && helperIdOf(item) === id)
   const helper = row === undefined ? null : helperView(row, items)
   // A helper working inside a project chat links to that chat; the chat is the project's own agent, not this job.
@@ -521,9 +643,19 @@ export function HelperDetail({ id, items, projects, onClose: close }: { id: stri
         <span className={`pill ${s.tone}`}>{s.label}</span>
         <span className="hp-stage-gap" />
         {helper.state === 'working' ? (
-          <button type="button" className="btn text sm" disabled={stopping === helper.id} onClick={() => stop(helper.id)}>
+          <StopTap
+            id={helper.id}
+            label={helper.label}
+            armed={guard.armed(helper.id)}
+            busy={stopping === helper.id}
+            className="btn text sm"
+            onDisarm={guard.disarm}
+            onTap={() => {
+              if (guard.tap(helper.id)) stop(helper.id)
+            }}
+          >
             {stopping === helper.id ? 'Stopping' : 'Stop'}
-          </button>
+          </StopTap>
         ) : null}
         <button type="button" className="hp-x" onClick={close} aria-label="Close and go back">
           <Icon name="x" size={20} />

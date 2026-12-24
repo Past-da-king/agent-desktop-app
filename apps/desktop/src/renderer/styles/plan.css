@@ -53,6 +53,11 @@
 .hp-li.closable:hover .hp-close,.hp-close:focus-visible{opacity:1;pointer-events:auto}
 .hp-li.closable:hover .hp-card>.pill,.hp-li.closable:has(.hp-close:focus-visible) .hp-card>.pill{visibility:hidden}
 @media (hover:none){.hp-li.closable .hp-close{opacity:1;pointer-events:auto}.hp-li.closable .hp-card>.pill{visibility:hidden}}
+/* A stop takes two taps: armed, the X says "Stop?" and stays on screen, hovered or not. */
+.hp-close.armed,.hp-close.armed:hover{width:auto;min-width:28px;padding:0 10px;display:flex;align-items:center;justify-content:center;gap:5px;background:var(--ec);color:var(--on-ec);font:600 12px/1 var(--font);white-space:nowrap;opacity:1;pointer-events:auto;animation:hp-arm .32s var(--spatial)}
+.hp-li:has(.hp-close.armed) .hp-card>.pill{visibility:hidden}
+.hp-stage-bar .btn.armed,.hp-stage-bar .btn.armed:hover{background:var(--ec);color:var(--on-ec);animation:hp-arm .32s var(--spatial)}
+@keyframes hp-arm{from{transform:scale(.7)}to{transform:scale(1)}}
 .hp-ic{width:32px;height:32px;border-radius:12px;display:grid;place-items:center;flex:none;background:var(--s-high);color:var(--on-sv)}
 .hp-ic.pri{background:var(--pc);color:var(--on-pc)}
 .hp-ic.ok{background:var(--okc);color:var(--ok)}
