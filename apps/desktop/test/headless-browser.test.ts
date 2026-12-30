@@ -30,6 +30,28 @@ let browser: HeadlessBrowser
 
 beforeAll(async () => {
   server = createServer((req, res) => {
+    const scripts: Record<string, string> = {
+      '/shared-worker.js': 'onconnect = event => event.ports[0].postMessage("shared worker")',
+      '/service-worker.js': 'onmessage = event => event.ports[0].postMessage("service worker")',
+      '/audio-worklet.js': `registerProcessor('test-processor', class extends AudioWorkletProcessor {
+        process(_inputs, outputs) { outputs[0][0].fill(0.5); return true }
+      })`,
+    }
+    const script = scripts[req.url ?? '']
+    if (script !== undefined) {
+      res.setHeader('content-type', 'text/javascript')
+      res.end(script)
+      return
+    }
+    if (req.url === '/worker-frame') {
+      res.setHeader('content-type', 'text/html')
+      res.end(`<!doctype html><iframe srcdoc="<script>
+        const worker = new Worker(URL.createObjectURL(new Blob(['postMessage(&quot;frame worker&quot;)'],
+          {type: 'text/javascript'})));
+        worker.onmessage = event => top.postMessage(event.data, '*');
+      </script>"></iframe>`)
+      return
+    }
     res.setHeader('content-type', 'text/html')
     res.end(req.url === '/two' ? '<!doctype html><title>Two</title><h1>Page two</h1>' : PAGE)
   })
@@ -127,6 +149,52 @@ describe.skipIf(chromium === null)('headless browser (real Chromium)', () => {
     expect(await as('helper-b', () => browser.snapshot())).toContain('Title: Test page')
     expect(await as('nobody-yet', () => browser.snapshot())).toMatch(/No page is open yet/)
   }, 90_000)
+
+  it('starts workers and worklets in two agents’ tabs and in nested frames', async () => {
+    const owners = ['worker-a', 'worker-b']
+    await Promise.all(owners.map(owner => as(owner, () => browser.open(base))))
+    const startWorkers = (owner: string): Promise<unknown> => as(owner, () => browser.evaluateRaw(`
+      Promise.all([
+        new Promise(resolve => {
+          const nested = 'postMessage("nested worker")';
+          const source = 'const child = new Worker(URL.createObjectURL(new Blob([' + JSON.stringify(nested)
+            + '], {type: "text/javascript"}))); child.onmessage = event => postMessage(event.data)';
+          const worker = new Worker(URL.createObjectURL(new Blob([source], {type: 'text/javascript'})));
+          worker.onmessage = event => resolve(event.data);
+        }),
+        new Promise(resolve => {
+          const shared = new SharedWorker('/shared-worker.js');
+          shared.port.onmessage = event => resolve(event.data);
+        }),
+        navigator.serviceWorker.register('/service-worker.js').then(async () => {
+          const registration = await navigator.serviceWorker.ready;
+          return new Promise(resolve => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = event => resolve(event.data);
+            registration.active.postMessage('', [channel.port2]);
+          });
+        }),
+        (async () => {
+          const context = new OfflineAudioContext(1, 128, 44100);
+          await context.audioWorklet.addModule('/audio-worklet.js');
+          const node = new AudioWorkletNode(context, 'test-processor');
+          node.connect(context.destination);
+          const rendered = await context.startRendering();
+          return rendered.getChannelData(0)[0];
+        })(),
+        new Promise(resolve => {
+          window.addEventListener('message', event => resolve(event.data), {once: true});
+          const frame = document.createElement('iframe');
+          frame.src = location.origin.replace('127.0.0.1', 'localhost') + '/worker-frame';
+          document.body.append(frame);
+        }),
+      ])
+    `, 7000))
+    const results = await Promise.all(owners.map(startWorkers))
+    for (const result of results) {
+      expect(result).toEqual(['nested worker', 'shared worker', 'service worker', 0.5, 'frame worker'])
+    }
+  }, 30_000)
 
   it('closes Chromium when told to and starts again on the next call', async () => {
     await browser.close('test')
