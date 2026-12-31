@@ -53,7 +53,7 @@ import type {
 } from '@agent/core'
 import type { AiAccountStatus, CallHandoffResult, CallTarget, DictationModelList, LiveTokenResult } from '@agent/core'
 import type { VaultAuditEntry, VaultCardPhone, VaultImportResult, VaultItemMeta, VaultPrefs } from '@agent/core'
-import type { DeviceJoinResult, DeviceRow, DevicesStatus, HelperCardsSnapshot, PairingOfferInfo } from '@agent/core'
+import type { DeviceJoinResult, DeviceRow, DevicesStatus, GiveChoices, GiveResult, HelperCardsSnapshot, PairingOfferInfo } from '@agent/core'
 import type { MemoryImportPreview, MemoryImportResult, MemoryTidyPlan, MemoryTidyProgress, MemoryVersion, PastChatHit, UpkeepReport, UpkeepSummary } from '@agent/core'
 
 import { CHANNELS, EVENTS } from '../shared/channels'
@@ -192,6 +192,10 @@ const api: AgentApi = {
     stopAll: () => call<number>(CHANNELS.helpers.stopAll),
     dismiss: (id) => call<boolean>(CHANNELS.helpers.dismiss, id),
     cards: () => call<HelperCardsSnapshot>(CHANNELS.helpers.cards),
+    choices: (chat) => call<GiveChoices>(CHANNELS.helpers.choices, chat),
+    give: (input) => call<GiveResult>(CHANNELS.helpers.give, input),
+    reply: (input) => call<GiveResult>(CHANNELS.helpers.reply, input),
+    setDefault: (pick) => call<GiveChoices>(CHANNELS.helpers.setDefault, pick),
     onCards: (callback) => on<HelperCardsSnapshot>(EVENTS.helperCards, callback),
   },
 

@@ -336,8 +336,8 @@ export interface Settings {
    */
   showBackgroundMessages: boolean
   /**
-   * The one-tap 'Send to ...' button under his newest message (31 Dec 2026): 'last' the chat he sent to last, 'main'
-   * the main chat, a project id for one project, 'off' for no button. Nothing is sent until he presses it.
+   * The quiet "Give to a helper" button under his newest message (31 Dec 2026): 'off' for no button, anything else shows
+   * it ('last' by default; 0.2.219 kept a chat here).
    */
   sendButtonTo: string
 }
@@ -525,6 +525,8 @@ export type EntityName =
   | 'wakeup'
   // Mini-apps (docs/plans/mini-apps.md): a small app an agent made for him: files, permissions, versions (MiniAppRow).
   | 'miniapp'
+  // One small choice of his that all his devices agree on (PrefRow), e.g. the default model for "Give to a helper".
+  | 'pref'
 
 export interface RowBase {
   id: string
@@ -860,6 +862,15 @@ export const EARLIER_CHATS_PROJECT = 'earlier-chats'
 /** The built-in End of day routine: the memory pass that writes "Where we are" and tidies memory. */
 export const MEMORY_DAILY_ROUTINE = 'memory-daily'
 
+/**
+ * A choice of his that every device of his shares, unlike Settings, which belong to one computer. The id names the
+ * choice; `value` is JSON. Only the app writes one, never a generic write (devices/rpc-policy.ts).
+ */
+export interface PrefRow extends RowBase {
+  value: string
+  updatedAt: number
+}
+
 export interface EntityMap {
   chat_item: ChatItem
   turn: TurnRow
@@ -875,6 +886,7 @@ export interface EntityMap {
   prompt_rule: PromptRuleRow
   wakeup: WakeupRow
   miniapp: MiniAppRow
+  pref: PrefRow
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1624,7 +1636,67 @@ export interface HelperCardsSnapshot {
 }
 
 /** The helper controls the chat and Home need. A helper's live details ride on its `chat_item` row. */
+/** One helper model he has set up, as the "Give to a helper" list shows it. */
+export interface GiveModel {
+  account: string
+  model: string
+  /** As Settings names it, read when asked. */
+  name: string
+  /** It can run now. False: its account is signed out or has no key (`why` says so). */
+  ready: boolean
+  why: string
+}
+
+/** The helper models he can give a message to, last used first, and his default when he set one that can run. */
+export interface GiveChoices {
+  models: GiveModel[]
+  default: AiPick | null
+  /** He set a default that cannot run now (removed, signed out): its name. '' otherwise. */
+  lost: string
+}
+
+/** A message he wrote, given to a helper. Only the message's id is sent: the computer reads his words and files itself. */
+export interface GiveInput {
+  /** 'give-' and 8 to 56 letters, digits, - or _. The same id lands once. */
+  giveId: string
+  sentAt: number
+  fresh?: boolean
+  /** The id of his message. */
+  source: string
+  account: string
+  model: string
+}
+
+export interface GiveResult {
+  accepted: boolean
+  duplicate?: boolean
+  stale?: boolean
+  /** His message has not reached this computer yet, or is still being written down: try again. */
+  wait?: boolean
+  /** That model cannot run: he picks another. */
+  choose?: boolean
+  message?: string
+}
+
+/** His reply to a helper he started himself. */
+export interface HelperReplyInput {
+  /** 'reply-' and 8 to 56 letters, digits, - or _. The same id lands once. */
+  replyId: string
+  sentAt: number
+  fresh?: boolean
+  helper: string
+  text: string
+}
+
 export interface HelpersApi {
+  /** His helper models for a message in this chat. A computer that cannot take one has no such call. */
+  choices(chat?: string): Promise<GiveChoices>
+  /** Starts a normal helper with a message he wrote. His own tap only. */
+  give(input: GiveInput): Promise<GiveResult>
+  /** His reply to a helper he started, from its answer in the chat. */
+  reply(input: HelperReplyInput): Promise<GiveResult>
+  /** The model "Give to a helper" uses straight away, on every device of his. Null: ask each time. */
+  setDefault(pick: AiPick | null): Promise<GiveChoices>
   /** Stops one working helper. False when it was not running. */
   stop(id: string): Promise<boolean>
   /** Stops every working helper and returns how many were asked to stop. */

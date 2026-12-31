@@ -93,6 +93,7 @@ import { registerDictationIpc } from './dictation/ipc'
 import { hostEnvironment } from './runtime/environment-host'
 import { HelperManager } from './runtime/helpers'
 import { clipboardAttachments } from './clipboard-files'
+import { originOfRow } from './devices/origin'
 import { savePastedFile } from './pasted'
 import { Runner } from './runtime/runner'
 import { TurnLeases } from './runtime/turns'
@@ -107,7 +108,7 @@ import { watchBackgroundScripts } from './runtime/script-runs'
 import { liveRuns } from './runtime/live-runs'
 import { setOwnerLabeller } from './browser/owner'
 import { startOffload, type OffloadWire } from './devices/offload-wire'
-import { buildToolset, buildWorkerToolset } from './runtime/toolset'
+import { HAND_FILE_TOOLS, buildToolset, buildWorkerToolset } from './runtime/toolset'
 import { AppsService } from './apps/service'
 import { MINE_PARTITION, ProfileStore } from './apps/profiles'
 import { adoptEarlierChats } from './projects/earlier'
@@ -1430,6 +1431,15 @@ async function startServices(win: BrowserWindow): Promise<void> {
     profiles: apps.profiles,
     learnedNames,
     git: gitHook,
+    allowFiles: (paths) => {
+      for (const path of paths) filePicks.add(path)
+    },
+    givenAttachmentRoots: (source) => {
+      const origin = originOfRow(source)
+      if (origin === null || origin.deviceId === devicesState.sync?.selfId()) return undefined
+      return [join(dir, 'attachments'), join(dir, 'voice-notes', 'pending-takes')]
+    },
+    hisTools: () => tools.filter((tool) => HAND_FILE_TOOLS.has(tool.spec.name)),
     resources: helperResources(settings),
   }))
   // Every browser tab names the run that owns it, in plain words (browser.state, the panel).
@@ -1532,7 +1542,7 @@ async function startServices(win: BrowserWindow): Promise<void> {
   }
   watchCards({ store, alert: (id, title, body) => { if (settings.get().notifications) notifier.needsYou(id, title, body) }, settle: (id) => notifier.settleCard(id) })
   // A reply to him another device wrote (the server holding the main chat) rings here too, once (runtime/reply-alerts.ts).
-  watchReplies({ store, alert: (chat, body) => { notifier.replyFinished(chat, settings.get().agentName, body) } })
+  watchReplies({ store, alert: (chat, body, _row, from) => { notifier.replyFinished(chat, from ?? settings.get().agentName, body) } })
   watchHolds({
     store,
     helpers: () => helpers.live().map((each) => each.id).filter((id) => !helpers.isPlacedElsewhere(id)),

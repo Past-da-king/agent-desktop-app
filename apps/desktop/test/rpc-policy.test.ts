@@ -26,13 +26,24 @@ function rig() {
   ipc.handle(CHANNELS.data.list, record('data.list'))
   ipc.handle(CHANNELS.chat.decide, record('chat.decide'))
   ipc.handle(CHANNELS.chat.send, record('chat.send'))
+  ipc.handle(CHANNELS.helpers.give, record('helpers.give'))
+  ipc.handle(CHANNELS.helpers.reply, record('helpers.reply'))
+  ipc.handle(CHANNELS.helpers.setDefault, record('helpers.setDefault'))
   return { registry, seen, call: (roles: DeviceRole[] | null, method: string, ...args: unknown[]) => callAllowed(registry, new Map(), session(roles), method, args) }
 }
 
 const SCREEN: DeviceRole[] = ['screen']
 
+it.each(['helpers.give', 'helpers.reply', 'helpers.setDefault'])('%s uses the paired device kind as well as hello', async (method) => {
+  const { registry, seen } = rig()
+  const call = (pairedKind: MessageOrigin['kind']) => callAllowed(registry, new Map(), { ...session(SCREEN), pairedKind }, method, [])
+  await expect(call('server')).rejects.toThrow('Only he')
+  expect(seen).toEqual([])
+  await expect(call('phone')).resolves.toEqual({ ok: true })
+})
+
 describe('remote data writes: default deny', () => {
-  for (const entity of ['chat_item', 'turn', 'device', 'device_command', 'turn_lease', 'job', 'wakeup', 'miniapp', 'nonsense', '__proto__', 'constructor']) {
+  for (const entity of ['chat_item', 'turn', 'device', 'device_command', 'turn_lease', 'job', 'wakeup', 'miniapp', 'pref', 'nonsense', '__proto__', 'constructor']) {
     it(`refuses a generic upsert and remove of ${entity}`, async () => {
       const { call, seen } = rig()
       await expect(call(SCREEN, 'data.upsert', entity, { id: 'x' })).rejects.toThrow(/not available/)

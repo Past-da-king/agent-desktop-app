@@ -312,7 +312,13 @@ export class DevicesService {
             session.close(4011, 'this brain is not ready')
             return Promise.reject(new Error(this.deps.availability?.() || 'This device is not ready to answer.'))
           }
-          const call = callAllowed(this.deps.registry, this.server.added(), { deviceId: session.deviceId, origin: () => session.origin(), get open() { return session.open }, roles: this.rolesOf(session.deviceId) }, method, args)
+          const call = callAllowed(this.deps.registry, this.server.added(), {
+            deviceId: session.deviceId,
+            origin: () => session.origin(),
+            get open() { return session.open },
+            roles: this.rolesOf(session.deviceId),
+            pairedKind: this.rows.get(session.deviceId)?.kind,
+          }, method, args)
           // A write that failed because this node's disk is full (27 Nov 2026) is this node failing, not the message
           // being wrong: the caller is let go at once, so it tries the next brain in the order instead of this one
           // again, and never gets the same error message after message.

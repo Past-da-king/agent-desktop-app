@@ -39,6 +39,8 @@ export interface LeaseHook {
   end(id: string, status: 'done' | 'failed', tellHim?: boolean): void
   /** Resolves once the lease writes queued so far are stored (so other brains can see a turn the moment it starts). */
   settled?(): Promise<void>
+  /** Refresh the replicated job lease before accepting a retried personal tap. */
+  seenJob?(messageId: string): Promise<boolean>
   /** Will crash recovery send this lease's run back to work (it is this brain's, still running, attempts left)? */
   willResume?(id: string): Promise<boolean>
   /** May this run still say something or act? False once another brain took the turn while this one was frozen. */
@@ -220,6 +222,12 @@ export class TurnLeases implements LeaseHook {
       if (row['chatId'] !== chat || typeof row['brainId'] !== 'string' || !this.isOwn(row['brainId'])) return { next: null, result: false }
       return { next: { ...row, projectForwarded: false }, result: true }
     })
+  }
+
+  async seenJob(messageId: string): Promise<boolean> {
+    await this.settled()
+    await this.catchUp()
+    return (await this.deps.store.get('turn_lease', `job-${messageId}`)) !== null
   }
 
   async willResume(id: string): Promise<boolean> {

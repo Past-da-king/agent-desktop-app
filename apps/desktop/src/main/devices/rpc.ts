@@ -130,7 +130,7 @@ export class RpcSession {
 export async function callAllowed(
   registry: HandlerRegistry,
   added: ReadonlyMap<string, RpcMethod>,
-  session: { deviceId: string; origin(): MessageOrigin | null; readonly open?: boolean; /** The device's roles; none or null = unknown or taken out: it may do nothing. */ readonly roles?: readonly DeviceRole[] | null },
+  session: { deviceId: string; origin(): MessageOrigin | null; readonly open?: boolean; /** The device's roles; none or null = unknown or taken out: it may do nothing. */ readonly roles?: readonly DeviceRole[] | null; readonly pairedKind?: MessageOrigin['kind'] | undefined },
   method: string,
   args: unknown[],
 ): Promise<unknown> {
@@ -144,6 +144,12 @@ export async function callAllowed(
   if (handler === null) throw new Error(NOT_AVAILABLE)
   const origin = session.origin()
   if (origin === null) throw new Error('Say hello first.')
+  if (method === 'helpers.give' || method === 'helpers.reply' || method === 'helpers.setDefault') {
+    const kind = session.pairedKind
+    if ((kind !== 'phone' && kind !== 'tablet' && kind !== 'desktop') || kind !== origin.kind) {
+      throw new Error('Only he can do that, from his own screen.')
+    }
+  }
   const event: WireEvent = { sender: null, wire: { deviceId: session.deviceId, origin, isOpen: () => session.open !== false } }
   return handler(event, ...safeArgs)
 }

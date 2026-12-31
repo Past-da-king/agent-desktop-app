@@ -130,7 +130,7 @@ export class RowDeletedError extends Error {
   }
 }
 
-export const ENTITY_NAMES: readonly EntityName[] = ['chat_item', 'turn', 'memory', 'goal', 'task', 'trigger', 'project', 'device', 'device_command', 'turn_lease', 'job', 'prompt_rule', 'wakeup', 'miniapp']
+export const ENTITY_NAMES: readonly EntityName[] = ['chat_item', 'turn', 'memory', 'goal', 'task', 'trigger', 'project', 'device', 'device_command', 'turn_lease', 'job', 'prompt_rule', 'wakeup', 'miniapp', 'pref']
 
 /** Versions kept per memory page; the oldest go first. */
 const MAX_VERSIONS = 300
@@ -148,7 +148,7 @@ const LIST_CACHED: ReadonlySet<EntityName> = new Set(ENTITY_NAMES.filter((each) 
  * Filtered reads of these are answered from the held list (the scheduler, the offload scan and the job beats read
  * them every few seconds). Device commands and turn leases are written too often to hold and have their own index.
  */
-const WHERE_FROM_LIST: ReadonlySet<EntityName> = new Set(['memory', 'goal', 'task', 'trigger', 'project', 'device', 'job', 'prompt_rule', 'wakeup', 'miniapp'])
+const WHERE_FROM_LIST: ReadonlySet<EntityName> = new Set(['memory', 'goal', 'task', 'trigger', 'project', 'device', 'job', 'prompt_rule', 'wakeup', 'miniapp', 'pref'])
 
 /**
  * Most chat rows one listWhere returns unless it says `all`: the newest ones. An unbounded read of every step (72,773
@@ -1891,5 +1891,7 @@ function defaultsFor(entity: EntityName): Record<string, unknown> {
         name: '', description: '', icon: 'apps', profile: '', files: {}, permissions: [], subscribe: [], refreshMinutes: 0, version: 1, history: [],
         pinned: 0, allowed: [], data: {}, check: { version: 0, at: 0, ok: false, issues: [], shots: [] }, by: '', openedAt: 0, updatedAt: 0,
       }
+    case 'pref':
+      return { value: '', updatedAt: 0 }
   }
 }

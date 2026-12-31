@@ -50,6 +50,13 @@ function candidate(patch: Partial<PlaceCandidate> & { accounts?: string[]; cap?:
 }
 
 describe('placement', () => {
+  it('only places personal taps with brains that advertise direct helper replies', () => {
+    const job = { text: 'Research desks', account: 'acct', givenHelper: true }
+    const peer = candidate()
+    expect(choosePlacement(job, [peer], 'desktop', 'best').device).toBeNull()
+    expect(choosePlacement(job, [{ ...peer, capacity: { ...peer.capacity, givenHelpers: true } }], 'desktop', 'best').device).toBe('dev_srv')
+  })
+
   const job = { text: 'Research standing desks and compare three', account: 'acct' }
 
   it('best sends a job that does not need this computer to a server that can run its AI', () => {
@@ -168,7 +175,7 @@ async function makeNode(id: string, kind: 'desktop' | 'server', mesh: Mesh, opti
     selfId: () => id,
     isSelf: (other) => other === id,
     reachable: (other) => mesh.up(other) && mesh.up(id),
-    capacity: () => ({ name: id, kind, accounts: [LEGACY_ACCOUNT], cap: 4, active: manager.activeCount(), browser: false }),
+    capacity: () => ({ name: id, kind, accounts: [LEGACY_ACCOUNT], cap: 4, active: manager.activeCount(), browser: false, givenHelpers: true }),
     mode: () => options.mode ?? 'best',
     handle: (msg) => manager.onRemote(msg),
     beatMs: 100,
@@ -297,6 +304,25 @@ describe('helpers on another brain', () => {
     expect(await pc.db.get('turn_lease', `job-${id}`)).toMatchObject({ brainId: 'dev_srv', status: 'done' })
     // The server's helper prompt says where it runs, and how to reach the PC.
     expect(JSON.stringify(srv.fake.requests[0]?.body ?? {})).toContain('device_tool on \\"Desk\\"')
+  })
+
+  it('one he started himself runs on the server and answers him once, here and there, with no agent told', async () => {
+    const { pc, srv } = await twoNodes({
+      pc: { script: () => ({ text: 'PC should not think' }) },
+      server: { script: () => ({ text: 'Three desks, the second is best.' }) },
+    })
+    await pc.db.upsert('chat_item', { id: 'send-mine', kind: 'user', text: 'Research standing desks and compare three', meta: '{}' })
+    const model = (await pc.helpers.his.choices('main')).models[0]
+    const taken = await pc.helpers.his.give({ id: 'give-away00001', sentAt: Date.now() }, 'send-mine', { account: model?.account ?? '', model: model?.model ?? '' })
+    expect(taken).toMatchObject({ accepted: true })
+    const answers = async (db: Store): Promise<string[]> => (await db.list('chat_item')).filter((row) => row.kind === 'notice' && row.meta.includes('helperAnswer')).map((row) => row.text)
+    await waitFor(async () => (await answers(pc.db)).length > 0 && (await answers(srv.db)).length > 0, 10_000)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(srv.fake.requests.length).toBeGreaterThan(0)
+    expect(pc.fake.requests).toHaveLength(0)
+    expect(await answers(pc.db)).toEqual(['Three desks, the second is best.'])
+    expect(await answers(srv.db)).toEqual(['Three desks, the second is best.'])
+    expect([...pc.delivered, ...srv.delivered]).toEqual([])
   })
 
   it('a helper on the server that did only part of its job reads so here too', async () => {

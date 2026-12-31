@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, GENERAL_PROFILE, MAIN_CHAT, PROFILE_COLORS, PROVIDERS, pickModel, resolvePick, vaultRefOf, DEFAULT_VAULT_PREFS, type VaultAuditEntry, type VaultItemMeta, type VaultPrefs } from '@agent/core'
+import { DEFAULT_SETTINGS, GENERAL_PROFILE, MAIN_CHAT, PROFILE_COLORS, PROVIDERS, mainRosterOf, pickModel, resolvePick, rosterName, vaultRefOf, DEFAULT_VAULT_PREFS, type VaultAuditEntry, type VaultItemMeta, type VaultPrefs } from '@agent/core'
 import { mockDevices } from './mock-devices'
 import { filterRows } from '../../shared/list-where'
 import type {
@@ -40,6 +40,9 @@ import type {
   Unsubscribe,
   MemoryImportPreview,
   AiAccount,
+  AiPick,
+  GiveChoices,
+  GiveModel,
   MemoryRow,
   MemoryTidyPlan,
   MemoryTidyProgress,
@@ -295,6 +298,28 @@ function clearChatTimers(): void {
 }
 
 /** Chats with a mock run going, and the timers that finish it. */
+/** The helper models of the preview's own settings, and its default. */
+function mockGiveChoices(): GiveChoices {
+  const models = mainRosterOf(settings).map((entry): GiveModel => ({ account: entry.account, model: entry.model, name: rosterName(settings, entry), ready: true, why: '' }))
+  let wanted: AiPick | null = null
+  try {
+    wanted = JSON.parse(rows.pref.find((row) => row.id === 'give-default')?.value ?? 'null') as AiPick | null
+  } catch {
+    wanted = null
+  }
+  const known = wanted !== null && models.some((each) => each.account === wanted?.account && each.model === wanted?.model)
+  return { models, default: known ? wanted : null, lost: wanted !== null && !known ? 'Your default model' : '' }
+}
+
+function mockGivenAnswer(id: string, text: string): void {
+  const card = rows.chat_item.find((item) => item.id === id)
+  if (card === undefined) return
+  const meta = parseMeta(card.meta)
+  if (meta['state'] !== 'working') return
+  patchCard(id, { state: 'done', summary: 'Done', result: text, endedAt: Date.now() })
+  insertChat({ kind: 'notice', text, meta: JSON.stringify({ helperAnswer: { id, name: meta['label'], model: meta['modelName'], state: 'done' }, ...(typeof meta['chat'] === 'string' && meta['chat'] !== '' ? { chat: meta['chat'] } : {}) }) })
+}
+
 const mockRuns = new Map<string, Array<ReturnType<typeof setTimeout>>>()
 
 function chatEvent(chat: string, event: ChatEvent): ChatEvent {
@@ -771,7 +796,7 @@ export const mockAgent: AgentApi = {
         turn_lease: [],
         job: [],
         prompt_rule: [],
-        wakeup: [], miniapp: [],
+        wakeup: [], miniapp: [], pref: [],
         memory: [],
         goal: [],
         task: [],
@@ -1254,6 +1279,37 @@ export const mockAgent: AgentApi = {
     async cards() {
       const cards = helperCards(rows.chat_item, rows.project, { staleAfterMs: HELPER_STALE_MS }).map((card) => cardInfo(card))
       return { seq: 1, at: Date.now(), cards }
+    },
+    async choices() {
+      return mockGiveChoices()
+    },
+    async give(input) {
+      if (rows.chat_item.some((item) => item.id === input.giveId)) return { accepted: true, duplicate: true }
+      const source = rows.chat_item.find((item) => item.id === input.source)
+      const model = mockGiveChoices().models.find((each) => each.account === input.account && each.model === input.model)
+      if (source === undefined) return { accepted: false, wait: true }
+      if (model === undefined || !model.ready) return { accepted: false, choose: true, message: 'Pick another model.' }
+      const chat = parseMeta(source.meta)['chat']
+      const tag = typeof chat === 'string' && chat !== '' ? { chat } : {}
+      const label = source.text.split('\n')[0]!.slice(0, 40) || 'Files'
+      upsertRow('chat_item', { id: input.giveId, kind: 'helper', text: source.text, createdAt: Date.now(), meta: JSON.stringify({ id: input.giveId, label, state: 'working', summary: 'Reading your message', startedAt: Date.now(), model: model.model, modelName: model.name, given: source.id, profile: 'General', ...tag }) })
+      setTimeout(() => mockGivenAnswer(input.giveId, 'Done. I read your message and the file, and the numbers match.'), 2500)
+      return { accepted: true }
+    },
+    async reply(input) {
+      if (rows.chat_item.some((item) => item.id === input.replyId)) return { accepted: true, duplicate: true }
+      const card = rows.chat_item.find((item) => item.id === input.helper)
+      if (card === undefined) return { accepted: false, wait: true }
+      const meta = parseMeta(card.meta)
+      const tag = typeof meta['chat'] === 'string' && meta['chat'] !== '' ? { chat: meta['chat'] } : {}
+      upsertRow('chat_item', { id: input.replyId, kind: 'notice', text: input.text, createdAt: Date.now(), meta: JSON.stringify({ toHelper: { id: card.id, name: meta['label'] }, ...tag }) })
+      patchCard(card.id, { state: 'working', summary: 'Back on it', startedAt: Date.now() })
+      setTimeout(() => mockGivenAnswer(card.id, 'I changed it as you asked.'), 2000)
+      return { accepted: true }
+    },
+    async setDefault(pick) {
+      upsertRow('pref', { id: 'give-default', value: JSON.stringify(pick), updatedAt: Date.now() })
+      return mockGiveChoices()
     },
     onCards() {
       return () => undefined

@@ -10,7 +10,6 @@
 .send-to-line.failed{color:var(--err)}
 .send-to-line.failed .u-retry{flex:none}
 .send-to-btn:focus-visible,.send-to-line.open:focus-visible,.send-to-pick:focus-visible,.send-to-more:focus-visible,.send-to-other:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
-.send-to-direct span{max-width:180px;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
 .dialog.send-to-dialog{width:min(480px,calc(100% - 32px));overflow:hidden;scrollbar-gutter:auto;gap:14px}
 .send-to-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .send-to-said{display:flex;flex-direction:column;gap:4px;padding:10px 14px;border-radius:var(--r-sm);background:var(--s-mid);color:var(--on-sv);font-size:13px;line-height:1.45}
@@ -30,3 +29,26 @@
 .send-to-other{width:100%;display:flex;flex-direction:column;gap:2px;padding:8px 14px 8px 60px;border-radius:var(--r-md);background:transparent;color:var(--on-bg);font:inherit;text-align:left}
 .send-to-other b{font-weight:500;font-size:14px;line-height:1.3;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .send-to-other:hover{background:var(--s-mid)}
+/* Give to a helper (31 Dec 2026): the same quiet button with the default's name, its list, and the helper's answer. */
+.give{display:inline-flex;align-items:center;max-width:100%;min-width:0}
+.give>button:first-child{min-width:0}
+.give-model{min-width:0;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--on-sv);font-weight:400}
+.send-to-btn .give-model{border-left:1px solid var(--outline-v);padding-left:8px;margin-left:2px}
+.send-to-btn.give-change{padding:0 9px;margin-left:4px}
+.copy-btn.give-change{padding-inline:6px}
+.give-note{padding:10px 14px;border-radius:var(--r-sm);background:var(--err-c);color:var(--on-err-c);font-size:13px;line-height:1.45}
+.give-foot{font-size:12px;line-height:1.4;color:var(--on-sv)}
+.give-row{padding-right:8px}
+.send-to-pick:disabled{opacity:.6;cursor:default}
+.give-default{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;border-radius:999px;background:transparent;color:var(--on-sv);font:500 12px/1.3 var(--font)}
+.give-default:hover{background:var(--s-high);color:var(--on-bg)}
+.give-default.on{background:var(--pc);color:var(--on-pc)}
+.give-default:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.helper-answer{align-self:stretch;max-width:720px;display:flex;flex-direction:column;gap:10px;padding:14px 16px;border-radius:var(--r-md);background:var(--s-low);border:1px solid var(--outline-v)}
+.helper-answer-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:13px;line-height:1.4;color:var(--on-sv)}
+.helper-answer-head svg{flex:none;color:var(--primary)}
+.helper-answer.failed .helper-answer-head svg{color:var(--err)}
+.helper-answer-head b{color:var(--on-bg);font-weight:600;overflow-wrap:anywhere}
+.helper-answer-model{margin-left:auto;font-size:12px}
+.helper-answer-body{font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+.helper-answer .chip:focus-visible{outline:2px solid var(--primary);outline-offset:2px}

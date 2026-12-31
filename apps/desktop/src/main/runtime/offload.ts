@@ -61,6 +61,8 @@ export interface NodeCapacity {
   browser: boolean
   /** It answers a main-chat message another brain already stored (post with `item`): older brains wrote it twice. */
   mainPost?: boolean
+  /** It can run a helper tapped by the person and return its answer directly to them. */
+  givenHelpers?: boolean
 }
 
 /**
@@ -82,6 +84,7 @@ export const MODEL_UNSUPPORTED = /model is not supported when using Codex with a
 
 export interface PlaceRequest {
   modelFallback?: boolean
+  givenHelper?: boolean
   /** What the job is: its brief (and label). */
   text: string
   /** The AI account it runs on. */
@@ -165,7 +168,8 @@ function load(candidate: PlaceCandidate): number {
  * run its AI and has room (the least busy first); with none, it stays. A server only hands work to a computer when
  * the job needs that computer. Never a brain that cannot run the job's AI, is offline, or is full.
  */
-export function choosePlacement(req: PlaceRequest, candidates: PlaceCandidate[], selfKind: string, mode: string): PlaceResult {
+export function choosePlacement(req: PlaceRequest, peers: PlaceCandidate[], selfKind: string, mode: string): PlaceResult {
+  const candidates = req.givenHelper === true ? peers.filter((each) => each.capacity.givenHelpers === true) : peers
   const here = (why: string): PlaceResult => ({ device: null, name: '', why })
   if (req.modelFallback) {
     const next = candidates.filter(c => fits(c, req.account)).sort((a, b) =>
@@ -627,6 +631,7 @@ export function parseCapacity(info: string): NodeCapacity | null {
       active: number('active', 0),
       browser: raw['browser'] === true,
       mainPost: raw['mainPost'] === true,
+      givenHelpers: raw['givenHelpers'] === true,
     }
   } catch {
     return null

@@ -6,11 +6,12 @@
  * included, once per row; and `wakeups.replies` answers the recent ones, so a wake channel that was down when one
  * was written catches up when it comes back. Background rows (helper reports, routines), project chats and helper
  * steps never wake him, but for one: the answer to a message he sent on to that chat himself ('Send to another chat',
- * 31 Dec 2026). The main agent is not told of it (runtime/send-once.ts isCopyRow), so his phone is, straight away.
+ * 31 Dec 2026), and what a helper he started himself writes to him ('Give to a helper'), in any chat. The main agent is not told of it (runtime/send-once.ts isCopyRow), so his phone is, straight away.
  */
 import type { DataChange, ListWhere } from '@agent/core'
 
 import { chatOfRow, isHelperStep } from '../../shared/device-feed'
+import { helperAnswerOf } from '../../shared/give'
 import { rowVisibility } from '../../shared/sender'
 
 export const REPLY_WAKE_EVENT = 'wakeups.reply'
@@ -42,6 +43,7 @@ interface RowLike {
 
 /** The wake for one chat row, or null when it is not a reply to him or too old. Pure, for tests. */
 export function replyWakeOf(row: RowLike, now: number): ReplyWake | null {
+  if (row.kind === 'notice') return helperWakeOf(row, now)
   if (row.kind !== 'agent' || typeof row.id !== 'string' || row.id === '') return null
   const text = typeof row.text === 'string' ? row.text.trim() : ''
   if (text === '') return null
@@ -52,6 +54,22 @@ export function replyWakeOf(row: RowLike, now: number): ReplyWake | null {
   const at = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : now
   if (now - at > REPLY_WAKE_MAX_AGE_MS) return null
   return { id: row.id, chat: 'main', text: text.slice(0, REPLY_WAKE_TEXT), at }
+}
+
+/** The wake for a message from a helper he started himself, whichever chat it is in. */
+function helperWakeOf(row: RowLike, now: number): ReplyWake | null {
+  if (typeof row.id !== 'string' || typeof row.meta !== 'string' || !row.meta.includes('"helperAnswer"')) return null
+  const text = typeof row.text === 'string' ? row.text.trim() : ''
+  let answer = null
+  try {
+    answer = helperAnswerOf(JSON.parse(row.meta) as Record<string, unknown>)
+  } catch {
+    return null
+  }
+  if (answer === null || text === '') return null
+  const at = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : now
+  if (now - at > REPLY_WAKE_MAX_AGE_MS) return null
+  return { id: row.id, chat: chatOfRow({ meta: row.meta }), text: text.slice(0, REPLY_WAKE_TEXT), at }
 }
 
 /** The wake for a turn that has just ended, when it answered a message he sent on to another chat; null for any other. */
@@ -129,8 +147,9 @@ export function startReplyWake(deps: ReplyWakeDeps): () => void {
     const after = typeof args[0] === 'number' && Number.isFinite(args[0]) ? args[0] : 0
     if (deps.store.listWhere === undefined) return { replies: [] }
     const rows = await deps.store.listWhere('chat_item', { chat: 'main', kind: 'agent', newestFirst: true, limit: LIST_MAX * 2 })
+    const helpers = await deps.store.listWhere('chat_item', { kind: 'notice', contains: '\\"helperAnswer\\":', newestFirst: true, limit: LIST_MAX })
     const at = now()
-    const replies = [...rows.map((row) => replyWakeOf(row, at)), ...copies.filter((wake) => at - wake.at <= REPLY_WAKE_MAX_AGE_MS)]
+    const replies = [...[...rows, ...helpers].map((row) => replyWakeOf(row, at)), ...copies.filter((wake) => at - wake.at <= REPLY_WAKE_MAX_AGE_MS)]
       .filter((wake): wake is ReplyWake => wake !== null && wake.at > after)
       .sort((a, b) => a.at - b.at)
       .slice(-LIST_MAX)

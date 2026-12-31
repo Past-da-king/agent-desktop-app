@@ -90,6 +90,10 @@ export const CHANNELS = {
     dismiss: 'agent:helpers.dismiss',
     cards: 'agent:helpers.cards',
     setPick: 'agent:helpers.setPick',
+    choices: 'agent:helpers.choices',
+    give: 'agent:helpers.give',
+    reply: 'agent:helpers.reply',
+    setDefault: 'agent:helpers.setDefault',
   },
   apps: {
     status: 'agent:apps.status',

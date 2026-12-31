@@ -179,6 +179,10 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   'helpers.dismiss': free('Close a card in the side panel (stops it first if it still works)', 'cardId'),
   'acts.list': free('Read Answered for you'),
   'acts.undo': no('Undo an answer made for you', PERSON_ANSWERS),
+  'helpers.choices': free('The helper models set up, last used first, and the default for "Give to a helper"', 'chatId?'),
+  'helpers.give': no('Give one of his messages to a helper', 'only his own tap starts it. To start a helper yourself use delegate'),
+  'helpers.reply': no('Reply to a helper he started himself', 'it writes as the person. To write to a helper yourself use helper_steer or helper_push'),
+  'helpers.setDefault': no('Set the default model for "Give to a helper"', 'it decides what his own tap does, so he sets it (in the list, or in Settings)'),
   'helpers.cards': free('The helper and project-agent cards in the side panel'),
   'helpers.setPick': free('Set which AI one helper runs on from now on (its saved model), without changing the settings for every helper', 'helperId, account, model'),
   // Connected apps

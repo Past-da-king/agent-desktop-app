@@ -181,13 +181,15 @@ describe('agent-node instant send', () => {
   it('a take left on disk when the node stopped is written down at the next start', async () => {
     fake = await startFakeAi(() => ({ text: 'Done.' }))
     const dir = dataDir()
-    vi.spyOn(VoiceService.prototype, 'transcribe').mockImplementation(() => new Promise(() => undefined))
+    const firstPass = vi.spyOn(VoiceService.prototype, 'transcribe').mockImplementation(() => new Promise(() => undefined))
     const first = await boot(dir)
     await call(first, CHANNELS.chat.send, 'half heard', [], MAIN_CHAT, { dictation: { id: 'take-c', pending: true, caption: 'half heard' } })
     await call(first, CHANNELS.voice.takeAudio, { id: 'take-c', chat: MAIN_CHAT, caption: 'half heard', audio: pcm() })
     expect(readdirSync(join(dir, 'voice-notes', 'pending-takes'))).toEqual(expect.arrayContaining(['take-c.json', 'take-c.pcm']))
-    // The first runtime must finish persisting its running state before it is stopped and a second resumes it.
-    await waitFor(() => readFileSync(join(dir, 'voice-notes', 'pending-takes', 'take-c.json'), 'utf8').includes('"state":"running"'), 5_000)
+    // Entering transcription proves the first runtime has finished saving the take and its audio.
+    // The running flag alone is written before that work and lets both in-process runtimes still write the same take.
+    await waitFor(() => firstPass.mock.calls.length > 0, 5_000)
+    expect(readFileSync(join(dir, 'voice-notes', 'pending-takes', 'take-c.json'), 'utf8')).toContain('"state":"running"')
     await closers.pop()!()
     vi.restoreAllMocks()
     vi.spyOn(VoiceService.prototype, 'transcribe').mockResolvedValue({ ok: true, text: 'Half heard, now whole.' })

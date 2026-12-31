@@ -1,3 +1,5 @@
+import { isGiven } from '../../shared/give'
+import { HelperReplyBox } from '../views/Give'
 import { isLiveCard } from '../../shared/card-state'
 import { ApprovalContext } from '../ui/ApprovalContext'
 import { MAIN_CHAT, type ChatItem, type MascotId, type ProjectRow } from '@agent/core'
@@ -596,6 +598,12 @@ export function HelperDetail({ id, items, projects, onClose: close }: { id: stri
             <section className="hp-result">
               <div className="eyebrow mute">RESULT</div>
               <p>{helper.result}</p>
+            </section>
+          ) : null}
+          {row !== undefined && isGiven(parseMeta(row.meta)) ? (
+            <section>
+              <div className="eyebrow mute">REPLY</div>
+              <HelperReplyBox id={helper.id} name={helper.label} />
             </section>
           ) : null}
         </div>

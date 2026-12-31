@@ -391,7 +391,7 @@ export async function createRemoteAgent(): Promise<AgentApi> {
     },
 
     acts: { list: rpc('acts.list'), undo: rpc('acts.undo') },
-    helpers: { stop: rpc('helpers.stop'), stopAll: rpc('helpers.stopAll'), dismiss: rpc('helpers.dismiss'), cards: rpc('helpers.cards'), onCards: on(EVENTS.helperCards) },
+    helpers: { stop: rpc('helpers.stop'), stopAll: rpc('helpers.stopAll'), dismiss: rpc('helpers.dismiss'), cards: rpc('helpers.cards'), choices: rpc('helpers.choices'), give: rpc('helpers.give'), reply: rpc('helpers.reply'), setDefault: rpc('helpers.setDefault'), onCards: on(EVENTS.helperCards) },
 
     apps: {
       status: rpc('apps.status'),

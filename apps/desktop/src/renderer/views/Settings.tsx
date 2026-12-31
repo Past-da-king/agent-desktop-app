@@ -25,6 +25,7 @@ import { ACCENTS, applyAccent } from '../state/theme'
 import { useAccountStatus } from '../state/useAccount'
 import { refreshDevicesSummary, useDevicesData } from '../state/useDevices'
 import { useEntity } from '../state/useData'
+import { useGive } from '../state/useGive'
 import { useSettings } from '../state/useSettings'
 import { toast } from '../state/useToast'
 import { useUi } from '../state/useUi'
@@ -592,18 +593,27 @@ function DevicesSection({ settings, put, resetRow }: SectionProps): JSX.Element 
   )
 }
 
-/** Which chat the one-click button under his newest message sends to, or no button. */
-function SendButtonSelect({ settings, put }: Pick<SectionProps, 'settings' | 'put'>): JSX.Element {
-  const projects = useEntity('project').filter((project) => !project.hidden && project.id !== EARLIER_CHATS_PROJECT)
-  const value = settings?.sendButtonTo ?? 'last'
+/** Not one of this computer's own settings: it lives with his chats, so every device of his has the same one. */
+const GIVE_DEFAULT_ROW: RowSpec = { key: 'giveDefault', section: 'agents', label: 'Default model for Give to a helper', description: 'One click sends your message to this model. Ask each time opens the list instead. The same on all your devices.', control: 'select', icon: 'bolt', sample: '', quiet: true }
+
+/** The model "Give to a helper" uses straight away. Kept for all his devices, not for this computer (state/useGive.ts). */
+function GiveDefaultSelect(): JSX.Element {
+  const choices = useGive((state) => state.choices)
+  const load = useGive((state) => state.load)
+  const setDefault = useGive((state) => state.setDefault)
+  const prefs = useEntity('pref')
+  useEffect(() => void load(MAIN_CHAT), [load, prefs])
+  const models = choices?.models ?? []
+  const at = models.findIndex((each) => each.account === choices?.default?.account && each.model === choices.default.model)
   const options = [
-    { value: 'last', label: 'The last one you used' },
-    { value: 'off', label: 'No button' },
-    { value: MAIN_CHAT, label: settings?.agentName.trim() || 'Your agent' },
-    ...projects.map((project) => ({ value: project.id, label: project.name })),
+    { value: '', label: choices !== null && choices.lost !== '' ? `Ask each time (${choices.lost} cannot run now)` : 'Ask each time' },
+    ...models.map((each, index) => ({ value: String(index), label: each.name })),
   ]
-  // A project that has since gone or been hidden: the button falls back to the last one used, and so does this.
-  return <SelectControl label="Send button under your last message" value={options.some((option) => option.value === value) ? value : 'last'} options={options} onChange={(next) => put({ sendButtonTo: next })} />
+  const change = (next: string): void => {
+    const model = next === '' ? undefined : models[Number(next)]
+    void setDefault(model === undefined ? null : { account: model.account, model: model.model }).catch(() => toast('That did not save. Try again.'))
+  }
+  return <SelectControl label="Default model for Give to a helper" value={at < 0 ? '' : String(at)} options={options} onChange={change} />
 }
 
 /** Where a helper runs: here, or on a linked server when it is free. */
@@ -697,7 +707,10 @@ function AgentsSection({ settings, put, resetRow }: SectionProps): JSX.Element {
         changed={changedNow(row('sendButtonTo'), settings)}
         onReset={() => resetRow(row('sendButtonTo'))}
       >
-        <SendButtonSelect settings={settings} put={put} />
+        <Switch on={settings?.sendButtonTo !== 'off'} label="Give to a helper button under your last message" onToggle={(next) => put({ sendButtonTo: next ? 'last' : 'off' })} />
+      </SettingRow>
+      <SettingRow spec={GIVE_DEFAULT_ROW} changed={false} onReset={() => undefined}>
+        <GiveDefaultSelect />
       </SettingRow>
       {limit('helperMinFreeRamGb', 'Pause helpers when memory is low, GB', 'No check', true, 'GB')}
       {limit('helperMinFreeDiskGb', 'Pause helpers when disk is low, GB', 'No check', true, 'GB')}

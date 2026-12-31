@@ -204,6 +204,7 @@ const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   'browser.state',
   'browser.people',
   'helpers.cards',
+  'helpers.choices',
   'apps.status',
   'apps.catalog',
   'apps.search',

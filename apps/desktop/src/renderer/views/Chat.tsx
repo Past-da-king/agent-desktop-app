@@ -15,6 +15,7 @@ import { showWaitingCard } from '../lib/needs-you'
 import { countNewMessages, newBelowLabel } from '../lib/new-below'
 import { isDivider, threadItems, threadTitle } from '../lib/thread'
 import { branchFrom, openChat as openChatPage, startProjectChat } from '../lib/chat-actions'
+import { helperAnswerOf, toHelperOf } from '../../shared/give'
 import { mentionNoticeOf, mentionReplyOf } from '../../shared/mentions'
 import { toneStyle } from '../lib/profiles'
 import { projectOfChat, viaIcon, viaOf } from '../lib/projects'
@@ -62,6 +63,7 @@ import { ChatDivider, EarlierChats } from './ChatDivider'
 import { THREAD_STEP, THREAD_WINDOW, visibleThread, windowThread } from '../lib/chat-memory'
 import { Composer, type ComposerHandle } from './Composer'
 import { useThumbnail } from './AttachmentChip'
+import { GiveAction, GiveFooter, GiveProvider, HelperAnswerCard, ToHelperRow } from './Give'
 import { SendToActions, SendToFooter, SendToProvider } from './SendTo'
 
 const CallSheet = lazy(() => import('../voice/CallSheet').then((m) => ({ default: m.CallSheet })))
@@ -593,7 +595,12 @@ function MessageActions({ item, align }: { item: ChatItem; align: 'start' | 'end
         <span>{branching ? 'Branching' : 'Branch from here'}</span>
       </button>
       ) : null}
-      {item.kind === 'user' ? <SendToActions item={item} /> : null}
+      {item.kind === 'user' ? (
+        <>
+          <GiveAction item={item} />
+          <SendToActions item={item} />
+        </>
+      ) : null}
     </div>
   )
 }
@@ -650,6 +657,7 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
           </button>
         </div>
       ) : null}
+      <GiveFooter item={item} />
       <SendToFooter item={item} />
       <MessageActions item={item} align="end" />
     </div>
@@ -725,6 +733,8 @@ const Row = memo(function Row({
       if (isDivider(item)) return <ChatDivider item={item} />
       if (mentionNoticeOf(parseMeta(item.meta)) !== null) return <MentionSent item={item} />
       if (mentionReplyOf(parseMeta(item.meta)) !== null) return <MentionReplyCard item={item} />
+      if (helperAnswerOf(parseMeta(item.meta)) !== null) return <HelperAnswerCard item={item} />
+      if (toHelperOf(parseMeta(item.meta)) !== null) return <ToHelperRow item={item} />
       return (
         <div className="from">
           <Icon name={parseMeta(item.meta)['from'] === 'phone' ? 'phone' : 'bell'} size={14} />
@@ -1165,7 +1175,8 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
           </div>
         ) : (
           <Branchable.Provider value={project !== null}>
-          <SendToProvider chat={openChat} buttonAt={sendButtonAt}>
+          <GiveProvider chat={openChat} buttonAt={sendButtonAt}>
+          <SendToProvider chat={openChat}>
           <div className="thread-in">
             <EarlierRows
               above={shown.above}
@@ -1204,6 +1215,7 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
             ) : null}
           </div>
           </SendToProvider>
+          </GiveProvider>
           </Branchable.Provider>
         )}
       </div>

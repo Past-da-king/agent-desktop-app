@@ -45,6 +45,7 @@ const ENTITY_NAMES: readonly EntityName[] = [
   'prompt_rule',
   'wakeup',
   'miniapp',
+  'pref',
 ]
 
 export function isEntityName(value: unknown): value is EntityName {

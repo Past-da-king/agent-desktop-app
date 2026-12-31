@@ -76,7 +76,7 @@ import { Runner } from '../main/runtime/runner'
 import { ProjectAgentRows } from '../main/runtime/project-agents'
 import { Scheduler } from '../main/runtime/scheduler'
 import { startOffload, type OffloadWire } from '../main/devices/offload-wire'
-import { buildToolset, buildWorkerToolset } from '../main/runtime/toolset'
+import { buildToolset, buildWorkerToolset, HAND_FILE_TOOLS } from '../main/runtime/toolset'
 import { getDevicesService } from '../main/devices/service'
 import type { AppControlDeps } from '../main/tools/app-control'
 import { registryInvoker } from '../main/tools/app-actions'
@@ -501,6 +501,11 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     notify,
     profiles: apps.profiles,
     learnedNames,
+    allowFiles: (paths) => {
+      for (const path of paths) filePicks.add(path)
+    },
+    givenAttachmentRoots: () => [join(dir, 'attachments'), join(dir, 'voice-notes', 'pending-takes')],
+    hisTools: () => tools.filter((tool) => HAND_FILE_TOOLS.has(tool.spec.name)),
   })
   // Where he is, on every message he sends (presence/presence.ts). No window and no keyboard here: no focus or idle.
   const presenceHandle = startPresence({
