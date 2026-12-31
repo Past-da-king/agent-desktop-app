@@ -100,7 +100,8 @@ export interface MessageOrigin {
   live?: { spoken: string; session: string }
 }
 
-export type RouteAuth = 'none' | 'device' | 'node'
+/** Who may use a route: anyone, any linked device, a brain or a device that lends its tools, or a brain only. */
+export type RouteAuth = 'none' | 'device' | 'node' | 'brain'
 
 export interface RouteRequest {
   /** The paired device that made the call; null on auth 'none' routes. */

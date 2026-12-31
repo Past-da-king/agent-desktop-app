@@ -6,7 +6,7 @@
 import { NOT_AVAILABLE, RPC_ALLOWED, RPC_CHANNELS, decodeWire, encodeWire } from '../../shared/rpc-methods'
 import { cleanFacts } from './facts'
 import { originFrom } from './origin'
-import { guardRemoteCall } from './rpc-policy'
+import { guardRemoteCall, roleMayCallAdded } from './rpc-policy'
 import type { HandlerRegistry, WireEvent } from './registry'
 import type { DeviceFacts, DeviceRole, MessageOrigin, RpcMethod } from './types'
 import type { WsConnection } from './ws'
@@ -135,6 +135,7 @@ export async function callAllowed(
   args: unknown[],
 ): Promise<unknown> {
   const extra = added.get(method)
+  if (extra !== undefined && !roleMayCallAdded(session.roles, method)) throw new Error(NOT_AVAILABLE)
   if (extra !== undefined) return extra(session.deviceId, args)
   if (!RPC_ALLOWED.has(method)) throw new Error(NOT_AVAILABLE)
   // Per role, per entity and per field (rpc-policy.ts): default deny; decisions only through their own methods.

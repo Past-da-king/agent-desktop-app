@@ -38,6 +38,9 @@ import { DEVICE_MAX_BYTES, DEVICE_MAX_ROWS, isLiveHelper, isOpenCard } from '../
 import { changedFields, currentWriter, versionFields, type MemoryWriter } from './memory/history'
 import { redactDeep } from './vault/redact'
 import { cardWinners, withWinners } from './runtime/card-claim'
+import { cleanRoles } from './devices/facts'
+import type { DeviceRole } from './devices/types'
+import { SENDER_UNKNOWN, limitedWrite, standingOf, type Standing } from './devices/sync-policy'
 import { startCheckpointWorker, type Checkpointer } from './db-checkpoint'
 import { DbReader, type RawRow, type ReadOptions } from './db-reader'
 
@@ -157,6 +160,8 @@ const WHERE_FROM_LIST: ReadonlySet<EntityName> = new Set(['memory', 'goal', 'tas
 export const LIST_WHERE_CAP = 10_000
 /** Past this many rows a list keeps the order SQLite gave it: sorting it again would itself hold the main thread. */
 const SORT_ROWS_MAX = 5_000
+/** How far ahead of ours the clock of a device that is not a brain may be and still be followed. */
+const LIMITED_CLOCK_LEAD_MS = 5 * 60_000
 /** Up to this many rows are parsed in one go, without an async step. */
 const PARSE_AT_ONCE = 200
 /** Longest stretch of parsing or mapping rows on the main thread before the event loop gets a turn. */
@@ -300,6 +305,7 @@ export class Store implements SyncStore {
     await this.turn()
     const rows = (await this.readEntitySliced(entity)).filter((row) => !row.deleted)
     const ordered = rows.length > SORT_ROWS_MAX ? rows : sortedRows(rows, false)
+    if (entity === 'device') for (const row of ordered) row.payload = devicePayload(row.payload)
     return rowsOut<EntityMap[E]>(ordered)
   }
 
@@ -732,7 +738,7 @@ export class Store implements SyncStore {
     await this.turn()
     const row = this.readRow(entity, id)
     if (row === null || row.deleted) return null
-    return { id: row.cid, ...row.payload } as EntityMap[E]
+    return { id: row.cid, ...(entity === 'device' ? devicePayload(row.payload) : row.payload) } as EntityMap[E]
   }
 
   /** Ids of rows deleted on this device or by a sync (tombstones), so an importer can leave them deleted. */
@@ -766,6 +772,7 @@ export class Store implements SyncStore {
     if ((existing === null || existing.deleted) && typeof payload.createdAt !== 'number') {
       payload.createdAt = entity === 'chat_item' ? this.chatCreatedAt(timestamp) : timestamp
     }
+    if (entity === 'device') Object.assign(payload, devicePayload(payload))
     if (UPDATED_AT_ENTITIES.has(entity)) payload.updatedAt = timestamp
 
     const writer = currentWriter()
@@ -1206,6 +1213,59 @@ export class Store implements SyncStore {
     this.pairingBrain = check
   }
 
+  /** The current stored grant. An absent row may bootstrap; an old malformed row or tombstone may not. */
+  linkedRoles(id: string): DeviceRole[] | null | undefined {
+    const row = this.readRow('device', id)
+    if (row === null) return undefined
+    if (row.deleted || row.payload['revoked'] === true) return null
+    const roles = cleanRoles(row.payload['roles'])
+    return roles.length === 0 ? null : roles
+  }
+
+  /**
+   * What the device that handed a page over may write (devices/sync-policy.ts), from this node's own copy of its row.
+   * The sync service ('') is the person's own account. A peer with no row yet is let in only when this node paired
+   * with it as its brain; a store that is not a linked node has no device rows to go by.
+   */
+  private standing(via: string): Standing {
+    if (via === '') return 'full'
+    const row = this.readRow('device', via)
+    if (row !== null) return standingOf(row)
+    return this.localValue('devices_self_id') === null || this.pairingBrain(via) ? 'full' : 'none'
+  }
+
+  /** One change from a device that is not a brain: what it may write is kept, stamped here; the rest is refused. */
+  private applyLimited(change: Change, via: string, standing: Standing): { refused: RefusedChange } | { touched: StoreChange } | null {
+    const refuse = (reason: string): { refused: RefusedChange } => ({ refused: { entity: String(change.entity), id: String(change.id), reason, final: true } })
+    if (standing === 'none') return refuse(SENDER_UNKNOWN)
+    const remote = decodeStamp(change.stamp)
+    if (remote === null || !isEntityName(change.entity)) return refuse('not a change this version knows')
+    const existing = this.readRow(change.entity, change.id)
+    const now = this.now()
+    // A hands-only tool result can reach a second brain before its original command has replicated.
+    // Retry an apparent reply for this caller, but do not grant any write until the addressed command exists.
+    if (existing === null && change.entity === 'device_command' && !change.deleted && change.restore !== true &&
+      change.payload['kind'] === 'tool' && change.payload['target'] === via &&
+      ['sent', 'done', 'failed'].includes(String(change.payload['status']))) {
+      return { refused: { entity: change.entity, id: change.id, reason: 'the addressed command has not arrived' } }
+    }
+    const ruled = limitedWrite(change, via, existing === null || existing.deleted ? null : existing.payload, now)
+    if (ruled.kind === 'refuse') return refuse(ruled.reason)
+    if (ruled.kind === 'same' || existing === null) return null
+    if (ruled.ordered) {
+      const local = decodeStamp(existing.stamp)
+      if (local !== null && compareStamps(local, remote) >= 0) return null
+    }
+    // Its clock is folded in only when it is near ours: a device that is not a brain never moves this node's clock far.
+    if (remote.device !== this.deviceId && remote.millis <= now + LIMITED_CLOCK_LEAD_MS) this.hlc.observe(remote)
+    this.db
+      .prepare('UPDATE rows SET stamp = ?, payload = ?, local = 1 WHERE entity = ? AND cid = ?')
+      .run(encodeStamp(this.hlc.now()), JSON.stringify(ruled.payload), change.entity, change.id)
+    // Logged as this node's own write, so the merged row goes on to the other brains and back to the device.
+    const seq = this.logChange(change.entity, change.id, '')
+    return { touched: { entity: change.entity, row: { id: change.id, ...ruled.payload } as EntityMap[EntityName], remote: true, seq } }
+  }
+
   async applyRemote(changes: Change[], via = ''): Promise<AppliedRemote> {
     await this.turn()
     // One transaction for the whole page, not two commits per change: a pull of 200 changes was 400 commits on the
@@ -1235,7 +1295,18 @@ export class Store implements SyncStore {
     let applied = 0
     /** Helper cards (chat_item ids) whose end is kept over an incoming stale "working" write. */
     const keep: string[] = []
+    let standing = this.standing(via)
     for (const change of changes) {
+      if (standing !== 'full') {
+        const done = this.applyLimited(change, via, standing)
+        if (done === null) continue
+        if ('refused' in done) refused.push(done.refused)
+        else {
+          applied += 1
+          touched.push(done.touched)
+        }
+        continue
+      }
       if (change.entity === 'device' && this.localValue('devices_self_id')) {
         const sender = this.readRow('device', via)
         const senderRoles = sender?.payload['roles']
@@ -1311,7 +1382,7 @@ export class Store implements SyncStore {
           continue
         }
       }
-      const payload = { ...change.payload }
+      const payload = change.entity === 'device' ? devicePayload(change.payload) : { ...change.payload }
       if (typeof payload.createdAt !== 'number') payload.createdAt = this.now()
       if (change.entity === 'memory') {
         const before = existing === null || existing.deleted ? null : existing.payload
@@ -1333,6 +1404,8 @@ export class Store implements SyncStore {
       if (existing?.archived === true) this.dropBody(change.entity, change.id)
       const seq = this.logChange(change.entity, change.id, via)
       applied += 1
+      // A device row can change what this very sender may write: the rest of the page goes by the new one.
+      if (change.entity === 'device') standing = this.standing(via)
       if (change.entity === 'chat_item' && !change.deleted) this.noteChatAt(payload.createdAt)
       // Marked as another device's write, so a watcher can tell a reply that arrived from one this device made.
       touched.push(change.deleted ? { entity: change.entity, id: change.id, deleted: true, remote: true, seq } : { entity: change.entity, row: { id: change.id, ...payload } as EntityMap[EntityName], remote: true, seq })
@@ -1700,6 +1773,14 @@ function yieldNow(): Promise<void> {
 }
 
 /** A chat row's chat ('main' when untagged), read from its payload. */
+/** Old or malformed role fields carry no grant and must not break device lists. */
+function devicePayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const supplied = Array.isArray(payload['roles']) ? payload['roles'] : []
+  const roles = cleanRoles(supplied).sort((a, b) => supplied.indexOf(a) - supplied.indexOf(b))
+  const urls = Array.isArray(payload['urls']) ? payload['urls'].filter((url): url is string => typeof url === 'string') : []
+  return { ...payload, roles, urls }
+}
+
 function chatOfPayload(payload: Record<string, unknown>): string {
   const meta = payload['meta']
   if (typeof meta !== 'string' || !meta.includes('"chat"')) return 'main'
@@ -1748,6 +1829,8 @@ export interface RefusedChange {
   entity: string
   id: string
   reason: string
+  /** The sender's role does not let it write this row: asking again changes nothing (devices/sync-policy.ts). */
+  final?: true
 }
 
 /** Whether a stored payload is a row at all (a JSON object); a NULL, a string or an array is not one. */

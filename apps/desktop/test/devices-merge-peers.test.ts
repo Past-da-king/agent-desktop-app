@@ -25,6 +25,14 @@ function row(over: Partial<DeviceRow> & { id: string }): DeviceRow {
 }
 
 describe('mergePeers', () => {
+  it('does not reintroduce a demoted or forgotten brain from pairing addresses', () => {
+    const id = 'dev_pc'
+    const extra = [{ id, name: 'PC', urls: ['https://pc.example:7787'], fp: 'fp_pc' }]
+    expect(mergePeers([row({ id, roles: ['hands'] })], extra, 'dev_srv')).toEqual([])
+    expect(mergePeers([], extra, 'dev_srv', new Set([id]))).toEqual([])
+    expect(mergePeers([], extra, 'dev_srv')).toEqual(extra)
+  })
+
   const vpn = 'https://100.64.0.1:7787'
   const lan = 'https://192.168.1.35:7787'
 

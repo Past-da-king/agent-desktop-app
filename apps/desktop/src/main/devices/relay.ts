@@ -2,7 +2,7 @@
  * Relay: a paired node fetches a web page over its own internet connection for another node (a server whose address
  * a site blocks asks the person's computer). It is the app's own web_fetch on the relaying node, with every check it
  * has (no private networks, no loopback, https only, text only, size-capped), so a relay can never be turned into a
- * way into the relaying device's network. Only paired nodes (brain or hands) may ask; screens may not.
+ * way into the relaying device's network. Only a brain may ask: it is the agent that needs the page.
  */
 import { coreTools } from '../tools/core'
 import type { DataStore } from '../runtime/data'
@@ -29,7 +29,7 @@ export function registerRelay(host: DevicesHost, deps: RelayDeps): void {
   if (webFetch === undefined) return
   host.addRpc(RELAY_FETCH, async (deviceId, args) => {
     const roles = await deps.rolesOf(deviceId)
-    if (roles === null || !(roles.includes('brain') || roles.includes('hands'))) throw new Error('Only your own computers and servers may fetch through this one.')
+    if (roles === null || !roles.includes('brain')) throw new Error('Only your own computers and servers may fetch through this one.')
     const request = (typeof args[0] === 'object' && args[0] !== null ? args[0] : {}) as { url?: unknown; maxChars?: unknown }
     const url = typeof request.url === 'string' ? request.url : ''
     const maxChars = typeof request.maxChars === 'number' ? request.maxChars : undefined

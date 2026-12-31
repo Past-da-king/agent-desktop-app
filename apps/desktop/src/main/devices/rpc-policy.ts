@@ -231,6 +231,22 @@ export function roleMayCall(roles: readonly DeviceRole[] | null | undefined, met
 }
 
 /**
+ * Calls answered by the parts that plug into the node (DevicesHost.addRpc) that a device of ANY role may make: its
+ * answers to what a brain asked of it (each handler checks the command was addressed to the caller), where it is, and
+ * the media a chat shows. Everything else added there acts for the person, so it needs `screen` or `brain`.
+ */
+const ANY_ROLE_ADDED: ReadonlySet<string> = new Set(['device.result', 'device.ack', 'device.ask', 'device.location_live', 'media.fetch'])
+/** These read the caller's roles themselves and let in a brain only. */
+const OWN_CHECK_ADDED: ReadonlySet<string> = new Set(['relay.fetch', 'outbound.claim', 'outbound.report'])
+
+/** May a device with these roles make this added call? */
+export function roleMayCallAdded(roles: readonly DeviceRole[] | null | undefined, method: string): boolean {
+  if (roles === null || roles === undefined || roles.length === 0) return false
+  if (ANY_ROLE_ADDED.has(method) || OWN_CHECK_ADDED.has(method)) return true
+  return roles.includes('screen') || roles.includes('brain')
+}
+
+/**
  * The whole gate for a generic data call from another device: refuses what it must, and returns the arguments to run
  * (a write's row cleaned). Other methods pass through unchanged.
  */

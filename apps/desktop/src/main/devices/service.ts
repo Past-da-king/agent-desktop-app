@@ -59,6 +59,7 @@ export interface DeviceStoreLike {
   onChange(listener: (change: { entity: string }) => void): () => void
   /** The newest change-log seq (db.ts logSeq). */
   logSeq?(): number
+  linkedRoles?(id: string): DeviceRole[] | null | undefined
   batch?<T>(work: () => Promise<T>): Promise<T>
 }
 
@@ -349,10 +350,13 @@ export class DevicesService {
 
   /** A paired device's roles: null when it is unknown or taken out (it then may do nothing). */
   private rolesOf(id: string): DeviceRole[] | null {
+    const current = this.deps.store.linkedRoles?.(id)
+    if (current !== undefined) return current
     const row = this.rows.get(id)
     // A brain this computer joined (join) is trusted until its row arrives, like a headless node's (knownPeer).
     if (row === undefined) return this.deps.knownPeer?.(id) ?? (this.config.get().peers.some((peer) => peer.id === id) ? ['brain', 'hands'] : null)
-    return row.revoked ? null : row.roles
+    const roles = cleanRoles(row.roles)
+    return row.revoked || roles.length === 0 ? null : roles
   }
 
   private get enabled(): boolean {
@@ -1391,7 +1395,7 @@ export class DevicesService {
     host.addRoute({
       method: 'POST',
       path: '/v1/devices/:id/revoke',
-      auth: 'node',
+      auth: 'brain',
       handle: async (req) => {
         const id = req.params['id'] ?? ''
         if (!this.rows.has(id)) return { status: 404, json: { error: 'That device is not paired.' } }

@@ -122,13 +122,16 @@ export function makeTransferLink(deps: TransferLinkDeps): TransferLink {
   }
 }
 
-/** The link routes one node offers another (`POST /v1/file-link/call`, and the direct chunk put for an older peer). */
+/**
+ * The link routes one brain offers another (`POST /v1/file-link/call`, and the direct chunk put for an older peer). A
+ * device that only lends its tools answers on its own link instead.
+ */
 export function registerTransferLink(deps: TransferLinkDeps): void {
   const { host } = deps
   host.addRoute({
     method: 'GET',
     path: '/v1/file-link/presence',
-    auth: 'node',
+    auth: 'brain',
     async handle(req) {
       const target = req.query.get('target') ?? ''
       return { status: 200, json: { connected: target !== '' && (target === deps.selfId() || host.isConnected(target)) } }
@@ -137,7 +140,7 @@ export function registerTransferLink(deps: TransferLinkDeps): void {
   host.addRoute({
     method: 'POST',
     path: '/v1/file-link/call',
-    auth: 'node',
+    auth: 'brain',
     async handle(req) {
       if (req.deviceId === null) return { status: 401, json: { error: 'Not paired' } }
       const body = req.body as Record<string, unknown> | null
@@ -159,7 +162,7 @@ export function registerTransferLink(deps: TransferLinkDeps): void {
   host.addRoute({
     method: 'POST',
     path: '/v1/file-relay/chunk',
-    auth: 'node',
+    auth: 'brain',
     async handle(req) {
       const body = req.body as Record<string, unknown> | null
       const chunk = typeof body === 'object' && body !== null ? body['chunk'] : null

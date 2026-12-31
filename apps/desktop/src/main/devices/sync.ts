@@ -142,7 +142,7 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
     ...(deps.extraPeers === undefined
       ? {}
       : {
-          peers: async () => mergePeers(await store.list('device'), deps.extraPeers?.() ?? [], host.self().id),
+          peers: async () => mergePeers(await store.list('device'), deps.extraPeers?.() ?? [], host.self().id, store.deletedIds?.('device')),
         }),
     pass: deps.pass,
     rawClock: () => clock.rawNow(),
@@ -201,7 +201,7 @@ export function registerDevicesSync(host: DevicesHost, deps: DevicesSyncDeps): D
   // Device names for the transfer's own reason lines ("Waiting for Tarryn's A35 to come online").
   const names = new Map<string, string>()
   const peerRows = async (): Promise<PeerTarget[]> => {
-    const rows = mergePeers(await store.list('device'), deps.extraPeers?.() ?? [], host.self().id)
+    const rows = mergePeers(await store.list('device'), deps.extraPeers?.() ?? [], host.self().id, store.deletedIds?.('device'))
     for (const row of rows) names.set(row.id, row.name)
     return rows
   }

@@ -373,9 +373,9 @@ export class DevicesServer implements DevicesHost {
     const who = this.whoIs(headers)
     if (!('id' in who)) throw new HttpError(401, REFUSED_MESSAGES[who.reason], who.reason)
     const id = who.id
-    if (auth === 'node') {
+    if (auth === 'node' || auth === 'brain') {
       const roles = this.options.rolesOf(id) ?? []
-      if (!roles.includes('brain') && !roles.includes('hands')) throw new HttpError(403, 'Only another agent can do that.')
+      if (!roles.includes('brain') && !(auth === 'node' && roles.includes('hands'))) throw new HttpError(403, 'Only another agent can do that.')
     }
     this.options.onSeen?.(id)
     return id

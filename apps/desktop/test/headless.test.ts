@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { providerFor } from '@agent/core'
+import { providerFor, SyncClient } from '@agent/core'
 
 import { startFakeAi, type FakeAi } from '../../../packages/core/test/fake-ai'
 import { CHANNELS } from '../src/shared/channels'
@@ -20,7 +20,9 @@ import { SettingsStore } from '../src/main/settings'
 import { FileKeyCipher } from '../src/headless/file-cipher'
 import { parseArgs } from '../src/headless/main'
 import { derFromPem, fingerprintOf, makeSelfSignedCert } from '../src/main/devices/cert'
+import { Store } from '../src/main/db'
 import { loadIdentity } from '../src/main/devices/identity'
+import { pinnedFetch } from '../src/main/devices/pinned-fetch'
 import { SecretPassTable } from '../src/main/devices/passes'
 import { canRunTurns, headlessFacts, JOIN_CHANNEL, startHeadlessDevices } from '../src/headless/devices'
 import { readConfig } from '../src/headless/node-config'
@@ -635,5 +637,79 @@ describe('the Vault on a headless node', () => {
     expect(asked).toHaveLength(1)
     const list = lent.find((tool) => tool.spec.name === 'vault_list')!
     expect(await list.run({}, ctx)).not.toContain(secret)
+  }, 60_000)
+})
+
+describe('the phone contract under the device role rules (devices/sync-policy.ts)', () => {
+  const pixel = { name: 'Pixel', kind: 'phone', platform: 'android', appVersion: '0.15.142', screen: { width: 412, height: 915 }, canOpenLinks: true, canReceiveFiles: true, fingerprint: '', urls: [] }
+  const lends = [{ name: 'phone_files', description: 'files', params: {}, group: 'files', readOnly: true }]
+
+  it.each([[['screen']], [['screen', 'hands']], [['screen', 'hands', 'brain']]])('a phone paired as %j sends, decides, edits routines and answers tool calls, and it all reaches a second brain', async (roles) => {
+    fake = await startFakeAi((body) => {
+      const text = JSON.stringify(body['messages'] ?? '')
+      if (text.includes('needs a yes') && !text.includes('"role":"tool"')) return { toolCalls: [{ name: 'request_approval', input: { summary: 'Order the paint', details: 'Two tins' } }] }
+      return { text: 'Done.' }
+    })
+    const runtime = await bootRuntime(temp())
+    const node = await startHeadlessDevices(runtime, { name: 'Home node', version: '9.9.9', listen: '127.0.0.1', port: 20000 + Math.floor(Math.random() * 30000) })
+    closers.push(() => node.stop())
+    const { port, fp } = node.status()
+    const base = `https://127.0.0.1:${port}`
+    const join2 = async (wantRoles: string[], device: unknown): Promise<{ deviceId: string; pass: string }> =>
+      (await pinnedJson(`${base}/v1/pair`, { fp, body: { code: node.offer().shortCode, device, wantRoles } })).json as { deviceId: string; pass: string }
+    const paired = await join2(roles, pixel)
+
+    // A message, and the same one again after the phone was offline and does not know whether it landed.
+    const send = { sendId: 'roles-one', sentAt: Date.now(), fresh: true, text: 'hello from the phone', attachments: [] }
+    const first = await connectRpc(base, fp, paired.pass, pixel, lends)
+    expect(await first.call('chat.sendOnce', send)).toMatchObject({ accepted: true })
+    first.close()
+    const phone = await connectRpc(base, fp, paired.pass, pixel, lends)
+    closers.push(() => phone.close())
+    expect(await phone.call('chat.sendOnce', send)).toMatchObject({ accepted: true, duplicate: true })
+    await expect.poll(async () => (await runtime.store.list('chat_item')).some((r) => r.kind === 'agent' && r.text === 'Done.'), { timeout: 15_000 }).toBe(true)
+    expect((await runtime.store.list('chat_item')).filter((r) => r.text === send.text)).toHaveLength(1)
+    await expect.poll(() => runtime.busy(), { timeout: 15_000 }).toBe(false)
+
+    // An approval: the agent asks, the phone decides.
+    await phone.call('chat.sendOnce', { ...send, sendId: 'roles-two', sentAt: Date.now(), text: 'this needs a yes' })
+    const card = await vi.waitFor(async () => {
+      const found = (await runtime.store.list('chat_item')).find((r) => r.kind === 'approval')
+      if (found === undefined) throw new Error('no card yet')
+      return found
+    }, { timeout: 15_000 })
+    await phone.call('chat.decide', card.id, 'approve')
+    await expect.poll(() => runtime.busy(), { timeout: 15_000 }).toBe(false)
+    expect(fake.requests.some((r) => JSON.stringify(r.body).includes('"role":"tool"') && /approved/i.test(JSON.stringify(r.body)))).toBe(true)
+
+    // Routines, standing instructions, tasks and what the settings screens read.
+    const routine = (await phone.call('data.upsert', 'trigger', { name: 'Morning', kind: 'daily', spec: '07:30', prompt: 'Brief me', enabled: false })) as { id: string }
+    await phone.call('data.upsert', 'trigger', { id: routine.id, spec: '08:00' })
+    await phone.call('data.upsert', 'prompt_rule', { id: 'rule-1', text: 'Keep it short', status: 'active' })
+    const task = (await phone.call('data.upsert', 'task', { title: 'Buy paint', status: 'todo', owner: 'user' })) as { id: string }
+    await phone.call('data.remove', 'task', task.id)
+    expect(await phone.call('settings.get')).toMatchObject({ provider: 'openai' })
+    await phone.call('device.prefs', { v: 2 })
+    expect(Array.isArray(await phone.call('devices.list'))).toBe(true)
+    await phone.call('wakeups.list')
+    await phone.call('device.location_live', { lat: -29.7, lng: 30.6, timestamp: new Date().toISOString() })
+
+    // A tool the phone lends: its answer is kept.
+    const self = node.host().self().id
+    await runtime.store.upsert('device_command', { id: 'cmd-1', target: paired.deviceId, kind: 'tool', tool: 'phone_files', args: '{}', status: 'sent', note: '', chat: 'main', brainId: self, expiresAt: Date.now() + 60_000, updatedAt: Date.now() })
+    expect(await phone.call('device.result', 'cmd-1', true, { text: 'three files' })).toBe(true)
+    expect((await runtime.store.get('device_command', 'cmd-1'))?.status).toBe('done')
+
+    // All of it goes on to the person's other brain.
+    const other = await join2(['brain', 'hands'], { ...pixel, name: 'Desk', kind: 'desktop', platform: 'linux' })
+    const pulled = await new SyncClient(base, other.pass, pinnedFetch(fp, 10_000)).pull(0)
+    const desk = new Store(':memory:')
+    closers.push(() => desk.close())
+    expect((await desk.applyRemote(pulled.changes, self)).refused).toEqual([])
+    expect((await desk.list('chat_item')).some((r) => r.text === send.text)).toBe(true)
+    expect(await desk.get('trigger', routine.id)).toMatchObject({ name: 'Morning', spec: '08:00' })
+    expect(await desk.get('prompt_rule', 'rule-1')).toMatchObject({ text: 'Keep it short' })
+    expect(await desk.get('task', task.id)).toBeNull()
+    expect((await desk.get('device', paired.deviceId))?.roles).toEqual(expect.arrayContaining(roles))
   }, 60_000)
 })

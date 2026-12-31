@@ -113,7 +113,7 @@ export class SyncClient {
       for (const item of json.refused) {
         const value = item as Record<string, unknown>
         if (typeof value === 'object' && value !== null && typeof value.id === 'string') {
-          refused.push({ entity: typeof value.entity === 'string' ? value.entity : '', id: value.id, reason: typeof value.reason === 'string' ? value.reason : 'refused' })
+          refused.push({ entity: typeof value.entity === 'string' ? value.entity : '', id: value.id, reason: typeof value.reason === 'string' ? value.reason : 'refused', ...(value.final === true ? { final: true as const } : {}) })
         }
       }
     }

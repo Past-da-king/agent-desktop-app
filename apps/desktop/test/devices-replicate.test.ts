@@ -264,7 +264,7 @@ describe('replication between nodes', () => {
     expect(heard).toBe(2)
   })
 
-  it('peers come from device rows: brains and hands with addresses, never revoked, never itself', async () => {
+  it('peers come from device rows: brains with addresses, never a device that is only hands, never revoked, never itself', async () => {
     const a = await node('dev_a')
     const base = { kind: 'desktop', platform: 'linux', priority: 0, fp: 'fp', facts: {}, pairedAt: 0, lastSeen: 0, revoked: false }
     await a.store.upsert('device', { ...base, id: 'dev_a', name: 'Self', roles: ['brain'], urls: ['https://127.0.0.1:1'] })
@@ -273,7 +273,7 @@ describe('replication between nodes', () => {
     await a.store.upsert('device', { ...base, id: 'dev_p', name: 'Phone', roles: ['screen'], urls: [] })
     await a.store.upsert('device', { ...base, id: 'dev_r', name: 'Gone', roles: ['brain'], urls: ['https://127.0.0.1:4'], revoked: true })
     const peers = await peersFromRows(a.store, 'dev_a')
-    expect(peers.map((p) => p.id)).toEqual(['dev_h', 'dev_b'])
+    expect(peers.map((p) => p.id)).toEqual(['dev_b'])
   })
 
   it('the change log starts with every row an older database already had', async () => {

@@ -28,6 +28,8 @@ export interface RefusedChange {
   entity: string
   id: string
   reason: string
+  /** The sender's role does not let it write this row: asking again changes nothing, so its link goes on. */
+  final?: true
 }
 
 const ENTITY_NAMES: readonly EntityName[] = [
