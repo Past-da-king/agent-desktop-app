@@ -11,6 +11,7 @@ import type {
   AppsStatus,
   AppInfo,
   Attachment,
+  ChatSendOnceResult,
   ChatSendOptions,
   CallEvent,
   CallSummary,
@@ -135,6 +136,7 @@ const api: AgentApi = {
   chat: {
     send: (text, attachments?: Attachment[], chat?: string, options?: ChatSendOptions) =>
       options === undefined ? call<void>(CHANNELS.chat.send, text, attachments ?? [], chat ?? '') : call<void>(CHANNELS.chat.send, text, attachments ?? [], chat ?? '', options),
+    sendOnce: (input) => call<ChatSendOnceResult>(CHANNELS.chat.sendOnce, input),
     stop: (chat?: string) => call<void>(CHANNELS.chat.stop, chat ?? ''),
     state: (chat?: string) => call<RunState>(CHANNELS.chat.state, chat ?? ''),
     states: () => call<ChatRunInfo[]>(CHANNELS.chat.states),

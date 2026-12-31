@@ -1,0 +1,32 @@
+/* Send to another chat (31 Dec 2026): the button and the quiet line under his own message, and the picker. */
+.send-to{display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:100%}
+.send-to-btn,.send-to-line{display:inline-flex;align-items:center;gap:6px;max-width:100%;border-radius:999px;background:transparent;color:var(--on-sv);font:500 12px/1.3 var(--font)}
+.send-to-btn{min-height:32px;padding:0 12px;border:1px solid var(--outline-v);transition:background .2s var(--effects)}
+.send-to-btn:hover{background:var(--s-mid);color:var(--on-bg)}
+.send-to-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.send-to-line{min-height:28px;padding:0 8px;text-align:left}
+.send-to-line svg,.send-to-btn svg{flex:none}
+.send-to-line.open:hover{background:var(--s-mid);color:var(--on-bg)}
+.send-to-line.failed{color:var(--err)}
+.send-to-line.failed .u-retry{flex:none}
+.send-to-btn:focus-visible,.send-to-line.open:focus-visible,.send-to-pick:focus-visible,.send-to-more:focus-visible,.send-to-other:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.send-to-direct span{max-width:180px;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+.dialog.send-to-dialog{width:min(480px,calc(100% - 32px));overflow:hidden;scrollbar-gutter:auto;gap:14px}
+.send-to-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.send-to-said{display:flex;flex-direction:column;gap:4px;padding:10px 14px;border-radius:var(--r-sm);background:var(--s-mid);color:var(--on-sv);font-size:13px;line-height:1.45}
+.send-to-said>span:first-child:not(.send-to-files){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.send-to-files{font-size:12px}
+.send-to-list{display:flex;flex-direction:column;gap:2px;overflow-y:auto;min-height:0;margin:0 -10px -8px;padding:2px 4px 8px}
+.send-to-none{padding:10px;color:var(--on-sv);font-size:14px}
+.send-to-row{display:flex;align-items:center;gap:4px;border-radius:var(--r-md)}
+.send-to-row:hover{background:var(--s-mid)}
+.send-to-pick{flex:1;min-width:0;display:flex;align-items:center;gap:14px;min-height:56px;padding:6px 10px;border-radius:var(--r-md);background:transparent;color:var(--on-bg);font:inherit;text-align:left}
+.send-to-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.send-to-text b{font-weight:600;font-size:15px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.send-to-text span,.send-to-other span{font-size:12px;line-height:1.3;color:var(--on-sv)}
+.send-to-text span:empty,.send-to-other span:empty{display:none}
+.send-to-more{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:50%;background:transparent;color:var(--on-sv);margin-right:4px}
+.send-to-more:hover{background:var(--s-high)}
+.send-to-other{width:100%;display:flex;flex-direction:column;gap:2px;padding:8px 14px 8px 60px;border-radius:var(--r-md);background:transparent;color:var(--on-bg);font:inherit;text-align:left}
+.send-to-other b{font-weight:500;font-size:14px;line-height:1.3;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.send-to-other:hover{background:var(--s-mid)}

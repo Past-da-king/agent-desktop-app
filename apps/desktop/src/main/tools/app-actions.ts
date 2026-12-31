@@ -70,6 +70,7 @@ const no = (about: string, why: string): AppActionRule => ({ kind: 'no', about, 
 const tool = (about: string, name: string): AppActionRule => ({ kind: 'tool', about, tool: name })
 
 const WINDOW_PLUMBING = 'the window uses it to draw itself; it does nothing on its own'
+const HIS_OWN_SEND = "it writes as the person; only his own click sends his message on. Write to a chat as yourself with project_chat_send"
 const PERSON_ANSWERS = "it is the person's own answer to the agent; the agent never answers itself"
 const MICROPHONE = "it needs the person's microphone in the window"
 
@@ -115,6 +116,7 @@ export const APP_ACTION_POLICY: Readonly<Record<string, AppActionRule>> = {
   },
   // Chat
   'chat.send': tool('Send an agent message with its real sender recorded', 'project_chat_send'),
+  'chat.sendOnce': no('Send one of his messages to another chat', HIS_OWN_SEND),
   'chat.stop': free('Stop a chat that is working (Stop button)', 'chatId'),
   'chat.state': free('Is a chat working, and what is it waiting on', 'chatId'),
   'chat.states': free('Every chat that is working now'),

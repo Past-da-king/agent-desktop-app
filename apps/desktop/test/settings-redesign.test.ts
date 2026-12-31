@@ -76,8 +76,8 @@ describe('the settings rows are the settings', () => {
     expect(rowsOfSection('account')).toHaveLength(6)
     expect(rowsOfSection('profiles')).toHaveLength(0)
     expect(rowsOfSection('devices')).toHaveLength(4)
-    // 17 since 5 Dec 2026: Show background agent messages.
-    expect(rowsOfSection('agents')).toHaveLength(17)
+    // 17 since 5 Dec 2026: Show background agent messages. 18 since 31 Dec 2026: Send button under your last message.
+    expect(rowsOfSection('agents')).toHaveLength(18)
     expect(rowsOfSection('voice')).toHaveLength(8)
     expect(rowsOfSection('notify')).toHaveLength(8)
     expect(rowsOfSection('appearance')).toHaveLength(4)

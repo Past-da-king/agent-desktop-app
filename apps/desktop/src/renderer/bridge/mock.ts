@@ -958,6 +958,13 @@ export const mockAgent: AgentApi = {
       }
       mockRun(target, 800)
     },
+    async sendOnce(input) {
+      if (rows.chat_item.some((item) => item.id === `send-${input.sendId}`)) return { accepted: true, duplicate: true }
+      const target = input.chat === undefined || input.chat === '' ? MAIN_CHAT : input.chat
+      upsertRow('chat_item', { id: `send-${input.sendId}`, kind: 'user', text: input.text, createdAt: Date.now(), meta: JSON.stringify({ attachments: input.attachments ?? [], ...(target === MAIN_CHAT ? {} : { chat: target }) }) })
+      if (!mockRuns.has(target)) mockRun(target, 800)
+      return { accepted: true }
+    },
     async stop(chat) {
       const target = chat === undefined || chat === '' ? MAIN_CHAT : chat
       const timers = mockRuns.get(target)

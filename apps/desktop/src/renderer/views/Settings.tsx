@@ -11,7 +11,7 @@ import { AnsweredForYouLink } from './AnsweredForYou'
  * AI accounts, the folders, the devices) is never emptied by one button.
  */
 import type { AiAccount, AiAccountStatus, AiPicks, DictationModelOption, GitLogEntry, Settings as SettingsValues } from '@agent/core'
-import { DICTATION_MODELS, VOICES } from '@agent/core'
+import { DICTATION_MODELS, EARLIER_CHATS_PROJECT, MAIN_CHAT, VOICES } from '@agent/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { agent } from '../bridge'
@@ -24,6 +24,7 @@ import { timeAgo } from '../lib/format'
 import { ACCENTS, applyAccent } from '../state/theme'
 import { useAccountStatus } from '../state/useAccount'
 import { refreshDevicesSummary, useDevicesData } from '../state/useDevices'
+import { useEntity } from '../state/useData'
 import { useSettings } from '../state/useSettings'
 import { toast } from '../state/useToast'
 import { useUi } from '../state/useUi'
@@ -591,6 +592,20 @@ function DevicesSection({ settings, put, resetRow }: SectionProps): JSX.Element 
   )
 }
 
+/** Which chat the one-click button under his newest message sends to, or no button. */
+function SendButtonSelect({ settings, put }: Pick<SectionProps, 'settings' | 'put'>): JSX.Element {
+  const projects = useEntity('project').filter((project) => !project.hidden && project.id !== EARLIER_CHATS_PROJECT)
+  const value = settings?.sendButtonTo ?? 'last'
+  const options = [
+    { value: 'last', label: 'The last one you used' },
+    { value: 'off', label: 'No button' },
+    { value: MAIN_CHAT, label: settings?.agentName.trim() || 'Your agent' },
+    ...projects.map((project) => ({ value: project.id, label: project.name })),
+  ]
+  // A project that has since gone or been hidden: the button falls back to the last one used, and so does this.
+  return <SelectControl label="Send button under your last message" value={options.some((option) => option.value === value) ? value : 'last'} options={options} onChange={(next) => put({ sendButtonTo: next })} />
+}
+
 /** Where a helper runs: here, or on a linked server when it is free. */
 function RunHelpersOn({ settings, put, resetRow }: SectionProps): JSX.Element {
   const { status, rows } = useDevicesData()
@@ -676,6 +691,13 @@ function AgentsSection({ settings, put, resetRow }: SectionProps): JSX.Element {
           label="Show background agent messages"
           onToggle={(next) => put({ showBackgroundMessages: next })}
         />
+      </SettingRow>
+      <SettingRow
+        spec={row('sendButtonTo')}
+        changed={changedNow(row('sendButtonTo'), settings)}
+        onReset={() => resetRow(row('sendButtonTo'))}
+      >
+        <SendButtonSelect settings={settings} put={put} />
       </SettingRow>
       {limit('helperMinFreeRamGb', 'Pause helpers when memory is low, GB', 'No check', true, 'GB')}
       {limit('helperMinFreeDiskGb', 'Pause helpers when disk is low, GB', 'No check', true, 'GB')}
