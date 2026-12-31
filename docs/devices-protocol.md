@@ -119,8 +119,13 @@ connected with. Nothing a row or call says about its sender counts. What is not 
 - An accepted row from a device that is not a brain is never stored as sent: only the fields above are laid over the
   row this node already has, and this node stamps it.
 - A role change, or taking a device out, holds from the next row or call, also in the middle of a page.
-- A refused row is marked `final` in the push answer: the sender goes on and does not send it again. An older sender
-  ignores the mark, tries a few times and goes on.
+- A role-based refusal is marked `final` in the push answer. A tool response whose addressed command has yet to reach
+  this brain can be retried. Older senders ignore the mark and use their existing bounded retry behavior.
+- A missing or malformed role grants no permissions on an existing row. An absent row can bootstrap only from a
+  paired brain. A forgotten row cannot bootstrap through cached pairing addresses.
+- A brain running an older version retains its original sync policy. This node trusts rows it receives from a
+  paired brain, including those relayed by that brain, so the role policy must be deployed on every receiving brain
+  to enforce it across the mesh.
 - Code: `main/devices/sync-policy.ts` (rows), `main/devices/rpc-policy.ts` (calls).
 
 ## 5. API (all under the node's https origin)

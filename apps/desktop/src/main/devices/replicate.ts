@@ -32,6 +32,7 @@ export interface ReplicaStore {
   localValue(key: string): string | null
   setLocalValue(key: string, value: string): void
   list(entity: 'device'): Promise<DeviceRow[]>
+  deletedIds?(entity: 'device'): Set<string>
 }
 
 const MAX_WAIT_SECONDS = 55
@@ -233,7 +234,7 @@ export async function peersFromRows(store: ReplicaStore, selfId: string): Promis
  * tried after the row's own. Without that, a row written while the peer's VPN was down (LAN address only) cuts this
  * node off for good: the fresh row can only come from the peer it can no longer reach.
  */
-export function mergePeers(rows: DeviceRow[], extra: PeerTarget[], selfId: string): PeerTarget[] {
+export function mergePeers(rows: DeviceRow[], extra: PeerTarget[], selfId: string, forgotten?: ReadonlySet<string>): PeerTarget[] {
   const byId = new Map(rows.map((row) => [row.id, row]))
   const given = new Map<string, PeerTarget>()
   for (const peer of extra) if (peer.id !== selfId && peer.fp !== '' && peer.urls.length > 0 && !given.has(peer.id)) given.set(peer.id, peer)
@@ -246,7 +247,7 @@ export function mergePeers(rows: DeviceRow[], extra: PeerTarget[], selfId: strin
     if (urls.length === 0) continue
     out.push({ id: row.id, name: row.name, urls, fp: row.fp })
   }
-  for (const peer of given.values()) if (!byId.has(peer.id)) out.push({ ...peer, urls: [...peer.urls] })
+  for (const peer of given.values()) if (!byId.has(peer.id) && forgotten?.has(peer.id) !== true) out.push({ ...peer, urls: [...peer.urls] })
   return out
 }
 

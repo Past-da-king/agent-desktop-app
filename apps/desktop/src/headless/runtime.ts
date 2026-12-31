@@ -1,5 +1,4 @@
 import { WATCHDOG_NOTICE } from './control'
-import { compareDeviceOrder } from '@agent/core'
 import { watchHolds } from '../main/runtime/holds'
 import { peerNoteAudio, peerNoteLive } from '../main/voice/peer-audio'
 import { vaultBackupKeys, vaultGroqKey } from '../main/voice/keyring'
@@ -95,7 +94,8 @@ import { findChromium, HeadlessBrowser } from './browser'
 import { headlessFacts } from './devices'
 import { WHATSAPP_WORKER, whatsappWorkerInput } from './whatsapp'
 import { readConfig } from './node-config'
-import { relayTool, type RelayTarget } from './relay-tool'
+import { relayTool } from './relay-tool'
+import { mergePeers } from '../main/devices/replicate'
 import { FileKeyCipher } from './file-cipher'
 import { startPresence } from '../main/presence/start'
 import type { CalendarReader } from '../main/tools/calendar'
@@ -321,12 +321,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
       const identity = loadIdentity(devicesDir)
       return headlessFacts(readConfig(dir).name, options.version, readConfig(dir).publicUrls, identity.fp)
     },
-    targets: async () => {
-      const rows = (await store.list('device')).filter((row) => !row.revoked && row.roles.includes('brain'))
-      const found: Array<RelayTarget & { priority: number }> = rows.map((row) => ({ id: row.id, name: row.name, urls: row.urls, fp: row.fp, priority: row.priority, pairedAt: row.pairedAt }))
-      for (const brain of readConfig(dir).brains) if (!found.some((t) => t.id === brain.id)) found.push(brain)
-      return found.sort((a, b) => compareDeviceOrder(a, b))
-    },
+    targets: async () => mergePeers(await store.list('device'), readConfig(dir).brains, (selfId ||= loadIdentity(devicesDir).nodeId), store.deletedIds('device')),
   })
   const nodeTools = [relay, ...(options.extraTools ?? [])]
 

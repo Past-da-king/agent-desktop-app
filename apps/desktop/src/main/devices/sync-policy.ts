@@ -18,9 +18,9 @@
  * Every brain applies this to what it is handed directly, and brains replicate only with brains, so a refused row has
  * no other way in.
  */
-import type { Change, DeviceRole } from '@agent/core'
+import type { Change } from '@agent/core'
 
-import { cleanFacts, cleanTools } from './facts'
+import { cleanFacts, cleanRoles, cleanTools } from './facts'
 import type { DeviceFacts } from './types'
 
 export const ROW_NOT_ALLOWED = 'this device may not write that'
@@ -35,9 +35,9 @@ export type Standing = 'full' | 'limited' | 'none'
 /** What a device's row lets it write. */
 export function standingOf(row: { deleted: boolean; payload: Record<string, unknown> }): Standing {
   if (row.deleted || row.payload['revoked'] === true) return 'none'
-  const roles = row.payload['roles']
-  if (!Array.isArray(roles) || roles.length === 0) return 'none'
-  return (roles as DeviceRole[]).includes('brain') ? 'full' : 'limited'
+  const roles = cleanRoles(row.payload['roles'])
+  if (roles.length === 0) return 'none'
+  return roles.includes('brain') ? 'full' : 'limited'
 }
 
 export type LimitedWrite =
@@ -84,7 +84,7 @@ function presence(sent: Record<string, unknown>, existing: Record<string, unknow
   // checks as a hello (facts.ts); what it leaves out stays as we have it.
   const clean = (over: Record<string, unknown>): DeviceFacts | null =>
     cleanFacts({ ...over, kind: existing['kind'], platform: existing['platform'], fingerprint: before['fingerprint'], tools: undefined, wakeOnly: undefined })
-  const facts = isRecord(sent['facts']) && typeof sent['facts']['name'] === 'string' ? clean(sent['facts']) : null
+  const facts = isRecord(sent['facts']) && typeof sent['facts']['name'] === 'string' ? clean({ ...before, ...sent['facts'] }) : null
   if (facts !== null) payload['facts'] = facts
   if (typeof sent['name'] === 'string' && sent['name'].trim() !== '') payload['name'] = clean({ name: sent['name'] })?.name ?? existing['name']
   if (Array.isArray(sent['urls'])) payload['urls'] = clean({ urls: sent['urls'] })?.urls ?? existing['urls']

@@ -178,6 +178,20 @@ describe('replication: what a device that is not a brain may write', () => {
     expect((await brain.store.get('device_command', 'c1'))?.result).toBe('{"text":"ok"}')
   })
 
+  it('retries an addressed result if the command has not yet reached this brain', async () => {
+    const brain = await node('brain')
+    const device = await pair(brain, ['hands'])
+    const command = { ...SAMPLES.device_command, target: device.id, brainId: 'other-brain' }
+    const result = row('device_command', 'lagged', { ...command, status: 'done', result: '"done"' })
+    const early = await device.client.pushDetailed(device.id, [result])
+    expect(early.refused).toEqual([{ entity: 'device_command', id: 'lagged', reason: 'the addressed command has not arrived' }])
+    expect(await brain.store.get('device_command', 'lagged')).toBeNull()
+    await brain.store.upsert('device_command', { id: 'lagged', ...command } as never)
+    const retried = await device.client.pushDetailed(device.id, [result])
+    expect(retried.refused).toEqual([])
+    expect(await brain.store.get('device_command', 'lagged')).toMatchObject({ status: 'done', result: '"done"' })
+  })
+
   it('its own presence is taken; its role, place, certificate and standing are not', async () => {
     const brain = await node('brain')
     const device = await pair(brain, ['hands'])
@@ -291,6 +305,25 @@ describe('a role change holds from the next row', () => {
     await other.client.push(other.id, [row('device', device.id, { ...own, roles: ['hands'] })])
     await device.client.push(device.id, [row('task', 't1', SAMPLES.task)])
     expect(await brain.store.get('task', 't1')).toBeNull()
+  })
+
+  it('an unusable stored role grants no sync or RPC rights and leaves valid peers working', async () => {
+    const brain = await node('brain')
+    const outdated = await pair(brain, ['brain'])
+    const other = await pair(brain, ['brain'])
+    const original = (await brain.store.get('device', outdated.id))!
+    const rpc = await connectRpc(brain.base, brain.fp, outdated.pass, deviceFacts)
+    brain.service.host().addRpc('test.roundtrip', async () => true)
+    try {
+      expect(await rpc.call('test.roundtrip')).toBe(true)
+      await other.client.push(other.id, [row('device', outdated.id, { ...original, roles: 'brain' })])
+      expect(await brain.store.get('device', outdated.id)).toMatchObject({ roles: [] })
+      await expect(rpc.closed).resolves.toBeGreaterThanOrEqual(4000)
+      await expect(connectRpc(brain.base, brain.fp, outdated.pass, deviceFacts)).rejects.toThrow()
+      await expect(outdated.client.push(outdated.id, [row('task', 'denied', SAMPLES.task)])).rejects.toThrow()
+      await other.client.push(other.id, [row('task', 'allowed', SAMPLES.task)])
+      expect(await brain.store.get('task', 'allowed')).not.toBeNull()
+    } finally { rpc.close() }
   })
 
   it('a device this node does not know writes nothing', async () => {
