@@ -385,25 +385,36 @@ export class HeadlessBrowser implements BrowserDriver, BrowserProDriver {
     }
     socket.onClose = stop
     const policy = this.options.navigationPolicy ?? checkBrowserUrl
-    const autoAttach = {
-      autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
-      filter: [{ type: 'page' }, { type: 'iframe' }, { exclude: true }],
+    // Chromium can pause child targets even when our filter excludes them. Use its default
+    // filter (all attachable targets except browser and tab) so every paused child can resume.
+    const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
+    const handleSessionError = (error: unknown): void => {
+      // A frame or worker can disappear while a command to its session is in flight.
+      if (error instanceof Error && error.message === 'Session with given id not found.') return
+      stop()
     }
     socket.anyListeners.add((method, params, sessionId) => {
       if (method === 'Target.attachedToTarget' && typeof params.sessionId === 'string') {
         const child = params.sessionId
+        const type = (params.targetInfo as { type?: string } | undefined)?.type
         void (async () => {
-          await socket.sendCommand('Fetch.enable', { patterns: [{ resourceType: 'Document' }] }, child)
-          await socket.sendCommand('Target.setAutoAttach', autoAttach, child)
-          await socket.sendCommand('Runtime.runIfWaitingForDebugger', {}, child)
-        })().catch(stop)
+          if (type === 'page' || type === 'iframe') {
+            await socket.sendCommand('Fetch.enable', { patterns: [{ resourceType: 'Document' }] }, child)
+          }
+          if (type === 'page' || type === 'iframe' || type === 'worker') {
+            await socket.sendCommand('Target.setAutoAttach', autoAttach, child)
+          }
+          if (params.waitingForDebugger === true) {
+            await socket.sendCommand('Runtime.runIfWaitingForDebugger', {}, child)
+          }
+        })().catch(handleSessionError)
       }
       if (method === 'Fetch.requestPaused' && sessionId !== undefined && typeof params.requestId === 'string') {
         const url = (params.request as { url?: unknown } | undefined)?.url
         const requestId = params.requestId
         const allowed = typeof url === 'string' && policy(url).ok
         void (allowed ? socket.sendCommand('Fetch.continueRequest', { requestId }, sessionId)
-          : socket.sendCommand('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId)).catch(stop)
+          : socket.sendCommand('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId)).catch(handleSessionError)
       }
     })
     try {
