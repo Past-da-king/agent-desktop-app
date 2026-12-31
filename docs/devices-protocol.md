@@ -224,6 +224,10 @@ single sync service (`syncUrl`) is unchanged and runs beside it; what it brings 
   is dropped if its caller has gone, and answered `{ accepted: false, stale: true }` if it is over 15 s old; a caller
   still there repeats it with `fresh`. A brain too old for the call says not available: the phone uses `chat.send`.
   The old brain never runs a frame it cannot read, so a new phone is safe with an old frozen computer.
+- **A message sent on to another chat (31 Dec 2026)**: 'Send to another chat' is the same `chat.sendOnce` with a `sendId`
+  that starts with `copy-`. The turn it starts runs, asks and is stored like any other; only its end is not reported into
+  the main chat, and the phones hear it as `wakeups.reply` with that chat's id instead. Taken from his own window, phone or
+  tablet only; refused from an agent or a server. A brain that does not know the prefix takes it as an ordinary message.
 - **Back from a freeze**: a brain that has not written a heartbeat for longer than the takeover time first does one
   replication pass (5 s at most) before it writes a heartbeat, says anything in the chat or starts a tool
   (`TurnLeases.stillOurs`). If another brain has the lease, it stops its run, even when that brain has finished.

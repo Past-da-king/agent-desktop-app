@@ -234,6 +234,12 @@ function coerce(key: keyof Settings, value: unknown): unknown {
     const clean = value.trim()
     return clean === 'best' || clean === 'here' || /^[A-Za-z0-9_-]{1,64}$/.test(clean) ? clean : INVALID
   }
+  if (key === 'sendButtonTo') {
+    // 'last', 'off', 'main' or a project id.
+    if (typeof value !== 'string') return INVALID
+    const clean = value.trim()
+    return /^[A-Za-z0-9_-]{1,64}$/.test(clean) ? clean : INVALID
+  }
   if (key === 'miniappPinCap') {
     // How many pinned mini-apps the sidebar shows. It was added to the defaults but never to this list, so a value
     // could not be saved at all; the Settings row for it needs it to work.

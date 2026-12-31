@@ -81,6 +81,11 @@ const GROUPS = {
   ],
   // A Vault ref in chat (ui/VaultChip.tsx): the chip, then the value it shows on one press.
   vault: [['vault-chip', '?demo=1', '#/chat', [[D, 'light'], [D, 'dark'], [P, 'light'], [P, 'dark']], null, vaultFlow]],
+  // Send to another chat: the button under his newest message, the picker, then the quiet line that opens the chat.
+  sendto: [
+    ['send-to-result', '?demo=1', '#/chat', FULL, null, sendToFlow],
+    ['send-to-setting', '?demo=1', '#/settings', DESK, null, sendToSettingFlow],
+  ],
   data: [
     ['home-empty', '?demo=empty', '#/home', DESK], ['tasks-empty', '?demo=empty', '#/tasks', DESK], ['memory-empty', '?demo=empty', '#/memory', DESK], ['routines-empty', '?demo=empty', '#/routines', DESK],
     ['home-big', '?demo=big', '#/home', DESK], ['tasks-big', '?demo=big', '#/tasks', DESK], ['memory-big', '?demo=big', '#/memory', DESK], ['routines-big', '?demo=big', '#/routines', DESK],
@@ -116,6 +121,33 @@ async function liveFlow(page, tag, vp, theme) {
   await blocks.last().locator('.call-row-h').click()
   await page.waitForTimeout(400)
   await page.evaluate(() => { const el = document.querySelectorAll('.call-row'); el[0]?.scrollIntoView({ block: 'start' }) })
+  await page.waitForTimeout(200)
+}
+
+async function sendToFlow(page, tag, vp, theme) {
+  // A message of his of our own, so the thread ends in an answered one whatever the demo holds.
+  await page.evaluate(async () => { await window.__previewAgent.chat.send('Compare three phone plans under R400 and put them in a table.', [{ path: '/home/you/plans.pdf', name: 'plans.pdf', mime: 'application/pdf', size: 48200 }]) })
+  const button = page.locator('.send-to-btn')
+  await button.waitFor({ timeout: 20000 })
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: path.join(outDir, `send-to-button-${vp.w}-${theme}.png`) })
+  // Nothing was sent on yet, so the button opens the list.
+  await button.click()
+  const dialog = page.getByRole('dialog', { name: 'Send to another chat' })
+  await dialog.waitFor()
+  await page.waitForTimeout(500)
+  await page.screenshot({ path: path.join(outDir, `send-to-picker-${vp.w}-${theme}.png`) })
+  const first = dialog.locator('.send-to-pick').first()
+  const name = await first.locator('b').innerText()
+  await first.dblclick()
+  await page.locator('.send-to-line.open', { hasText: `Sent to ${name}` }).waitFor({ timeout: 5000 })
+  if ((await page.locator('.send-to-line').count()) !== 1) throw new Error('a double click sent it twice')
+  await page.locator('.u-row').last().hover()
+  await page.waitForTimeout(300)
+}
+
+async function sendToSettingFlow(page) {
+  await page.getByLabel('Send button under your last message').evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await page.waitForTimeout(200)
 }
 

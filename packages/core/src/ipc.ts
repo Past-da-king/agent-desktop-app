@@ -335,6 +335,11 @@ export interface Settings {
    * the conversation shows one quiet line with how many there are.
    */
   showBackgroundMessages: boolean
+  /**
+   * The one-tap 'Send to ...' button under his newest message (31 Dec 2026): 'last' the chat he sent to last, 'main'
+   * the main chat, a project id for one project, 'off' for no button. Nothing is sent until he presses it.
+   */
+  sendButtonTo: string
 }
 
 /** The node row's `cap` for "no limit": older brains read cap <= 0 as "takes no work", so no limit is a big number. */
@@ -421,6 +426,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showMeSkipHotkey: 'CommandOrControl+Alt+Right',
   showMeDoneHotkey: 'CommandOrControl+Alt+Down',
   showBackgroundMessages: false,
+  sendButtonTo: 'last',
 }
 
 export interface ModelOption {
@@ -1121,6 +1127,8 @@ export interface TurnLeaseRow extends RowBase {
   startedAt: number
   /** What the turn was started with, so a resume can name the task. */
   prompt: string
+  /** Set as it ends: it answered a message he sent on from another chat, so his phone is told straight away. */
+  tellHim?: boolean
 }
 
 /**
@@ -1216,6 +1224,25 @@ export interface ListWhere {
   all?: boolean
   /** Only rows whose `text` holds something besides white space (chat_read numbers messages inside the database). */
   withText?: boolean
+}
+
+/** A message with its own id (AgentApi chat.sendOnce): sent again with the same id it still lands once. */
+export interface ChatSendOnceInput {
+  /** 8 to 64 letters, digits, - or _. The message is kept as `send-<sendId>`. */
+  sendId: string
+  sentAt: number
+  /** He is here and waiting for it now: an old frame is not held back. */
+  fresh?: boolean
+  text: string
+  /** MAIN_CHAT when left out. */
+  chat?: string
+  attachments?: Attachment[]
+}
+
+export interface ChatSendOnceResult {
+  accepted: boolean
+  duplicate?: boolean
+  stale?: boolean
 }
 
 /** How one message goes (AgentApi chat.send). */
@@ -2243,6 +2270,11 @@ export interface AgentApi {
      * chat; the project's answer comes back there as another card (main/runtime/mentions.ts).
      */
     send(text: string, attachments?: Attachment[], chat?: string, options?: ChatSendOptions): Promise<void>
+    /**
+     * The same as `send`, answered as soon as the message is kept instead of when the whole turn has ended, and safe to
+     * repeat with the same id. The window uses it for 'Send to another chat' (his own click; no agent tool reaches it).
+     */
+    sendOnce(input: ChatSendOnceInput): Promise<ChatSendOnceResult>
     /** Stops that chat's run (MAIN_CHAT when left out). */
     stop(chat?: string): Promise<void>
     /** One chat's run and cards; with no chat, whether any chat is running and every waiting card. */

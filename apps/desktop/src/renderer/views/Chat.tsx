@@ -9,6 +9,7 @@ import { Fragment, Suspense, createContext, lazy, memo, useCallback, useContext,
 import { agent, chat } from '../bridge'
 import { cardFailText, openCards } from '../lib/cards'
 import { attachmentsFromMeta, isImageFile } from '../lib/files'
+import { buttonRow } from '../lib/send-to'
 import { backgroundLineAfter, backgroundLineLabel, chatIsIdle, mergeRows, pairSelector, shownStepStatus, splitThreadRows } from '../lib/chat-rows'
 import { showWaitingCard } from '../lib/needs-you'
 import { countNewMessages, newBelowLabel } from '../lib/new-below'
@@ -61,6 +62,7 @@ import { ChatDivider, EarlierChats } from './ChatDivider'
 import { THREAD_STEP, THREAD_WINDOW, visibleThread, windowThread } from '../lib/chat-memory'
 import { Composer, type ComposerHandle } from './Composer'
 import { useThumbnail } from './AttachmentChip'
+import { SendToActions, SendToFooter, SendToProvider } from './SendTo'
 
 const CallSheet = lazy(() => import('../voice/CallSheet').then((m) => ({ default: m.CallSheet })))
 
@@ -591,6 +593,7 @@ function MessageActions({ item, align }: { item: ChatItem; align: 'start' | 'end
         <span>{branching ? 'Branching' : 'Branch from here'}</span>
       </button>
       ) : null}
+      {item.kind === 'user' ? <SendToActions item={item} /> : null}
     </div>
   )
 }
@@ -647,6 +650,7 @@ function UserRow({ item }: { item: ChatItem }): JSX.Element {
           </button>
         </div>
       ) : null}
+      <SendToFooter item={item} />
       <MessageActions item={item} align="end" />
     </div>
   )
@@ -918,6 +922,8 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
     const at = segments.findIndex((segment) => segment.kind === 'item' && segment.item.id === lineAfter)
     return at === -1 ? segments.length : at + 1
   }, [backgroundLine, segments, lineAfter])
+  // The one-click 'Send to ...' button sits under his newest message once it is answered (lib/send-to.ts).
+  const sendButtonAt = useMemo(() => buttonRow(threadRows, running), [threadRows, running])
   /**
    * The one quiet line where the background rows were left out. Small and muted, never a feed, no badge: it says how
    * many there are and opens them in their own place (muted) when he taps. Once open it closes the same way.
@@ -1159,6 +1165,7 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
           </div>
         ) : (
           <Branchable.Provider value={project !== null}>
+          <SendToProvider chat={openChat} buttonAt={sendButtonAt}>
           <div className="thread-in">
             <EarlierRows
               above={shown.above}
@@ -1196,6 +1203,7 @@ export function Chat({ dock }: { dock?: { below: boolean; fold: () => void } } =
               </div>
             ) : null}
           </div>
+          </SendToProvider>
           </Branchable.Provider>
         )}
       </div>

@@ -68,6 +68,11 @@ export function recordHandlers<T extends IpcRecorderTarget>(ipc: T, registry: Ha
   })
 }
 
+/** Did the app call this handler for an agent (tools/app-actions.ts AGENT_EVENT)? */
+export function isAgentEvent(event: unknown): boolean {
+  return typeof event === 'object' && event !== null && (event as { agent?: unknown }).agent === true
+}
+
 /** The calling device when a handler runs for a wire call, else null (the window on this computer). */
 export function wireOf(event: unknown): WireEvent['wire'] | null {
   if (typeof event !== 'object' || event === null) return null
