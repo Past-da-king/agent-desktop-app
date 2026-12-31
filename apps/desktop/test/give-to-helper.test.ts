@@ -16,7 +16,7 @@ import { Store } from '../src/main/db'
 import { startReplyWake, REPLY_WAKE_EVENT, REPLY_WAKE_LIST } from '../src/main/devices/reply-wake'
 import { roleMayCall } from '../src/main/devices/rpc-policy'
 import { watchReplies } from '../src/main/runtime/reply-alerts'
-import { HelperManager, type HelperManagerDeps } from '../src/main/runtime/helpers'
+import { HelperManager, labelFromHisWords, type HelperManagerDeps } from '../src/main/runtime/helpers'
 import { requestFor } from '../src/main/runtime/request-source'
 import { APP_ACTION_POLICY } from '../src/main/tools/app-actions'
 import { RPC_ALLOWED } from '../src/shared/rpc-methods'
@@ -413,5 +413,15 @@ describe('he is told', () => {
     expect(alerts).toEqual([{ chat: 'cproject0001', body: 'The answer.', from: 'Do it' }])
     // A phone that was away asks for what it missed.
     expect(await list!('phone', [0])).toMatchObject({ replies: [{ chat: 'cproject0001', text: 'The answer.' }] })
+  })
+})
+
+describe('the name of a given helper', () => {
+  it('is his own first line in whole words', () => {
+    expect(labelFromHisWords('Check the totals in this file.')).toBe('Check the totals in this file')
+    expect(labelFromHisWords('  Three lakes please,\nand their depth')).toBe('Three lakes please')
+    expect(labelFromHisWords('Compare three phone plans, with the price and the data of each one')).toBe('Compare three phone plans, with the price and…')
+    expect(labelFromHisWords('x'.repeat(90))).toBe(`${'x'.repeat(47)}…`)
+    expect(labelFromHisWords('   ')).toBe('Helper')
   })
 })

@@ -987,7 +987,7 @@ export class HelperManager implements HelperHost {
     const projectProfile = start.chat === MAIN_CHAT ? '' : await this.projectProfileOf(start.chat)
     const folder = start.chat === MAIN_CHAT ? '' : projectFolderOf(await this.store.list('project').catch(() => []), start.chat)
     const id = await this.launch({
-      label: labelFromBrief(start.source.text.trim() === '' ? start.brief : start.source.text).slice(0, 40),
+      label: labelFromHisWords(start.source.text.trim() === '' ? start.brief : start.source.text),
       brief: start.brief,
       use: { pick: start.pick, model: brain.model, name: rosterName(this.settings.get(), start.pick) },
       profile: (projectProfile === '' ? null : this.profiles?.find(projectProfile)) ?? this.generalProfile(),
@@ -3726,6 +3726,15 @@ export function pinnedDevice(device: string | undefined): boolean {
 function labelFromBrief(brief: string): string {
   const first = brief.trim().split(/\s+/).slice(0, 4).join(' ')
   return first === '' ? 'Helper' : first
+}
+
+/** A given helper is named by his own first line: whole words, never cut in the middle of one. */
+export function labelFromHisWords(text: string): string {
+  const line = (text.trim().split('\n')[0] ?? '').trim().replace(/\s+/g, ' ')
+  if (line === '') return 'Helper'
+  if (line.length <= 48) return line.replace(/[\s,;:.]+$/, '') || line
+  const space = line.lastIndexOf(' ', 47)
+  return `${line.slice(0, space > 0 ? space : 47).replace(/[\s,;:.]+$/, '')}…`
 }
 
 function summarise(result: string, state: HelperState): string {
