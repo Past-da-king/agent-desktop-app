@@ -1775,7 +1775,10 @@ function yieldNow(): Promise<void> {
 /** A chat row's chat ('main' when untagged), read from its payload. */
 /** Old or malformed role fields carry no grant and must not break device lists. */
 function devicePayload(payload: Record<string, unknown>): Record<string, unknown> {
-  return { ...payload, roles: cleanRoles(payload['roles']), urls: Array.isArray(payload['urls']) ? payload['urls'].filter((url): url is string => typeof url === 'string') : [] }
+  const supplied = Array.isArray(payload['roles']) ? payload['roles'] : []
+  const roles = cleanRoles(supplied).sort((a, b) => supplied.indexOf(a) - supplied.indexOf(b))
+  const urls = Array.isArray(payload['urls']) ? payload['urls'].filter((url): url is string => typeof url === 'string') : []
+  return { ...payload, roles, urls }
 }
 
 function chatOfPayload(payload: Record<string, unknown>): string {
