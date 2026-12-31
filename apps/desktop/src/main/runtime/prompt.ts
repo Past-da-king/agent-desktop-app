@@ -597,7 +597,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     lines.push(
       'If you truly need the user, post the question or the approval and the routine ends there. Do not wait for an answer.',
     )
-    lines.push('Use notify_user only when the result is worth interrupting them for.')
+    lines.push('If the routine calls for a result in the main chat, use message_user to pass it to the main agent. Your final summary stays on the routine card. Use notify_user only when the result is worth interrupting them for.')
   }
 
   if (input.role === 'helper') {

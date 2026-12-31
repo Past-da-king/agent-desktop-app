@@ -8,6 +8,74 @@ const { query } = vi.hoisted(() => ({ query: vi.fn() }))
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query }))
 
 describe('Claude streamed mail', () => {
+  it.each(['Another helper finished', 'A new question from the person'])(
+    'settles a completed reply before Claude reads %s',
+    async (joined) => {
+      const notes = [{ id: 'joined', text: joined }]
+      const order: string[] = []
+      query.mockImplementation(({ prompt }: { prompt: AsyncGenerator<SDKUserMessage> }) => (async function* () {
+        await prompt.next()
+        const next = (await prompt.next()).value as SDKUserMessage
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'The build is ready.' }] } }
+        yield { type: 'result', subtype: 'success', result: 'The build is ready.' }
+        yield { type: 'user', isReplay: true, uuid: next.uuid, message: { content: joined } }
+        yield { type: 'result', subtype: 'success', result: 'QUIET' }
+      })())
+      await runCliTurn({
+        cli: 'claude', program: null, system: '', prompt: 'Build finished', images: [],
+        sessionId: null, mcp: { url: 'http://127.0.0.1:1', token: '' }, workDir: '.',
+        signal: new AbortController().signal,
+        onEvent: async (event) => { if (event.type === 'said') order.push(event.text) },
+        onTurnCompleted: async () => { order.push('completed') },
+        messages: {
+          take: () => notes.splice(0), waiting: () => notes.length > 0, hold: () => false,
+          read: async () => { order.push('joined') }, putBack: () => undefined, bell: new NoteBell(),
+        },
+      })
+      expect(order).toEqual(['The build is ready.', 'completed', 'joined', 'QUIET', 'completed'])
+    },
+  )
+
+  it('uses the result audience before rendering, and renders each completed answer once', async () => {
+    const notes = [{ id: 'joined', text: 'Joined question' }]
+    const events: string[] = []
+    query.mockImplementation(({ prompt }: { prompt: AsyncGenerator<SDKUserMessage> }) => (async function* () {
+      await prompt.next()
+      const joined = (await prompt.next()).value as SDKUserMessage
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: 'One.' }, { type: 'text', text: 'Two.' }] } }
+      yield { type: 'result', subtype: 'success', result: 'One. Two.' }
+      yield { type: 'result', subtype: 'success', result: 'One. Two.', user_message_uuid: joined.uuid }
+    })())
+    await runCliTurn({
+      cli: 'claude', program: null, system: '', prompt: 'Start', images: [],
+      sessionId: null, mcp: { url: 'http://127.0.0.1:1', token: '' }, workDir: '.',
+      signal: new AbortController().signal,
+      onEvent: async (event) => { if (event.type === 'said') events.push(event.text) },
+      onTurnCompleted: async () => { events.push('complete') },
+      messages: {
+        take: () => notes.splice(0), waiting: () => notes.length > 0, hold: () => false,
+        read: async () => { events.push('ack') }, putBack: () => undefined, bell: new NoteBell(),
+      },
+    })
+    expect(events).toEqual(['One. Two.', 'complete', 'ack', 'One. Two.', 'complete'])
+  })
+
+  it('retains the last answer when the SDK closes cleanly without a result event', async () => {
+    const events: string[] = []
+    query.mockImplementation(() => (async function* () {
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Internal draft.' }] } }
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Final answer.' }] } }
+    })())
+    await runCliTurn({
+      cli: 'claude', program: null, system: '', prompt: 'Start', images: [],
+      sessionId: null, mcp: { url: 'http://127.0.0.1:1', token: '' }, workDir: '.',
+      signal: new AbortController().signal,
+      onEvent: async (event) => { if (event.type === 'said') events.push(event.text) },
+      onTurnCompleted: async () => { events.push('complete') },
+    })
+    expect(events).toEqual(['Final answer.', 'complete'])
+  })
+
   it.each([
     { kind: 'combined replay', unread: false },
     { kind: 'result IDs', unread: false },

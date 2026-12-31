@@ -214,6 +214,26 @@ describe('a background turn\'s final words reach him (8 Dec 2026)', () => {
     expect(replies).toEqual(['The new build is ready.', 'Here is the other answer.'])
   })
 
+  it('does not promote background draft text when a foreground input joins between API tool steps', async () => {
+    let entered = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const { runner, store } = await rig((_body, index) => index === 0
+      ? { text: 'Internal draft', toolCalls: [{ name: 'hold', input: {} }] }
+      : { text: '' }, () => [{
+        spec: { name: 'hold', description: 'Wait.', schema: schema([], {}) },
+        run: async () => { entered = true; await gate; return 'Done' },
+      }])
+    await runner.deliver('Background input', MAIN_CHAT, undefined, 'background')
+    await waitFor(() => entered)
+    await runner.send('A foreground input')
+    release()
+    await idle(runner, MAIN_CHAT)
+    const rows = splitThreadRows(await store.list('chat_item'), MAIN_CHAT)
+    expect(rows.foreground.map((row) => row.text)).not.toContain('Internal draft')
+    expect(rows.background.map((row) => row.text)).toContain('Internal draft')
+  })
+
   it('QUIET writes nothing and rings nothing', async () => {
     const { store, runner, replies } = await rig(() => ({ text: 'Quiet.' }))
     await runner.deliver('[Helper #h2 "Inbox" finished] Nothing new.')

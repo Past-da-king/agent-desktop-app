@@ -333,6 +333,8 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
   let sessionId = turn.sessionId
   let lastSaid = ''
   let finalText = ''
+  const pendingText: string[] = []
+  let assistantText = ''
   let failure: string | undefined
   const pending = new Map<string, { name: string; input: JsonObject }>()
 
@@ -435,12 +437,15 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
       if (m['type'] === 'assistant' || m['type'] === 'user') {
         const message = m['message'] as { content?: unknown } | undefined
         const blocks = Array.isArray(message?.content) ? (message?.content as Array<Record<string, unknown>>) : []
+        if (m['type'] === 'assistant' && turn.onTurnCompleted !== undefined) pendingText.length = 0
         for (const block of blocks) {
           if (m['type'] === 'assistant' && block['type'] === 'text') {
             const text = String(block['text'] ?? '').trim()
             if (text !== '') {
+              assistantText = text
               lastSaid = text
-              await turn.onEvent({ type: 'said', text })
+              if (turn.onTurnCompleted === undefined) await turn.onEvent({ type: 'said', text })
+              else pendingText.push(text)
             }
           } else if (m['type'] === 'assistant' && block['type'] === 'tool_use') {
             const name = String(block['name'] ?? '')
@@ -470,11 +475,24 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
           const errors = Array.isArray(m['errors']) ? (m['errors'] as unknown[]).map(String).join('\n') : ''
           failure = finalText || errors || String(m['subtype'] ?? 'error')
         }
-        // Successful results can identify the inputs even if Claude omitted their replay.
-        if (failure === undefined) {
+        // A streaming session can finish several turns. Settle this reply before replaying another input.
+        if (failure === undefined && !turn.signal.aborted) {
           const ids = Array.isArray(m['user_message_uuids']) ? m['user_message_uuids'] : [m['user_message_uuid']]
           await acknowledge(ids.filter((id): id is string => typeof id === 'string'))
+          const text = finalText.trim()
+          if (turn.onTurnCompleted !== undefined) {
+            // A result can be the first acknowledgement of joined messages. Apply their audience before displaying
+            // this reply, and use the result as its one canonical copy when the engine provides it.
+            const reply = text || pendingText.join('\n\n')
+            if (reply !== '') await turn.onEvent({ type: 'said', text: reply })
+            await turn.onTurnCompleted()
+          } else if (text !== '' && text !== assistantText) {
+            await turn.onEvent({ type: 'said', text })
+          }
+          if (text !== '') lastSaid = text
         }
+        pendingText.length = 0
+        assistantText = ''
         // A message the engine has not taken yet starts its next turn, in this same run. Nothing left: the input
         // closes and the engine ends. One that arrives after this is the helper manager's (its next run).
         if (failure !== undefined || (withEngine.length === 0 && mail?.waiting() !== true)) closeInput()
@@ -497,7 +515,10 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
 
   if (turn.signal.aborted) return { sessionId, text: lastSaid }
   if (failure !== undefined) return { sessionId, text: lastSaid, error: explainCliFailure('claude', failure) }
-  if (finalText.trim() !== '' && finalText.trim() !== lastSaid) await turn.onEvent({ type: 'said', text: finalText.trim() })
+  if (turn.onTurnCompleted !== undefined && pendingText.length > 0) {
+    await turn.onEvent({ type: 'said', text: pendingText.join('\n\n') })
+    await turn.onTurnCompleted()
+  }
   return { sessionId, text: finalText || lastSaid }
 }
 
@@ -539,6 +560,8 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
       else turn.signal.addEventListener('abort', stop, { once: true })
       const inFlight = new Set<string>()
       let pausing = false
+      let saidThisTurn = false
+      let settled = false
       let timer: ReturnType<typeof setTimeout> | null = null
       const pauseWhenSafe = (): void => {
         if (mail === undefined || pausing || timer !== null) return
@@ -566,10 +589,13 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
           }
           // The model answered in a turn that started with the message: it read it.
           if (sending.length > 0 && (e['type'] === 'turn.completed' || (type !== '' && type !== 'error'))) {
-            mail?.read(sending.map((note) => note.id))
+            await mail?.read(sending.map((note) => note.id))
             sending = []
           }
-          if (e['type'] === 'turn.completed' && failure === undefined) await turn.onTurnCompleted?.()
+          if (e['type'] === 'turn.completed' && failure === undefined) {
+            settled = true
+            await turn.onTurnCompleted?.()
+          }
           if (e['type'] === 'thread.started' && typeof e['thread_id'] === 'string') {
             sessionNamed(turn, sessionId, e['thread_id'])
             sessionId = e['thread_id']
@@ -578,6 +604,7 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
           else if (e['type'] === 'item.completed' && item['type'] === 'agent_message') {
             const said = String(item['text'] ?? '').trim()
             if (said !== '') {
+              saidThisTurn = true
               lastSaid = said
               await turn.onEvent({ type: 'said', text: said })
             }
@@ -636,6 +663,7 @@ async function runCodex(turn: CliTurn): Promise<CliResult> {
       }
       if (turn.signal.aborted) return { sessionId, text: lastSaid }
       if (!pausing || sessionId === null || mail === undefined) break
+      if (saidThisTurn && !settled && failure === undefined) await turn.onTurnCompleted?.()
       failure = undefined
       sending = mail.take()
       if (sending.length === 0) break

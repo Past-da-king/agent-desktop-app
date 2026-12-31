@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { DEFAULT_SETTINGS, providerFor, type Settings, type TriggerRow } from '@agent/core'
+import { DEFAULT_SETTINGS, MAIN_CHAT, providerFor, type Settings, type TriggerRow } from '@agent/core'
 
 import { startFakeAi, type FakeAi } from '../../../packages/core/test/fake-ai'
 import { waitFor } from '../../../packages/core/test/helpers'
@@ -70,6 +70,31 @@ function routine(overrides: Partial<TriggerRow> = {}): TriggerRow {
 }
 
 describe('Runner routines', () => {
+  it('relays an explicitly requested result through the main agent and keeps routine summaries private', async () => {
+    fake = await startFakeAi((body) => {
+      const request = JSON.stringify(body)
+      if (request.includes('Prepare a report') && !request.includes('Passed to the main agent')) return {
+        toolCalls: [
+          { name: 'message_user', input: { text: 'QUIET' } },
+          { name: 'message_user', input: { text: 'Ready for your review' } },
+          { name: 'message_user', input: { text: 'Ready for your review' } },
+        ],
+      }
+      if (!request.includes('Prepare a report') && request.includes('Ready for your review')) return { text: 'The report is ready for your review.' }
+      return { text: 'Internal summary.' }
+    })
+    const { runner, store: database } = makeRunner()
+    await runner.runRoutine(routine({ prompt: 'Prepare a report.' }))
+    await runner.runRoutine(routine({ id: 'quiet', prompt: 'Record an internal check.' }))
+    await waitFor(async () => (await database.list('chat_item')).some((row) =>
+      row.kind === 'agent' && JSON.parse(row.meta).visibility === 'foreground',
+    ))
+    await waitFor(() => !runner.state(MAIN_CHAT).running)
+    const rows = await database.list('chat_item')
+    expect(rows.filter((row) => row.kind === 'user').map((row) => JSON.parse(row.meta).visibility)).toEqual(['background'])
+    expect(rows.filter((row) => row.kind === 'agent').map((row) => row.text)).toEqual(['The report is ready for your review.'])
+  })
+
   it('runs two different routines side by side, each with its own card and result', async () => {
     // A slow routine must never be the reason another one is skipped (1 Dec 2026).
     fake = await startFakeAi(async (_body, index) => {
