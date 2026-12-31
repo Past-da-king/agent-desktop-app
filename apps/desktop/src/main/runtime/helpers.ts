@@ -1,4 +1,6 @@
 import { requestById, requestFor } from './request-source'
+import { GiveDesk, type GiveCall, type GivenStart } from './give'
+import { isGiven, type HelperAnswer } from '../../shared/give'
 import { leftBehindLine } from './left-behind'
 import type { ApprovalOrigin } from '@agent/core'
 import type { ActsForMe } from './acts-for-me'
@@ -15,6 +17,7 @@ import { needsHim, isRoutedPending } from '../../shared/card-state'
  * integer, because every row in this app is identified by a cid.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 
 import {
   AgentLoop,
@@ -23,6 +26,7 @@ import {
   MAIN_CHAT,
   PROVIDERS,
   accountById,
+  accountsOf,
   catalogueKey,
   failoverIds,
   findRosterEntry,
@@ -44,6 +48,8 @@ import {
   type Tool,
   type ToolContext,
   type AiPick,
+  type GiveChoices,
+  type GiveResult,
 } from '@agent/core'
 
 import { siteFromCall, siteOf, stuckPhrase, urlFromResult, type ToolInFlight } from './stuck-tool'
@@ -129,7 +135,7 @@ export interface HelperOrigin {
 }
 
 /** Who a message sent to a running helper is from: the helper is told, in the message's mark. */
-export type SteerFrom = 'creator' | 'helper' | 'device' | 'desk'
+export type SteerFrom = 'creator' | 'helper' | 'device' | 'desk' | 'person'
 
 export interface SteerOptions {
   from?: SteerFrom
@@ -169,6 +175,8 @@ export interface HelperHost {
   /** `by`: who stopped it, in plain words, for the notice its creator gets ("the person, from its card"). */
   stop(id: string, by?: string): Promise<boolean>
   stopAll(by?: string): Promise<number>
+  /** "Give to a helper" (runtime/give.ts): his models, his tap, his reply and his default. Never reached by a tool. */
+  readonly his?: Pick<GiveDesk, 'choices' | 'give' | 'reply' | 'setDefault'>
   live(): HelperLive[]
   /** A helper's question or approval card, answered by the person. False when it was not ours. */
   answer?(itemId: string, answer: string, by?: string): Promise<boolean>
@@ -281,6 +289,12 @@ export interface HelperManagerDeps {
   offload?: OffloadLink
   /** Auto-commit and push of a run's work in a git repo (Settings > Git; git/hook.ts). */
   git?: RunGitHookLike | null
+  /** The files on a message he gave to a helper may be opened without asking, as when he sent them. */
+  allowFiles?: (paths: string[]) => void
+  /** What a helper he started himself has on top of the worker tools: the ones that hand him a file (send_file). */
+  hisTools?: () => Tool[]
+  /** How long a give or a reply waits for a caller that is going away (tests shorten it). */
+  giveSettleMs?: number
 }
 
 /** The part of git/hook.ts RunGitHook a run needs. */
@@ -316,6 +330,8 @@ interface HelperRun {
   pick: AiPick
   /** Pictures for its first message. */
   images?: string[]
+  /** He started it himself from a message of his: it answers him in the chat, and no agent is told (runtime/give.ts). */
+  his?: boolean
   /** A routine's desk (workers/router.ts): it may hand work out itself, and a QUIET result is not passed on. */
   desk?: boolean
   /** Its tools when they differ from the worker toolset (a desk adds delegate). */
@@ -453,6 +469,8 @@ interface EndInput {
   restart?: boolean
   /** Cut off by a restart, and its lease sends it back to work by itself: the notice says so. */
   resuming?: boolean
+  /** How it reads to him, when he started it himself and its own words are not the message (a limit, another brain). */
+  hisText?: string
   /** Its card gets its end state but nobody is woken: a retry after a limit that failed again, or a desk its router paces. */
   silent?: boolean
 }
@@ -600,6 +618,10 @@ const MAX_RESULT_CHARS = 12_000
 const MAX_META_RESULT_CHARS = 6_000
 
 export class HelperManager implements HelperHost {
+  /** "Give to a helper": he starts one from his own message, and it answers him (runtime/give.ts). */
+  readonly his: GiveDesk
+  private readonly hisExtra: () => Tool[]
+  private hisToolset: Tool[] | null = null
   private readonly acts: ActsForMe | undefined
   hasCardWaiter(id: string): boolean { return this.askWaiters.has(id) || this.decisionWaiters.has(id) }
 
@@ -743,6 +765,17 @@ export class HelperManager implements HelperHost {
     this.queueLimitMs = deps.queueLimitMs ?? QUEUE_LIMIT_MS
     this.sweepEveryMs = deps.sweepEveryMs ?? 0
     this.steerWaitMs = deps.steerWaitMs ?? STEER_WAIT_MS
+    this.hisExtra = deps.hisTools ?? (() => [])
+    this.his = new GiveDesk({
+      store: this.store,
+      brains: () => this.brainDeps(),
+      signedIn: async (settings) => this.cli?.signedInAccounts(accountsOf(settings)) ?? null,
+      startGiven: (start) => this.startGiven(start),
+      tellGiven: (id, text, replyId) => this.tellGiven(id, text, replyId),
+      now: () => this.now(),
+      ...(deps.allowFiles === undefined ? {} : { allowFiles: deps.allowFiles }),
+      ...(deps.giveSettleMs === undefined ? {} : { settleMs: deps.giveSettleMs }),
+    })
   }
 
   /**
@@ -849,53 +882,19 @@ export class HelperManager implements HelperHost {
       const label = (task.label.trim() || labelFromBrief(given.brief)).slice(0, 40)
       const profile = chosen[index] ?? this.generalProfile()
       const use = picked[index]!
-      const link = this.link()
-      // A helper of a project that works in a folder on this computer needs this computer, like the project chat itself.
-      const placed =
-        link === null
-          ? null
-          : await link.place({ text: `${label}\n${task.brief}`, account: use.pick.account, ...(task.device === undefined ? {} : { device: task.device }), ...(projectFolder === '' ? {} : { localFolder: true }), busy: this.localBusy() })
-      // Placed on another brain: it carries this computer's choice for commands and files, which the person made here.
-      const where =
-        link === null
-          ? {}
-          : {
-              placedBy: link.selfId(),
-              runOn: placed?.device ?? link.selfId(),
-              ...(placed?.device ? { runsOnName: placed.name, placerShell: settings.shell } : {}),
-              // A device named on purpose, or a project folder on this computer: it stays there for good, through
-              // restarts and lease failover (runtime/turns.ts), and waits for that device rather than run elsewhere.
-              ...(pinnedDevice(task.device) || projectFolder !== '' ? { pinned: true } : {}),
-            }
-      const token = this.freshToken()
       const request = origin.requestId === undefined ? await requestFor(this.store, chat, origin.helper ?? '') : await requestById(this.store, origin.requestId)
-      const parent = origin.helper === undefined || origin.helper === '' ? {} : { parentHelper: origin.helper }
-      const id = await this.createHelperRow(label, task.brief, use.model, batch, profile, chat, { pick: use.pick, modelName: use.name, runToken: token, ...(request === null ? {} : { requestId: request.id }), ...parent, ...where })
-      if (link !== null && placed !== null && placed.device !== null) {
-        this.remote.set(id, { id, label, brief: task.brief, chat, profile: profile.name, startedAt: this.now(), device: placed.device, sentAt: this.now(), pick: use.pick, profileId: profile.id, model: use.model })
-        if (batch !== null) this.batchOf.set(id, batch)
-        await link.send(placed.device, 'start', id)
-        started.push({ id, label })
-        continue
-      }
-      this.runs.set(id, {
-        chat,
-        pick: use.pick,
-        id,
+      const id = await this.launch({
         label,
-        profileId: profile.id,
         brief: task.brief,
-        model: use.model,
-        pushes: 0,
-        startedAt: this.now(),
-        controller: null,
-        initialHistory: null,
-        token,
-        lastStepAt: this.now(),
-        ...parent,
+        use,
+        profile,
+        chat,
+        batch,
+        ...(task.device === undefined ? {} : { device: task.device }),
+        stay: projectFolder !== '',
+        parentHelper: origin.helper ?? '',
+        requestId: request?.id ?? '',
       })
-      if (batch !== null) this.batchOf.set(id, batch)
-      this.queue.push(id)
       started.push({ id, label })
     }
 
@@ -911,6 +910,136 @@ export class HelperManager implements HelperHost {
         : 'their results will arrive TOGETHER as one message once all are done. ') +
       'Tell the user in one short line what you set going, then end your turn. Do not wait or poll.'
     )
+  }
+
+  /** One helper's card and its run: here, or on another of his brains that has room. */
+  private async launch(job: {
+    label: string
+    brief: string
+    use: { pick: AiPick; model: string; name: string }
+    profile: AgentProfileInfo
+    chat: string
+    batch?: string | null
+    device?: string
+    /** It needs this computer: a project's folder, or files that are here. */
+    stay: boolean
+    parentHelper?: string
+    requestId: string
+    /** He started it himself: the id of his card and message, and his pictures. */
+    given?: { id: string; source: string; images: string[] }
+  }): Promise<string> {
+    const { label, brief, use, profile, chat, given } = job
+    const batch = job.batch ?? null
+    const link = this.link()
+    // A helper of a project that works in a folder on this computer needs this computer, like the project chat itself.
+    const placed =
+      link === null
+        ? null
+        : await link.place({ text: `${label}\n${brief}`, account: use.pick.account, ...(job.device === undefined ? {} : { device: job.device }), ...(job.stay ? { localFolder: true } : {}), busy: this.localBusy() })
+    // Placed on another brain: it carries this computer's choice for commands and files, which the person made here.
+    const where =
+      link === null
+        ? {}
+        : {
+            placedBy: link.selfId(),
+            runOn: placed?.device ?? link.selfId(),
+            ...(placed?.device ? { runsOnName: placed.name, placerShell: this.settings.get().shell } : {}),
+            // A device named on purpose, or a project folder on this computer: it stays there for good, through
+            // restarts and lease failover (runtime/turns.ts), and waits for that device rather than run elsewhere.
+            ...(pinnedDevice(job.device) || job.stay ? { pinned: true } : {}),
+          }
+    const token = this.freshToken()
+    const parent = job.parentHelper === undefined || job.parentHelper === '' ? {} : { parentHelper: job.parentHelper }
+    const his = given === undefined ? {} : { given: given.source, ...(given.images.length === 0 ? {} : { images: given.images }) }
+    const id = await this.createHelperRow(label, brief, use.model, batch, profile, chat, { pick: use.pick, modelName: use.name, runToken: token, ...(job.requestId === '' ? {} : { requestId: job.requestId }), ...parent, ...where, ...his }, given?.id)
+    if (batch !== null) this.batchOf.set(id, batch)
+    if (link !== null && placed !== null && placed.device !== null) {
+      this.remote.set(id, { id, label, brief, chat, profile: profile.name, startedAt: this.now(), device: placed.device, sentAt: this.now(), pick: use.pick, profileId: profile.id, model: use.model })
+      await link.send(placed.device, 'start', id)
+      return id
+    }
+    this.runs.set(id, {
+      chat,
+      pick: use.pick,
+      id,
+      label,
+      profileId: profile.id,
+      brief,
+      model: use.model,
+      pushes: 0,
+      startedAt: this.now(),
+      controller: null,
+      initialHistory: null,
+      token,
+      lastStepAt: this.now(),
+      ...parent,
+      ...(given === undefined ? {} : { ...this.hisRun(), ...(given.images.length === 0 ? {} : { images: given.images }) }),
+    })
+    this.queue.push(id)
+    return id
+  }
+
+  // ---- a helper he starts himself (runtime/give.ts) ----------------------------------------------------------------
+
+  private async startGiven(start: GivenStart): Promise<string> {
+    const brain = brainFor(this.brainDeps(), start.pick)
+    if (!isBrain(brain)) throw new Error(brain.message)
+    const projectProfile = start.chat === MAIN_CHAT ? '' : await this.projectProfileOf(start.chat)
+    const folder = start.chat === MAIN_CHAT ? '' : projectFolderOf(await this.store.list('project').catch(() => []), start.chat)
+    const id = await this.launch({
+      label: labelFromBrief(start.source.text.trim() === '' ? start.brief : start.source.text).slice(0, 40),
+      brief: start.brief,
+      use: { pick: start.pick, model: brain.model, name: rosterName(this.settings.get(), start.pick) },
+      profile: (projectProfile === '' ? null : this.profiles?.find(projectProfile)) ?? this.generalProfile(),
+      chat: start.chat,
+      stay: folder !== '' || start.here,
+      requestId: (await requestById(this.store, start.source.id))?.id ?? '',
+      given: { id: start.id, source: start.source.id, images: start.images },
+    })
+    this.pump()
+    return id
+  }
+
+  private async tellGiven(id: string, text: string, replyId: string): Promise<string> {
+    await this.steer(id, text, { from: 'person', steerId: replyId })
+    const record = await this.steerRecord(id, replyId)
+    return record?.state === 'not_delivered' ? record.reason ?? 'It could not be reached.' : ''
+  }
+
+  /** What marks a run as his: its tools hand him files too, and what it writes goes to him. */
+  private hisRun(): { his: true; tools: Tool[] } {
+    this.hisToolset ??= [...this.workerTools, ...this.hisExtra().filter((tool) => !this.workerTools.some((each) => each.spec.name === tool.spec.name))]
+    return { his: true, tools: this.hisToolset }
+  }
+
+  /**
+   * A helper he started himself writes to him: a row of the chat, from that helper. This never goes through `deliver`,
+   * so no agent gets a turn for it. One row per run for its answer (`key`), whichever brain writes it.
+   */
+  private async tellHim(id: string, state: HelperAnswer['state'], text: string, key = ''): Promise<void> {
+    try {
+      const row = await this.store.get('chat_item', id)
+      if (row === null || text.trim() === '') return
+      const meta = parseMeta(row.meta)
+      const rowId = key === '' ? undefined : `answer-${id}-${key}`
+      if (rowId !== undefined && (await this.store.get('chat_item', rowId)) !== null) return
+      const answer: HelperAnswer = { id, name: stringField(meta['label']) || 'Helper', model: stringField(meta['modelName']), state }
+      const chat = stringField(meta['chat']) || MAIN_CHAT
+      await this.store.upsert('chat_item', { ...(rowId === undefined ? {} : { id: rowId }), kind: 'notice', text: text.trim(), meta: JSON.stringify({ ...chatTag(chat), visibility: 'foreground', helperAnswer: answer }) })
+      this.emit({ type: 'chat_changed', ...chatTag(chat) })
+    } catch {
+      // Its result is on its card as well; a row that cannot be written never takes a helper down.
+    }
+  }
+
+  /** How a run of his that ended reads in the chat, or '' when there is nothing to say (he stopped it himself). */
+  private async hisEnding(input: EndInput, reason: string, said: string): Promise<string> {
+    if (input.hisText !== undefined) return input.hisText
+    if (input.state === 'done') return input.result.trim() === '' ? 'It finished without writing an answer.' : input.result.trim()
+    if (input.state === 'stopped' && /^stopped by the person\b/.test(input.reason)) return ''
+    const had = await this.partialOf(input.id, input.state === 'failed' ? '' : input.result, said)
+    const why = input.state === 'stopped' ? 'It was stopped before it finished.' : `It could not finish: ${reason.trim().replace(/[.]+$/, '')}.`
+    return had === '' ? why : `${why}\n\nWhat it had so far:\n\n${had}`
   }
 
   private bellOf(id: string): NoteBell {
@@ -1111,7 +1240,7 @@ export class HelperManager implements HelperHost {
     const list = texts.map((text, index) => `${index + 1}. ${text}`).join('\n\n')
     // This process never held them: its log starts from the card, so they are marked read once the run has them.
     if (!this.steerLogs.has(id)) this.steerLogs.set(id, steerRecords(parseMeta(row!.meta)))
-    const message = `${note}\n\nMessages the agent that started you sent before you were cut off, which you had not read yet. Read them now and follow them:\n\n${list}`
+    const message = `${note}\n\nMessages ${isGiven(parseMeta(row!.meta)) ? 'the person' : 'the agent that started you'} sent before you were cut off, which you had not read yet. Read them now and follow them:\n\n${list}`
     return this.push(id, message, { steerIds: unread.map((each) => each.id) })
   }
 
@@ -1183,7 +1312,7 @@ export class HelperManager implements HelperHost {
     // One code for the helper's whole life: a resumed engine session keeps the system prompt of its first run, so a new
     // code per run made every push arrive with a code the helper's prompt did not hold (18 Nov 2026).
     const mark = await this.markFor(id)
-    const fresh = { token, mark, lastStepAt: this.now(), ...(parentHelper === '' ? {} : { parentHelper }), ...(options.steerIds === undefined ? {} : { pushSteers: options.steerIds }) }
+    const fresh = { token, mark, lastStepAt: this.now(), ...(parentHelper === '' ? {} : { parentHelper }), ...(options.steerIds === undefined ? {} : { pushSteers: options.steerIds }), ...(isGiven(meta) ? this.hisRun() : {}) }
     const marked = steerFrame(mark, options.from ?? 'creator', message)
     if (brain.kind === 'plan') {
       // Kept, so a session that cannot be continued is rebuilt with every message it was sent (rebuiltBrief).
@@ -2185,12 +2314,12 @@ export class HelperManager implements HelperHost {
     const retry = !away && limitRetryLeft(hit)
     const head = `[Helper #${run.id} "${run.label}" failed: ${reason}`
     if (away) {
-      await this.ended(base)
+      await this.ended({ ...base, hisText: 'The AI is at its limit, so it stopped for now. Reply to send it back later.' })
     } else if (!retry) {
       this.limitHits.delete(run.id)
-      await this.ended({ ...base, note: `${head} It went back to work by itself ${hit - 1} times, with longer waits each time, and the limit had not reset. It is not running now and keeps what it found. Do not push it for at least ${waitWords(wait)}; tell the user if the work still matters.]` })
+      await this.ended({ ...base, note: `${head} It went back to work by itself ${hit - 1} times, with longer waits each time, and the limit had not reset. It is not running now and keeps what it found. Do not push it for at least ${waitWords(wait)}; tell the user if the work still matters.]`, hisText: `The AI limit had not reset after ${hit - 1} tries, so it stopped. It keeps what it found: reply to send it back later.` })
     } else if (hit === 1) {
-      await this.ended({ ...base, note: `${head} It is waiting for the limit to reset and goes back to work by itself in about ${waitWords(wait)} (then at longer waits, a few times), keeping what it found. Do not push it or start it again: its result, or word that it gave up, will come as a message.]` })
+      await this.ended({ ...base, note: `${head} It is waiting for the limit to reset and goes back to work by itself in about ${waitWords(wait)} (then at longer waits, a few times), keeping what it found. Do not push it or start it again: its result, or word that it gave up, will come as a message.]`, hisText: `The AI is at its limit. It carries on by itself in about ${waitWords(wait)}.` })
     } else {
       await this.ended({ ...base, silent: true })
     }
@@ -2281,12 +2410,13 @@ export class HelperManager implements HelperHost {
     const label = run?.label ?? (stringField(meta['label']) || 'Helper')
     const chat = run?.chat ?? (stringField(meta['chat']) || MAIN_CHAT)
     const desk = run?.desk ?? meta['desk'] === true
+    const his = run?.his ?? isGiven(meta)
     const pushes = run?.pushes ?? numberField(meta['pushes'])
     const startedAt = run?.startedAt ?? (numberField(meta['startedAt']) || row?.createdAt || this.now())
     const lastStep = clip(run?.lastStep ?? stringField(meta['summary']), 200)
     // The run is over; whether the job is, is the helper's to say and to show. The brain that ran it judged it already
     // when its result comes from another device (keepRow).
-    const outcome = state === 'done' && input.keepRow !== true ? this.judge(input, desk, (run?.steps ?? 0) > 0 || pushes > 0) : { outcome: '' as const, reason: '' }
+    const outcome = state === 'done' && input.keepRow !== true ? this.judge(input, desk || his, (run?.steps ?? 0) > 0 || pushes > 0) : { outcome: '' as const, reason: '' }
     const reason = [outcome.reason, input.reason].filter((each) => each !== '').join('. ')
     const parentHelper = run?.parentHelper ?? stringField(meta['parentHelper'])
     const endedAt = this.now()
@@ -2330,6 +2460,18 @@ export class HelperManager implements HelperHost {
     if (input.silent === true) return true
     // Cut off and going back by itself: its card says so. Nothing for the main chat until there is an outcome.
     if (input.resuming === true) return true
+
+    // He started it himself: what it has to say is a message from it in the chat, never a turn for an agent.
+    if (his) {
+      const text = await this.hisEnding(input, reason, run?.lastSaid ?? '')
+      if (away !== '') {
+        // The brain he gave it to writes the message (its chat is there), or its own rows bring it.
+        const info = JSON.stringify({ state, reason, run: input.key, his: text })
+        if (link === null) this.awayNotices.push({ to: away, id: input.id, text, info })
+        else await link.send(away, 'result', input.id, { text, info }).catch(() => undefined)
+      } else await this.tellHim(input.id, state, text, input.key)
+      return true
+    }
 
     const written =
       input.note ??
@@ -2509,7 +2651,8 @@ export class HelperManager implements HelperHost {
       const meta = row === null ? {} : parseMeta(row.meta)
       if (row === null || meta['state'] !== 'working' || meta['quietWarned'] === run.token) continue
       await this.updateMeta(run.id, { quietWarned: run.token }).catch(() => undefined)
-      await this.handOver(this.quietNote(run.id, run.label, now - run.lastStepAt, run.lastStep ?? '', stuckPhrase(run.inTool, now, run.site ?? '')), run.chat, run.parentHelper ?? '')
+      if (run.his === true) await this.tellHim(run.id, 'working', quietForHim(now - run.lastStepAt))
+      else await this.handOver(this.quietNote(run.id, run.label, now - run.lastStepAt, run.lastStep ?? '', stuckPhrase(run.inTool, now, run.site ?? '')), run.chat, run.parentHelper ?? '')
       sent += 1
     }
     // Placed on another brain: its steps arrive here as rows, so the last one says how long it has been quiet.
@@ -2545,7 +2688,8 @@ export class HelperManager implements HelperHost {
       if (now - last < limit) continue
       this.noticed.add(key)
       await this.updateMeta(run.id, { quietWarned: token }).catch(() => undefined)
-      await this.handOver(this.quietNote(run.id, run.label, now - last, what, stuckPhrase(running, now)), run.chat)
+      if (isGiven(meta)) await this.tellHim(run.id, 'working', quietForHim(now - last))
+      else await this.handOver(this.quietNote(run.id, run.label, now - last, what, stuckPhrase(running, now)), run.chat)
       sent += 1
     }
     return sent
@@ -2599,11 +2743,13 @@ export class HelperManager implements HelperHost {
         let state: HelperState = 'done'
         let reason = ''
         let key = ''
+        let hisText: string | undefined
         try {
-          const info = JSON.parse(msg.info) as { state?: unknown; reason?: unknown; run?: unknown }
+          const info = JSON.parse(msg.info) as { state?: unknown; reason?: unknown; run?: unknown; his?: unknown }
           if (info.state === 'failed' || info.state === 'stopped' || info.state === 'done') state = info.state
           reason = stringField(info.reason)
           key = stringField(info.run)
+          if (typeof info.his === 'string') hisText = info.his
         } catch {
           // A result without its state reads as done.
         }
@@ -2611,7 +2757,7 @@ export class HelperManager implements HelperHost {
         if (reason === '' && state === 'stopped') reason = 'it was stopped'
         if (reason === '' && state === 'failed') reason = clip(msg.text.split('\n').slice(1).join(' ').trim(), 300) || 'it failed without saying why'
         if (key === '') key = stringField(meta['runToken']) || String(numberField(meta['startedAt']) || row?.createdAt || '')
-        await this.ended({ id, state, result: stringField(meta['result']), reason, key, keepRow: true, ...(msg.text.trim() === '' ? {} : { note: msg.text }) })
+        await this.ended({ id, state, result: stringField(meta['result']), reason, key, keepRow: true, ...(msg.text.trim() === '' ? {} : { note: msg.text }), ...(hisText === undefined ? {} : { hisText }) })
         return true
       }
       case 'bounce': {
@@ -2669,6 +2815,7 @@ export class HelperManager implements HelperHost {
       token,
       lastStepAt: this.now(),
       ...(parentHelper === '' ? {} : { parentHelper }),
+      ...(isGiven(meta) ? { ...this.hisRun(), images: picturesOf(meta) } : {}),
     })
     this.queue.push(id)
     this.pump()
@@ -2988,6 +3135,10 @@ export class HelperManager implements HelperHost {
       notify: async (title, body) => {
         const words = [title.trim(), body.trim()].filter((part, index, all) => part !== '' && all.indexOf(part) === index).join(': ')
         if (words === '') return
+        if (run.his === true) {
+          await this.tellHim(run.id, 'working', words)
+          return
+        }
         // Its words for that agent: an answer to what it asked, a blocker, a finding. Still working (not its result).
         await this.handOver(`[Helper #${run.id} "${run.label}" says, while it keeps working] ${words}`, run.chat, run.parentHelper ?? '')
       },
@@ -3113,8 +3264,11 @@ export class HelperManager implements HelperHost {
     profile: AgentProfileInfo,
     chat: string = MAIN_CHAT,
     extra: Record<string, unknown> = {},
+    /** His own id for it, so the same tap never makes two. */
+    ownId?: string,
   ): Promise<string> {
     const row = await this.store.upsert('chat_item', {
+      ...(ownId === undefined ? {} : { id: ownId }),
       kind: 'helper',
       text: brief,
       meta: JSON.stringify({
@@ -3279,7 +3433,7 @@ export class HelperManager implements HelperHost {
   private async buildHelperPrompt(run: HelperRun): Promise<string> {
     const prompt = await this.buildBasePrompt(run)
     // A desk reports news, or QUIET, by its own rules (DESK_PREAMBLE).
-    const base = run.desk === true ? prompt : `${prompt}\n\n${OUTCOME_RULES}`
+    const base = run.desk === true || run.his === true ? prompt : `${prompt}\n\n${OUTCOME_RULES}`
     const link = this.link()
     if (link === null || run.origin === undefined || run.origin === '' || link.isSelf(run.origin)) return base
     const here = (await link.deviceName(link.selfId())) || 'this server'
@@ -3307,7 +3461,7 @@ export class HelperManager implements HelperHost {
       tasks,
       latestUserText: run.brief,
       role: 'helper',
-      helper: { label: run.label, brief: run.brief, mark: this.markOf(run) },
+      helper: { label: run.label, brief: run.brief, mark: this.markOf(run), ...(run.his === true ? { his: true } : {}) },
       profile: this.profiles?.find(run.profileId) ?? this.generalProfile(),
       ...(project === undefined
         ? {}
@@ -3374,6 +3528,8 @@ export class HelperManager implements HelperHost {
         accountId: brain.account.id,
         failover: failoverIds(this.settings.get(), 'helpers', brain.account.id),
         thread: `helper:${run.id}`,
+        // He picked this model for this message: at its limit it waits, it is not swapped for another.
+        ...(run.his === true ? { exact: true } : {}),
         tools: withNoteTools(run.tools ?? this.workerTools, {
           hold: () => messages.hold(),
           bell: this.bellOf(run.id),
@@ -3520,6 +3676,7 @@ const STEER_SENDERS: Record<SteerFrom, string> = {
   helper: 'a helper you started, reporting back',
   device: 'the app, with a device result that came late',
   desk: 'the app, with new events for your desk',
+  person: 'the person you work for, who started you',
 }
 
 /** A code for one run. It is in the run's system prompt and its real messages, and nowhere a tool could read it. */
@@ -3532,8 +3689,17 @@ export function steerFrame(mark: string, from: SteerFrom, text: string): string 
   return `[Message to you from ${STEER_SENDERS[from]}, delivered by the app | mark ${mark}]\n${text}`
 }
 
+/** The pictures of a helper he started, as its card keeps them, that are on this computer. */
+function picturesOf(meta: Record<string, unknown>): string[] {
+  return Array.isArray(meta['images']) ? meta['images'].filter((path): path is string => typeof path === 'string' && existsSync(path)) : []
+}
+
+function quietForHim(quietMs: number): string {
+  return `No new step for ${Math.max(1, Math.round(quietMs / MINUTE_MS))} min. It may be stuck: reply to nudge it, or stop it on its card.`
+}
+
 function steerFromOf(value: string | undefined): SteerFrom {
-  return value === 'helper' || value === 'device' || value === 'desk' ? value : 'creator'
+  return value === 'helper' || value === 'device' || value === 'desk' || value === 'person' ? value : 'creator'
 }
 
 function steerRecords(meta: Record<string, unknown>): SteerRecord[] {

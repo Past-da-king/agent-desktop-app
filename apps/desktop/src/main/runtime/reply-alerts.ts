@@ -11,6 +11,7 @@
  */
 import { MAIN_CHAT, type ChatItem, type DataChange } from '@agent/core'
 
+import { helperAnswerOf } from '../../shared/give'
 import { replyText } from '../notify'
 
 /** Older than this when first seen, it is history (a first sync, a device back from a week away), not news. */
@@ -23,7 +24,7 @@ const REMEMBER = 500
 export interface ReplyAlertDeps {
   store: { onChange(listener: (change: DataChange) => void): () => void }
   /** Shows it (notify.ts Notifier.replyFinished: only when allowed and the window is not in front of him). */
-  alert: (chat: string, body: string, rowId: string) => void
+  alert: (chat: string, body: string, rowId: string, from?: string) => void
   now?: () => number
   settleMs?: number
 }
@@ -71,7 +72,25 @@ export function watchReplies(deps: ReplyAlertDeps): () => void {
     }
   }
 
+  /** A helper he started himself writes to him: this computer's own helper too, in any chat, each one by itself. */
+  const helperSaid = (change: DataChange): boolean => {
+    const row = change.row as ChatItem | undefined
+    if (change.entity !== 'chat_item' || row === undefined || row.kind !== 'notice' || !row.meta.includes('"helperAnswer"')) return false
+    const meta = metaOf(row)
+    const answer = helperAnswerOf(meta)
+    if (answer === null || rung.has(row.id) || now() - row.createdAt > REPLY_FRESH_MS) return true
+    rung.add(row.id)
+    const chat = typeof meta['chat'] === 'string' && meta['chat'] !== '' ? meta['chat'] : MAIN_CHAT
+    try {
+      deps.alert(chat, replyText(row.text), row.id, answer.name)
+    } catch {
+      // As below.
+    }
+    return true
+  }
+
   const take = (change: DataChange): void => {
+    if (helperSaid(change)) return
     if (change.entity !== 'chat_item' || change.remote !== true || change.row === undefined) return
     const row = change.row as ChatItem
     if (rung.has(row.id) || !isReplyToHim(row)) return

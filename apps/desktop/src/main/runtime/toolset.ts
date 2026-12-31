@@ -360,6 +360,9 @@ function workerTools(deps: ToolsetDeps, final: { tools: Tool[] } = { tools: [] }
   return list
 }
 
+/** What a helper the user started themselves may use as well: it hands its files to them, on the device they are using. */
+export const HAND_FILE_TOOLS: ReadonlySet<string> = new Set(['send_file', 'transfer_status'])
+
 export function buildToolset(deps: ToolsetDeps): Tool[] {
   const tools = buildWorkerToolset(deps)
   if (deps.helpers !== undefined) {

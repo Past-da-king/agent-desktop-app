@@ -107,18 +107,8 @@ export function sendTargets(projects: readonly ProjectRow[], mainName: string, s
   return [...first, ...list.filter((target) => !first.includes(target))]
 }
 
-/** The one-click choice: the chat picked in Settings, else the one he used last. Null until there is one. */
-export function directTarget(targets: readonly SendTarget[], recent: readonly string[], setting: string): SendTarget | null {
-  const wanted = [...(setting === 'last' || setting === 'off' ? [] : [setting === MAIN_CHAT ? '' : setting]), ...recent.map((each) => used(each).project)]
-  for (const project of wanted) {
-    const target = targets.find((each) => each.project === project)
-    if (target !== undefined) return target
-  }
-  return null
-}
-
 /**
- * The message the one-click button sits under: his newest one, once an answer is under it and the turn has ended. What
+ * The message the quiet "Give to a helper" button sits under: his newest one, once an answer is under it and the turn has ended. What
  * the answer says plays no part.
  */
 export function buttonRow(rows: readonly ChatItem[], working: boolean): string | null {

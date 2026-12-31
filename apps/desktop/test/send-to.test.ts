@@ -22,7 +22,7 @@ vi.mock('../src/renderer/bridge', () => ({
 
 import { isCopyRow, sendRowId } from '../src/main/runtime/send-once'
 import { APP_ACTION_POLICY } from '../src/main/tools/app-actions'
-import { buttonRow, directTarget, isSendable, payloadOf, rememberTarget, sendTargets, type SendTarget } from '../src/renderer/lib/send-to'
+import { buttonRow, isSendable, payloadOf, rememberTarget, sendTargets, type SendTarget } from '../src/renderer/lib/send-to'
 import { CHAT_GONE, SEND_TO_KEY, readSendTo, useSendTo } from '../src/renderer/state/useSendTo'
 
 const file: Attachment = { path: '/data/plan.pdf', name: 'plan.pdf', mime: 'application/pdf', size: 2048 }
@@ -35,14 +35,14 @@ function project(id: string, name: string, chats: string[], hidden = false): Pro
   return { id, name, chats, hidden, description: '', icon: { glyph: 'folder', color: 'iris' }, path: '', profile: '', createdAt: 1 } as ProjectRow
 }
 
-const random = project('p-random', 'RANDOM', ['pc1', 'pc2'])
+const notes = project('p-notes', 'Notes', ['pc1', 'pc2'])
 const acme = project('p-acme', 'Acme', ['pc3'])
 const to = (list: SendTarget[], name: string): SendTarget => list.find((target) => target.name === name) as SendTarget
 
 beforeEach(() => {
   sent.length = 0
   upserts.length = 0
-  projects = [random, acme]
+  projects = [notes, acme]
   sendOnce = async (input) => {
     sent.push(input)
     return { accepted: true }
@@ -75,25 +75,16 @@ describe('what may be sent on', () => {
 
 describe('where to', () => {
   it('lists the last used first, then the main chat, then projects; never a hidden one, the archive or this very chat', () => {
-    const all = [random, acme, project('p-hid', 'Hidden', ['pc9'], true), project('earlier-chats', 'Earlier chats', ['c1'])]
-    expect(sendTargets(all, 'Hina', 'main', []).map((each) => each.name)).toEqual(['RANDOM', 'Acme'])
-    expect(sendTargets(all, 'Hina', 'pc3', []).map((each) => each.name)).toEqual(['Hina', 'RANDOM'])
-    expect(sendTargets(all, 'Hina', 'main', ['p-acme:pc3']).map((each) => each.name)).toEqual(['Acme', 'RANDOM'])
+    const all = [notes, acme, project('p-hid', 'Hidden', ['pc9'], true), project('earlier-chats', 'Earlier chats', ['c1'])]
+    expect(sendTargets(all, 'Hina', 'main', []).map((each) => each.name)).toEqual(['Notes', 'Acme'])
+    expect(sendTargets(all, 'Hina', 'pc3', []).map((each) => each.name)).toEqual(['Hina', 'Notes'])
+    expect(sendTargets(all, 'Hina', 'main', ['p-acme:pc3']).map((each) => each.name)).toEqual(['Acme', 'Notes'])
   })
 
   it('goes to the newest chat of a project, or the one he picked there last', () => {
-    expect(to(sendTargets([random], 'Hina', 'main', []), 'RANDOM')).toMatchObject({ chat: 'pc2', others: ['pc1'] })
-    const older = { ...to(sendTargets([random], 'Hina', 'main', []), 'RANDOM'), chat: 'pc1' }
-    expect(to(sendTargets([random], 'Hina', 'main', rememberTarget(older, [])), 'RANDOM').chat).toBe('pc1')
-  })
-
-  it('offers the last used in one click, the chat from Settings before it, and nothing until there is one', () => {
-    const list = sendTargets([random, acme], 'Hina', 'main', ['p-random:pc2'])
-    expect(directTarget(list, [], 'last')).toBeNull()
-    expect(directTarget(list, ['p-random:pc2'], 'last')?.name).toBe('RANDOM')
-    expect(directTarget(list, ['p-random:pc2'], 'p-acme')?.name).toBe('Acme')
-    // The picked project has gone: back to the last one used.
-    expect(directTarget(list, ['p-random:pc2'], 'p-gone')?.name).toBe('RANDOM')
+    expect(to(sendTargets([notes], 'Hina', 'main', []), 'Notes')).toMatchObject({ chat: 'pc2', others: ['pc1'] })
+    const older = { ...to(sendTargets([notes], 'Hina', 'main', []), 'Notes'), chat: 'pc1' }
+    expect(to(sendTargets([notes], 'Hina', 'main', rememberTarget(older, [])), 'Notes').chat).toBe('pc1')
   })
 
   it('puts the button under his newest message once it is answered, whatever the answer says', () => {
@@ -106,7 +97,7 @@ describe('where to', () => {
 
 describe('sending', () => {
   const message = row('m1', 'user', 'Look into this', { attachments: [file] })
-  const target = (): SendTarget => to(sendTargets(projects, 'Hina', 'main', []), 'RANDOM')
+  const target = (): SendTarget => to(sendTargets(projects, 'Hina', 'main', []), 'Notes')
 
   it('sends his words and files to that chat with an id of its own, and says so', async () => {
     await useSendTo.getState().send(message, target())
@@ -114,8 +105,8 @@ describe('sending', () => {
     expect(sent[0]).toMatchObject({ text: 'Look into this', chat: 'pc2', attachments: [file] })
     expect(sent[0]?.sendId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
     expect(isCopyRow(sendRowId(sent[0]?.sendId ?? ''))).toBe(true)
-    expect(useSendTo.getState().copies[0]).toMatchObject({ source: 'm1', chat: 'pc2', name: 'RANDOM', state: 'sent' })
-    expect(useSendTo.getState().recent).toEqual(['p-random:pc2'])
+    expect(useSendTo.getState().copies[0]).toMatchObject({ source: 'm1', chat: 'pc2', name: 'Notes', state: 'sent' })
+    expect(useSendTo.getState().recent).toEqual(['p-notes:pc2'])
   })
 
   it('sends once on a double click', async () => {
@@ -158,7 +149,7 @@ describe('sending', () => {
     await useSendTo.getState().send(message, picked)
     expect(sent).toHaveLength(0)
     expect(useSendTo.getState().copies[0]).toMatchObject({ state: 'failed', why: CHAT_GONE })
-    projects = [{ ...random, hidden: true }]
+    projects = [{ ...notes, hidden: true }]
     await useSendTo.getState().send(message, picked)
     expect(sent).toHaveLength(1)
   })
@@ -197,7 +188,7 @@ describe('sending', () => {
 
 describe('kept on this computer', () => {
   it('reads back what it wrote, ignores junk, and never keeps his words', () => {
-    const copy = { id: 'abcdefgh', source: 'm1', chat: 'pc2', project: 'p-random', name: 'RANDOM', at: 1000, state: 'waiting', why: '' }
+    const copy = { id: 'abcdefgh', source: 'm1', chat: 'pc2', project: 'p-notes', name: 'Notes', at: 1000, state: 'waiting', why: '' }
     const store = (value: string): Pick<Storage, 'getItem'> => ({ getItem: (key) => (key === SEND_TO_KEY ? value : null) })
     expect(readSendTo(store(JSON.stringify({ copies: [copy, 3, {}], recent: ['', 7] })), 2000)).toEqual({ copies: [copy], recent: [''] })
     // Long after he clicked it is not sent by itself: he is asked.
@@ -210,7 +201,7 @@ describe('left waiting when the window closed', () => {
   const message = row('m1', 'user', 'Compare three plans')
 
   it('goes out when he is soon back, and not by itself hours later', async () => {
-    const left = (at: number) => ({ id: 'copy-waiting1', source: 'm1', chat: 'pc2', project: 'p-random', name: 'RANDOM', at, state: 'waiting' as const, why: '' })
+    const left = (at: number) => ({ id: 'copy-waiting1', source: 'm1', chat: 'pc2', project: 'p-notes', name: 'Notes', at, state: 'waiting' as const, why: '' })
     useSendTo.setState({ copies: [left(Date.now() - 3 * 3_600_000)] })
     await useSendTo.getState().retry(message, 'copy-waiting1')
     expect(sent).toHaveLength(0)

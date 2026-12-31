@@ -1,6 +1,6 @@
 /**
- * "Send to another chat" in the chat page: the two items in a message's own actions, the picker, the one-click button
- * under his newest message, and the quiet line under one that was sent. Only his click sends (lib/send-to.ts).
+ * "Send to another chat" in the chat page: the item in a message's own actions, the picker, and the quiet line under one
+ * that was sent. Only his click sends (lib/send-to.ts).
  */
 import { MAIN_CHAT, type ChatItem } from '@agent/core'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -10,7 +10,7 @@ import { pickLine } from '../lib/ai'
 import { openChat } from '../lib/chat-actions'
 import { threadRowsOf } from '../lib/chat-rows'
 import { chatTitleOf } from '../lib/chats'
-import { directTarget, isSendable, isWritingDown, payloadOf, sendTargets, type SendTarget, type SentCopy } from '../lib/send-to'
+import { isSendable, isWritingDown, payloadOf, sendTargets, type SendTarget, type SentCopy } from '../lib/send-to'
 import { useData, useEntity } from '../state/useData'
 import { CHAT_GONE, useSendTo } from '../state/useSendTo'
 import { useSettings } from '../state/useSettings'
@@ -22,27 +22,20 @@ import { ProjectTile } from '../ui/ProjectTile'
 
 interface SendToChat {
   targets: SendTarget[]
-  direct: SendTarget | null
-  /** The message the one-click button is under, or null. */
-  buttonAt: string | null
   choose: (item: ChatItem) => void
 }
 
 const SendToContext = createContext<SendToChat | null>(null)
 
 /** Wraps a chat's thread: what its messages can be sent to, and the picker they open. */
-export function SendToProvider({ chat, buttonAt, children }: { chat: string; buttonAt: string | null; children: ReactNode }): JSX.Element {
+export function SendToProvider({ chat, children }: { chat: string; children: ReactNode }): JSX.Element {
   const projects = useEntity('project')
   const settings = useSettings((state) => state.settings)
   const recent = useSendTo((state) => state.recent)
   const [picking, setPicking] = useState<ChatItem | null>(null)
   const agentName = settings?.agentName.trim() || 'Your agent'
-  const setting = settings?.sendButtonTo ?? 'last'
   useEffect(() => setPicking(null), [chat])
-  const value = useMemo((): SendToChat => {
-    const targets = sendTargets(projects, agentName, chat, recent)
-    return { targets, direct: directTarget(targets, recent, setting), buttonAt: setting === 'off' ? null : buttonAt, choose: setPicking }
-  }, [projects, agentName, chat, recent, setting, buttonAt])
+  const value = useMemo((): SendToChat => ({ targets: sendTargets(projects, agentName, chat, recent), choose: setPicking }), [projects, agentName, chat, recent])
   return (
     <SendToContext.Provider value={value}>
       {children}
@@ -51,58 +44,31 @@ export function SendToProvider({ chat, buttonAt, children }: { chat: string; but
   )
 }
 
-/** Whether the one-click button shows under this message: his newest, with somewhere to send it that it has not gone yet. */
-function useButton(item: ChatItem): { here: SendToChat | null; shown: boolean } {
-  const here = useContext(SendToContext)
-  const copies = useSendTo((state) => state.copies)
-  const shown =
-    here !== null && here.buttonAt === item.id && here.targets.length > 0 && payloadOf(item) !== null && !copies.some((copy) => copy.source === item.id && copy.chat === here.direct?.chat)
-  return { here, shown }
-}
-
 /** In a message's own row of actions, beside Copy. Nothing on a message that is not his. */
 export function SendToActions({ item }: { item: ChatItem }): JSX.Element | null {
-  const { here, shown } = useButton(item)
-  const send = useSendTo((state) => state.send)
+  const here = useContext(SendToContext)
   if (here === null || here.targets.length === 0 || !isSendable(item)) return null
   const writing = isWritingDown(item)
   if (!writing && payloadOf(item) === null) return null
-  const direct = here.direct
   return (
-    <>
-      {direct !== null && !shown ? (
-        <button type="button" className="copy-btn send-to-direct" disabled={writing} title={writing ? 'Still being written down' : undefined} onClick={() => void send(item, direct)}>
-          <Icon name="arrow" size={16} />
-          <span>Send to {direct.name}</span>
-        </button>
-      ) : null}
-      <button type="button" className="copy-btn" disabled={writing} title={writing ? 'Still being written down' : undefined} onClick={() => here.choose(item)}>
-        <Icon name="chat" size={16} />
-        <span>Send to another chat</span>
-      </button>
-    </>
+    <button type="button" className="copy-btn" disabled={writing} title={writing ? 'Still being written down' : undefined} onClick={() => here.choose(item)}>
+      <Icon name="chat" size={16} />
+      <span>Send to another chat</span>
+    </button>
   )
 }
 
-/** Under one of his messages: where it was sent, and on his newest one the one-click button. */
+/** Under one of his messages: where it was sent. */
 export function SendToFooter({ item }: { item: ChatItem }): JSX.Element | null {
-  const { here, shown } = useButton(item)
+  const here = useContext(SendToContext)
   const all = useSendTo((state) => state.copies)
-  const send = useSendTo((state) => state.send)
   const copies = useMemo(() => all.filter((copy) => copy.source === item.id), [all, item.id])
-  if (here === null || (copies.length === 0 && !shown)) return null
-  const direct = here.direct
+  if (here === null || copies.length === 0) return null
   return (
     <div className="send-to">
       {copies.map((copy) => (
         <CopyLine key={copy.id} item={item} copy={copy} onChoose={() => here.choose(item)} />
       ))}
-      {shown ? (
-        <button type="button" className="send-to-btn" onClick={() => (direct === null ? here.choose(item) : void send(item, direct))}>
-          <Icon name="arrow" size={14} />
-          <span>{direct === null ? 'Send to another chat' : `Send to ${direct.name}`}</span>
-        </button>
-      ) : null}
     </div>
   )
 }

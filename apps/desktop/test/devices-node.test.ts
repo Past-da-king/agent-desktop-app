@@ -356,7 +356,7 @@ describe('the desktop node', () => {
     await expect(screen.call('data.upsert', 'chat_item', { id: card.id, meta: JSON.stringify({ approval: true, answer: 'approve' }) })).rejects.toThrow('not available')
     await expect(screen.call('data.remove', 'chat_item', card.id)).rejects.toThrow('not available')
     expect((await store.get('chat_item', card.id))?.meta).toBe(JSON.stringify({ approval: true }))
-    for (const entity of ['turn', 'turn_lease', 'device_command', 'job', 'wakeup', 'miniapp']) {
+    for (const entity of ['turn', 'turn_lease', 'device_command', 'job', 'wakeup', 'miniapp', 'pref']) {
       await expect(screen.call('data.upsert', entity, { id: 'x' })).rejects.toThrow('not available')
     }
 

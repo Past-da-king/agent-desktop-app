@@ -299,6 +299,25 @@ describe('helpers on another brain', () => {
     expect(JSON.stringify(srv.fake.requests[0]?.body ?? {})).toContain('device_tool on \\"Desk\\"')
   })
 
+  it('one he started himself runs on the server and answers him once, here and there, with no agent told', async () => {
+    const { pc, srv } = await twoNodes({
+      pc: { script: () => ({ text: 'PC should not think' }) },
+      server: { script: () => ({ text: 'Three desks, the second is best.' }) },
+    })
+    await pc.db.upsert('chat_item', { id: 'send-mine', kind: 'user', text: 'Research standing desks and compare three', meta: '{}' })
+    const model = (await pc.helpers.his.choices('main')).models[0]
+    const taken = await pc.helpers.his.give({ id: 'give-away00001', sentAt: Date.now() }, 'send-mine', { account: model?.account ?? '', model: model?.model ?? '' })
+    expect(taken).toMatchObject({ accepted: true })
+    const answers = async (db: Store): Promise<string[]> => (await db.list('chat_item')).filter((row) => row.kind === 'notice' && row.meta.includes('helperAnswer')).map((row) => row.text)
+    await waitFor(async () => (await answers(pc.db)).length > 0 && (await answers(srv.db)).length > 0, 10_000)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(srv.fake.requests.length).toBeGreaterThan(0)
+    expect(pc.fake.requests).toHaveLength(0)
+    expect(await answers(pc.db)).toEqual(['Three desks, the second is best.'])
+    expect(await answers(srv.db)).toEqual(['Three desks, the second is best.'])
+    expect([...pc.delivered, ...srv.delivered]).toEqual([])
+  })
+
   it('a helper on the server that did only part of its job reads so here too', async () => {
     const { pc } = await twoNodes({
       pc: { script: () => ({ text: 'PC should not think' }) },

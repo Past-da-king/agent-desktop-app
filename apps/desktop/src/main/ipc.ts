@@ -4,6 +4,7 @@
  */
 import { unusableTranscript } from './dictation/failure'
 import { AccountChecks, withApiAccounts } from './account-checks'
+import type { GiveCall } from './runtime/give'
 import { COPY_ID, makeSendOnce, mayCopy } from './runtime/send-once'
 import {
   PROVIDERS,
@@ -34,6 +35,8 @@ import {
   type AiAccount,
   type AiAccountDraft,
   type AiAccountStatus,
+  type AiPick,
+  MAIN_CHAT,
   type ChatBrain,
   type ProviderId,
 } from '@agent/core'
@@ -697,6 +700,38 @@ export function registerIpc(deps: IpcDeps): () => void {
     const id = requireString(rawId, 'helper id', MAX_STRING)
     if (deps.helpers === undefined) return 'Helpers are not ready yet'
     return deps.helpers.setPick(id, typeof rawAccount === 'string' ? rawAccount : '', typeof rawModel === 'string' ? rawModel : '')
+  })
+
+  // "Give to a helper" (runtime/give.ts): his tap, his reply and his default, from a window or a phone of his. No agent,
+  // helper or routine reaches these (tools/app-actions.ts), and a call from another computer is refused.
+  const hisOwn = (event: unknown): void => {
+    if (!mayCopy({ agent: isAgentEvent(event), kind: wireOf(event)?.origin.kind })) throw new Error('Only he can do that, from his own screen.')
+  }
+  const giveDesk = (): NonNullable<HelperHost['his']> => {
+    const his = deps.helpers?.his
+    if (his === undefined) throw new Error('Helpers are not ready yet')
+    return his
+  }
+  const pickArg = (raw: Record<string, unknown>): AiPick => ({ account: requireString(raw['account'], 'account', MAX_STRING), model: typeof raw['model'] === 'string' ? raw['model'].slice(0, MAX_STRING) : '' })
+  const giveCall = (event: unknown, input: Record<string, unknown>, id: unknown): GiveCall => ({ id: requireString(id, 'id', 80), sentAt: input['sentAt'], fresh: input['fresh'] === true, isOpen: wireOf(event)?.isOpen })
+  handle(CHANNELS.helpers.choices, async (_event, rawChat) => giveDesk().choices(optionalChat(rawChat) ?? MAIN_CHAT))
+  handle(CHANNELS.helpers.give, async (event, rawInput) => {
+    hisOwn(event)
+    const blocked = deps.answerBlocker?.()
+    if (blocked) throw new Error(blocked)
+    const input = requireObject(rawInput, 'message')
+    return giveDesk().give(giveCall(event, input, input['giveId']), requireString(input['source'], 'message id', MAX_STRING), pickArg(input))
+  })
+  handle(CHANNELS.helpers.reply, async (event, rawInput) => {
+    hisOwn(event)
+    const blocked = deps.answerBlocker?.()
+    if (blocked) throw new Error(blocked)
+    const input = requireObject(rawInput, 'reply')
+    return giveDesk().reply(giveCall(event, input, input['replyId']), requireString(input['helper'], 'helper id', MAX_STRING), requireString(input['text'], 'reply', MAX_MESSAGE))
+  })
+  handle(CHANNELS.helpers.setDefault, async (event, rawPick) => {
+    hisOwn(event)
+    return giveDesk().setDefault(rawPick === null || rawPick === undefined ? null : pickArg(requireObject(rawPick, 'model')), MAIN_CHAT)
   })
 
   // The helper cards a linked device shows: the same model as the side panel, built here and sent on each change.

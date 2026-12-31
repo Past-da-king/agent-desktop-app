@@ -623,7 +623,7 @@ export function demoRows(): SeedResult['rows'] {
     turn_lease: [],
     job: [],
     prompt_rule: [],
-    wakeup: [], miniapp: [],
+    wakeup: [], miniapp: [], pref: [],
     memory: [...memories, ...projectMemoriesDemo(now)],
     goal: goals,
     task: tasks,
@@ -845,7 +845,7 @@ export function seedFor(mode: DemoMode): SeedResult {
   if (mode === 'fresh') {
     return {
       settings: freshSettings(),
-      rows: { chat_item: [], turn: [], memory: [], goal: [], task: [], trigger: [], project: [], device: [], device_command: [], turn_lease: [], job: [], prompt_rule: [], wakeup: [], miniapp: [] },
+      rows: { chat_item: [], turn: [], memory: [], goal: [], task: [], trigger: [], project: [], device: [], device_command: [], turn_lease: [], job: [], prompt_rule: [], wakeup: [], miniapp: [], pref: [] },
     }
   }
   if (mode === 'empty') {
@@ -856,12 +856,12 @@ export function seedFor(mode: DemoMode): SeedResult {
     const fresh = { ...freshSettings(), userName: demo.userName, agentName: demo.agentName, signedIn: demo.signedIn, syncEmail: demo.syncEmail, onboarded: demo.onboarded }
     return {
       settings: bare ? fresh : demo,
-      rows: { chat_item: [], turn: [], memory: [], goal: [], task: [], trigger: [], project: [], device: [], device_command: [], turn_lease: [], job: [], prompt_rule: [], wakeup: [], miniapp: [] },
+      rows: { chat_item: [], turn: [], memory: [], goal: [], task: [], trigger: [], project: [], device: [], device_command: [], turn_lease: [], job: [], prompt_rule: [], wakeup: [], miniapp: [], pref: [] },
     }
   }
   if (mode === 'signin' || mode === 'signin2') {
     const rows = demoRows()
-    return { settings: signInDemoSettings(signInDemoRunning(mode)), rows: { ...rows, miniapp: [] } }
+    return { settings: signInDemoSettings(signInDemoRunning(mode)), rows: { ...rows, miniapp: [], pref: [] } }
   }
   const rows = demoRows()
   const seeded = mode === 'big' ? bigRows(rows) : rows

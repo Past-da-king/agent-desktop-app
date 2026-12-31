@@ -96,6 +96,8 @@ export interface CliTurnRequest {
   accountId?: string
   /** Other accounts of the same kind to retry on, in order, when this one hits its limit. Empty: no failover. */
   failover?: string[]
+  /** Only the model it names: never the general fallback to another engine. */
+  exact?: boolean
   /**
    * Which conversation this is: 'main' and 'helper:<id>' continue across turns (a pushed helper resumes
    * its own session), 'routine' starts fresh each time.
@@ -616,7 +618,7 @@ export class CliHost {
         return request.onEvent(event)
       },
     }
-    const fallback = request.cli === 'antigravity' ? this.geminiFallback(request) : undefined
+    const fallback = request.cli === 'antigravity' && request.exact !== true ? this.geminiFallback(request) : undefined
     if (fallback !== undefined && this.limited(request.accountId) && !request.signal.aborted) {
       this.noteRan(fallback, fallback.accountId, request.accountId)
       return this.turnOn(fallback)
@@ -766,6 +768,11 @@ export class CliHost {
       at: Date.now(),
       ...(rejected ? { limitedUntil: window.resetsAt !== null && window.resetsAt > Date.now() ? window.resetsAt : Date.now() + LIMIT_PAUSE_MS } : window.usedPercent < 100 ? { limitedUntil: 0 } : {}),
     })
+  }
+
+  /** The plan accounts signed in on this computer, read from their sign-in files alone. */
+  signedInAccounts(accounts: AiAccount[]): ReadonlySet<string> {
+    return new Set(accounts.filter((account) => account.kind !== 'api' && this.signedIn(account.kind, account.id)).map((account) => account.id))
   }
 
   /**
