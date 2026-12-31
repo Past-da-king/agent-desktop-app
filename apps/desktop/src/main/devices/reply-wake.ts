@@ -5,12 +5,14 @@
  * chat, an agent row in the foreground) is also sent as `wakeups.reply` to the phones linked here, wake channels
  * included, once per row; and `wakeups.replies` answers the recent ones, so a wake channel that was down when one
  * was written catches up when it comes back. Background rows (helper reports, routines), project chats and helper
- * steps never wake him.
+ * steps never wake him, but for one: the answer to a message he sent on to that chat himself ('Send to another chat',
+ * 31 Dec 2026). The main agent is not told of it (runtime/send-once.ts isCopyRow), so his phone is, straight away.
  */
-import type { DataChange } from '@agent/core'
+import type { DataChange, ListWhere } from '@agent/core'
 
 import { chatOfRow, isHelperStep } from '../../shared/device-feed'
 import { rowVisibility } from '../../shared/sender'
+import { COPY_ID, sendLeaseId } from '../runtime/send-once'
 
 export const REPLY_WAKE_EVENT = 'wakeups.reply'
 export const REPLY_WAKE_LIST = 'wakeups.replies'
@@ -23,10 +25,10 @@ const REMEMBERED = 1_000
 /** At most this many recent replies are answered to `wakeups.replies`. */
 const LIST_MAX = 20
 
-/** What a phone hears: the reply row's id, its chat ('main'), its first words and when it was written. */
+/** What a phone hears: the reply row's id, its chat ('main', or the chat he sent a message on to), its first words and when it was written. */
 export interface ReplyWake {
   id: string
-  chat: 'main'
+  chat: string
   text: string
   at: number
 }
@@ -53,6 +55,25 @@ export function replyWakeOf(row: RowLike, now: number): ReplyWake | null {
   return { id: row.id, chat: 'main', text: text.slice(0, REPLY_WAKE_TEXT), at }
 }
 
+/** The wake for a turn that has just ended, when it answered a message he sent on to another chat; null for any other. */
+export async function copyWakeOf(change: DataChange, store: ReplyWakeDeps['store'], now: number): Promise<ReplyWake | null> {
+  if (change.entity !== 'turn_lease' || change.row === undefined || store.listWhere === undefined) return null
+  const lease = change.row as { id?: unknown; status?: unknown; chatId?: unknown; startedAt?: unknown; heartbeatAt?: unknown }
+  if (typeof lease.id !== 'string' || !lease.id.startsWith(sendLeaseId(COPY_ID)) || lease.status !== 'done') return null
+  const chat = typeof lease.chatId === 'string' ? lease.chatId : ''
+  // The main chat's own replies wake him by themselves.
+  if (chat === '' || chat === 'main' || typeof lease.startedAt !== 'number') return null
+  const rows = await store.listWhere('chat_item', { chat, kind: 'agent', newestFirst: true, limit: 5 })
+  for (const row of rows) {
+    const text = typeof row.text === 'string' ? row.text.trim() : ''
+    const at = typeof row.createdAt === 'number' ? row.createdAt : 0
+    const meta = typeof row.meta === 'string' ? row.meta : '{}'
+    if (typeof row.id !== 'string' || text === '' || at < lease.startedAt || now - at > REPLY_WAKE_MAX_AGE_MS || helperOf(meta) !== '') continue
+    return { id: row.id, chat, text: text.slice(0, REPLY_WAKE_TEXT), at }
+  }
+  return null
+}
+
 function helperOf(meta: string): string {
   try {
     const helper = (JSON.parse(meta) as { helper?: unknown }).helper
@@ -65,7 +86,7 @@ function helperOf(meta: string): string {
 export interface ReplyWakeDeps {
   store: {
     onChange(listener: (change: DataChange) => void): () => void
-    listWhere?(entity: 'chat_item', where: { chat: string; kind: string; newestFirst: boolean; limit: number }): Promise<RowLike[]>
+    listWhere?(entity: 'chat_item', where: ListWhere): Promise<RowLike[]>
   }
   host: {
     /** Sends an event to every phone linked here, its wake channel included. */
@@ -82,12 +103,15 @@ export function startReplyWake(deps: ReplyWakeDeps): () => void {
     sent.add(id)
     if (sent.size > REMEMBERED) sent.delete(sent.values().next().value as string)
   }
-  const consider = (change: DataChange): void => {
-    if (change.entity !== 'chat_item' || change.row === undefined) return
-    const wake = replyWakeOf(change.row as RowLike, now())
+  const wakeWith = (wake: ReplyWake | null): void => {
     if (wake === null || sent.has(wake.id)) return
     remember(wake.id)
     deps.host.emitToPhones(REPLY_WAKE_EVENT, wake)
+  }
+  const consider = (change: DataChange): void => {
+    if (change.entity === 'turn_lease') void copyWakeOf(change, deps.store, now()).then(wakeWith, () => undefined)
+    if (change.entity !== 'chat_item' || change.row === undefined) return
+    wakeWith(replyWakeOf(change.row as RowLike, now()))
   }
   const off = deps.store.onChange((change) => {
     // A sync page of many rows comes as one reset with its batch (db.ts announce): a reply can be inside it.

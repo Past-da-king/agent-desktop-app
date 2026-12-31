@@ -12,7 +12,7 @@ import { needsHim, isRoutedPending } from '../../shared/card-state'
  * left running becomes "Interrupted", and a card answered later starts a fresh turn with the answer.
  */
 import { rowVisibility, turnAudienceMeta } from '../../shared/sender'
-import { sendScope } from './send-once'
+import { isCopyRow, sendScope } from './send-once'
 import { createHash, randomUUID } from 'node:crypto'
 import { liveCallSection } from './live-calls'
 import { existsSync } from 'node:fs'
@@ -342,6 +342,8 @@ interface ChatLine {
   lastSaid: string
   /** Audience of the model turn's input; background joins do not become replies to the person. */
   replyVisibility?: ChatVisibility
+  /** The turn answers only messages he sent on from another chat (send-once.ts): its end is not told to the main agent. */
+  copied?: boolean
   /**
    * A main-chat turn answering another agent: its newest words (row id and text). When the turn ends they are shown
    * to him and ring once (8 Dec 2026), unless the agent already told him with message_user.
@@ -991,6 +993,7 @@ export class Runner {
   }
 
   private async adoptAudience(line: ChatLine, entries: Steer[]): Promise<void> {
+    if (entries.some((entry) => !isCopyRow(entry.itemId))) line.copied = false
     if (line.chat !== MAIN_CHAT) return
     const rows = await Promise.all(entries.filter((entry) => entry.itemId !== undefined).map((entry) => this.store.get('chat_item', entry.itemId!)))
     const own = rows.find((row) => row !== null && rowVisibility(row) === 'foreground')
@@ -1652,6 +1655,8 @@ export class Runner {
         line.replyVisibility = rowVisibility(origin)
         line.replyTo = origin.id
       }
+      // With no row of its own this turn answers what the last one left over, and that was looked at there.
+      if (origin !== null) line.copied = isCopyRow(origin.id) && isOwnMessage(origin)
 
       // His message, typed here or sent from another device (posted): the request every send in this turn belongs to.
       // 9 Dec 2026: a message from his phone answered on another brain carried none, so every Slack and Outlook send
@@ -1691,7 +1696,7 @@ export class Runner {
           // The task the main agent gave is not reported done: the agent is asked once more (task-check.ts), bounded.
           // A turn answering his own message is his, never checked (and costs no read).
           checkTask = !reported && state === 'finished' && line.replyVisibility === 'background' && taskCheckDue(await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'user', newestFirst: true, limit: TASK_CHECK_LOOKBACK }), { state, reported })
-          if (!checkTask && !reported && line.lastSaid.trim() !== '') await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
+          if (!checkTask && !reported && line.copied !== true && line.lastSaid.trim() !== '') await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
             sendScope.run({ rowId, leaseId: 'lease-' + rowId, rowUsed: false, viaBegin: false, accepted: resolve }, () => {
               void this.deliver(note, MAIN_CHAT, undefined, 'background').catch(reject)
             })
@@ -1718,6 +1723,7 @@ export class Runner {
       if (leftover.length > 0) {
         void this.markDelivered(leftover)
         await this.adoptAudience(line, leftover)
+        line.copied = leftover.every((entry) => isCopyRow(entry.itemId))
         void this.begin(
           line,
           leftover.map((entry) => entry.text).join('\n\n'),

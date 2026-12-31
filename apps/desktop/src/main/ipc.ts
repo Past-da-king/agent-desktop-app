@@ -4,7 +4,7 @@
  */
 import { unusableTranscript } from './dictation/failure'
 import { AccountChecks, withApiAccounts } from './account-checks'
-import { makeSendOnce } from './runtime/send-once'
+import { COPY_ID, makeSendOnce, mayCopy } from './runtime/send-once'
 import {
   PROVIDERS,
   ProviderException,
@@ -51,7 +51,7 @@ import { HELPER_STALE_MS } from '../shared/helper-cards'
 import { isIconImage } from '../shared/project-icon'
 import { feedState } from './devices/feed-state'
 import { changesForPhone, isPhoneListOpts, listForPhone, sinceOpts } from './devices/phone-reads'
-import { wireOf } from './devices/registry'
+import { isAgentEvent, wireOf } from './devices/registry'
 import { checkRemoteRemove, checkRemoteUpsert } from './devices/rpc-policy'
 import { DEVICE_CHANNELS } from '../shared/device-channels'
 import { rememberCards, trimHelperRow } from '../shared/device-feed'
@@ -600,6 +600,9 @@ export function registerIpc(deps: IpcDeps): () => void {
     const target = optionalChat(input['chat'])
     const replyIn = optionalChat(input['replyIn'])
     const origin = originWithLive(messageOrigin(event), input)
+    if (typeof input['sendId'] === 'string' && input['sendId'].startsWith(COPY_ID) && !mayCopy({ agent: isAgentEvent(event), kind: wireOf(event)?.origin.kind })) {
+      throw new Error('Only he can send his message on to another chat.')
+    }
     return sendOnceGate(
       { sendId: input['sendId'], sentAt: input['sentAt'], fresh: input['fresh'] === true, isOpen: wireOf(event)?.isOpen },
       async () => {

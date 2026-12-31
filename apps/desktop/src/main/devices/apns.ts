@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path'
 import type { DataChange } from '@agent/core'
 
 import { isOpenCard } from '../../shared/device-list'
-import { replyWakeOf } from './reply-wake'
+import { copyWakeOf, replyWakeOf, type ReplyWakeDeps } from './reply-wake'
 
 export const APNS_TEAM = '92Y3PV8W6F'
 export const APNS_TOPIC = 'com.past9.agent.ios'
@@ -143,6 +143,7 @@ export interface ApnsDeps {
   store: {
     onChange(listener: (change: DataChange) => void): () => void
     get(entity: 'chat_item', id: string): Promise<RowLike | null>
+    listWhere?: ReplyWakeDeps['store']['listWhere']
   }
   /** Is this device still paired here? A device that was taken out gets nothing more. */
   paired: (deviceId: string) => boolean
@@ -346,6 +347,13 @@ export class Apns {
   }
 
   private consider(change: DataChange): void {
+    // The answer to a message he sent on to another chat (reply-wake.ts): the main agent is not told, so he is.
+    if (change.entity === 'turn_lease' && Object.keys(this.regs).length > 0) {
+      void copyWakeOf(change, this.deps.store, this.now())
+        .then((wake) => (wake === null || this.now() - wake.at > 10 * 60_000 ? undefined : this.push({ kind: 'reply', rowId: wake.id, preview: wake.text })))
+        .catch(() => undefined)
+      return
+    }
     if (change.entity !== 'chat_item' || change.row === undefined || Object.keys(this.regs).length === 0) return
     const row = change.row as unknown as RowLike
     const found = pushOf(row, this.now())

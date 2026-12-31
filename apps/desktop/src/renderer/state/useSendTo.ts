@@ -99,7 +99,8 @@ export const useSendTo = create<SendToState>((set, get) => {
     send: async (item, target) => {
       if (payloadOf(item) === null || !maySend(get().copies, item.id, target.chat, Date.now())) return
       const copy: SentCopy = {
-        id: crypto.randomUUID(),
+        // 'copy-': the answer stays in that chat instead of being reported to the main agent (main/runtime/send-once.ts).
+        id: `copy-${crypto.randomUUID()}`,
         source: item.id,
         chat: target.chat,
         project: target.project,

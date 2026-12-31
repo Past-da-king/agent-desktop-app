@@ -40,6 +40,25 @@ export function sendRowId(sendId: string): string {
   return `send-${sendId}`
 }
 
+/**
+ * A message he sent on from another chat ('Send to another chat', 31 Dec 2026) has a send id that starts with 'copy-'.
+ * It runs like any message of his, but what comes of it is not reported to the main agent: he picked a chat to keep it
+ * out of that one. The id is stored with the row, so any brain that runs it knows; an older one just reports as before.
+ */
+export const COPY_ID = 'copy-'
+
+export function isCopyRow(rowId: string | undefined): boolean {
+  return rowId !== undefined && rowId.startsWith(sendRowId(COPY_ID))
+}
+
+/**
+ * Only he sends a message on, from a window or phone of his: an agent's own call and another computer's are refused.
+ * (An agent, helper or routine has no tool that reaches chat.sendOnce at all: tools/app-actions.ts.)
+ */
+export function mayCopy(caller: { agent: boolean; kind?: string }): boolean {
+  return !caller.agent && caller.kind !== 'server'
+}
+
 export function sendLeaseId(sendId: string): string {
   return `lease-send-${sendId}`
 }

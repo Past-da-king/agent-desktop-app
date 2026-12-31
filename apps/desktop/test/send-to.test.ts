@@ -20,6 +20,7 @@ vi.mock('../src/renderer/bridge', () => ({
   },
 }))
 
+import { isCopyRow, sendRowId } from '../src/main/runtime/send-once'
 import { APP_ACTION_POLICY } from '../src/main/tools/app-actions'
 import { buttonRow, directTarget, isSendable, payloadOf, rememberTarget, sendTargets, type SendTarget } from '../src/renderer/lib/send-to'
 import { CHAT_GONE, SEND_TO_KEY, readSendTo, useSendTo } from '../src/renderer/state/useSendTo'
@@ -112,6 +113,7 @@ describe('sending', () => {
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({ text: 'Look into this', chat: 'pc2', attachments: [file] })
     expect(sent[0]?.sendId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+    expect(isCopyRow(sendRowId(sent[0]?.sendId ?? ''))).toBe(true)
     expect(useSendTo.getState().copies[0]).toMatchObject({ source: 'm1', chat: 'pc2', name: 'RANDOM', state: 'sent' })
     expect(useSendTo.getState().recent).toEqual(['p-random:pc2'])
   })
