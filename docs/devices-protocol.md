@@ -103,6 +103,26 @@ Entity `device` rows (they sync like every other row, HLC last-writer-wins):
   roles can be changed there. Revoking sets `revoked: true`, removes the pass hash, closes its connections.
 - Pass hashes are NOT in rows. They travel in the brain-only part of the bundle (section 6).
 
+### 4.1 What each role may write (31 Dec 2026)
+
+Added because the roles were checked for most calls but not for every synced row and plugged-in call. The node that
+receives something decides, from its own copy of the sender's device row and the pass or pinned certificate the sender
+connected with. Nothing a row or call says about its sender counts. What is not listed is refused.
+
+| Role | Synced rows | Calls |
+|---|---|---|
+| `brain` | every kind, both ways. Never its own roles | everything on the allowlist |
+| `screen`, with or without `hands` | as `hands` below | what the person does on it: send, approve, routines, rules, tasks, goals, memory, projects, wake-ups, mini-apps, field by field (`rpc-policy.ts`) |
+| `hands` only | the progress and result of a tool call addressed to it; its own presence (name, addresses, facts, tools, last seen) | the same answers over its link, a question that belongs to a running call, its own location, the file chunks asked of it, and the read-only calls |
+| not linked, or taken out | nothing | nothing |
+
+- An accepted row from a device that is not a brain is never stored as sent: only the fields above are laid over the
+  row this node already has, and this node stamps it.
+- A role change, or taking a device out, holds from the next row or call, also in the middle of a page.
+- A refused row is marked `final` in the push answer: the sender goes on and does not send it again. An older sender
+  ignores the mark, tries a few times and goes on.
+- Code: `main/devices/sync-policy.ts` (rows), `main/devices/rpc-policy.ts` (calls).
+
 ## 5. API (all under the node's https origin)
 
 | Method | Path | Auth | What |
@@ -116,7 +136,10 @@ Entity `device` rows (they sync like every other row, HLC last-writer-wins):
 | POST | `/v1/sync/push` | pass (node) | same body/answer as `packages/core/src/sync/client.ts` |
 | GET | `/v1/sync/pull?since=&wait=` | pass (node) | same as above (long-poll up to 55 s); `cursor=` is accepted for `since=`; the answer also carries `bundle` (the node's bundle version, section 6) |
 | GET | `/v1/devices` | pass | the device rows plus which brain is answering |
-| POST | `/v1/devices/:id/revoke` | pass (node) | revoke |
+| POST | `/v1/devices/:id/revoke` | pass (brain) | revoke |
+
+`pass (node)` is a device with the role `brain` or `hands`; `pass (brain)` needs `brain`. The routes brains use to pass
+files along for each other (`/v1/file-link/*`, `/v1/file-relay/chunk`) are `pass (brain)` too.
 
 ### 5.1 RPC over WebSocket
 
@@ -191,7 +214,8 @@ As built (apps/desktop/src/main/devices/bundle.ts):
 
 All brains hold the full row set. Each node keeps a change log (every applied row change gets a local sequence
 number, with the originating device). A node replicates with every other reachable brain using the existing
-push/pull protocol: it pushes changes the peer has not seen (per-peer cursor) and pulls the peer's log from its
+push/pull protocol (only brains are dialled, so a node's own pass is only ever shown to a brain; a computer that is only
+`hands` dials its brains itself, and section 4.1 says what they take from it): it pushes changes the peer has not seen (per-peer cursor) and pulls the peer's log from its
 cursor. Applying a change is idempotent (HLC). Changes are relayed, so A <-> B <-> C converges even if A cannot
 reach C. Replication is initiated by whichever side can reach the other, so a node behind a firewall still syncs.
 

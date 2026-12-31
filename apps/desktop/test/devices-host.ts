@@ -109,7 +109,7 @@ export async function startTestHost(
       const header = req.headers.authorization ?? ''
       const pass = header.startsWith('Bearer ') ? header.slice(7) : ''
       const who = host.passes.get(pass)
-      if (who === undefined || (match.route.auth === 'node' && !who.node)) {
+      if (who === undefined || ((match.route.auth === 'node' || match.route.auth === 'brain') && !who.node)) {
         send(res, 401, { error: { message: 'not paired' } })
         return
       }

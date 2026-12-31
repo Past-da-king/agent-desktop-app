@@ -8,7 +8,8 @@ import { compareDeviceOrder } from '@agent/core'
  *   GET  /v1/sync/pull?since=&wait=                    ->  { changes, cursor, bundle }
  * (`cursor=` is accepted as another name for `since=`.)
  *
- * And it runs one link per other node it can reach (brain or hands, not revoked, with addresses): push what the
+ * And it runs one link per other brain it can reach (not revoked, with addresses; a device that is only hands dials its
+ * brains itself, and this node's pass is never shown to it): push what the
  * peer has not seen, pull what it has, cursors kept per peer. Changes are relayed (what B pulled from A is in B's
  * log and goes on to C), never handed back to the peer they came from, and applying is idempotent (HLC, last writer
  * wins), so A <-> B <-> C converges when A cannot reach C, with no echo storm. Whichever side can reach the other
@@ -183,7 +184,7 @@ export interface ReplicatorDeps {
   pass: () => string | null
   /** A sync client for one address of a peer. Default: pinned https (the peer's fingerprint). Tests pass plain http. */
   clientFor?: (url: string, peer: PeerTarget, pass: string) => SyncClient
-  /** The peers to replicate with. Default: the device rows (brain or hands, not revoked, not us, with addresses). */
+  /** The peers to replicate with. Default: the device rows (brains, not revoked, not us, with addresses). */
   peers?: () => Promise<PeerTarget[]>
   /** A peer's bundle version changed (or it was seen for the first time): read its bundle and return whether the read succeeded. */
   onBundleVersion?: (peer: PeerTarget, version: string, url: string) => Promise<boolean>
@@ -217,11 +218,11 @@ export interface ReplicatorDeps {
   rawClock?: () => number
 }
 
-/** A node's rows as a peer should see them: everything a brain or hands device replicates with. */
+/** The brains among the device rows: the only devices this node dials and shows its pass to. */
 export async function peersFromRows(store: ReplicaStore, selfId: string): Promise<PeerTarget[]> {
   const rows = await store.list('device')
   return rows
-    .filter((row) => !row.revoked && row.id !== selfId && row.urls.length > 0 && (row.roles.includes('brain') || row.roles.includes('hands')))
+    .filter((row) => !row.revoked && row.id !== selfId && row.urls.length > 0 && row.roles.includes('brain'))
     .sort((a, b) => compareDeviceOrder(a, b))
     .map((row) => ({ id: row.id, name: row.name, urls: [...row.urls], fp: row.fp }))
 }
@@ -238,7 +239,7 @@ export function mergePeers(rows: DeviceRow[], extra: PeerTarget[], selfId: strin
   for (const peer of extra) if (peer.id !== selfId && peer.fp !== '' && peer.urls.length > 0 && !given.has(peer.id)) given.set(peer.id, peer)
   const out: PeerTarget[] = []
   for (const row of [...rows].sort((a, b) => compareDeviceOrder(a, b))) {
-    if (row.revoked || row.id === selfId || !(row.roles.includes('brain') || row.roles.includes('hands'))) continue
+    if (row.revoked || row.id === selfId || !row.roles.includes('brain')) continue
     const known = given.get(row.id)
     const sameKey = known !== undefined && known.fp === row.fp
     const urls = [...row.urls, ...(sameKey ? known.urls.filter((url) => !row.urls.includes(url)) : [])]
@@ -690,10 +691,11 @@ class PeerLink {
       if (page.changes.length > 0) {
         const pushed = await client.pushDetailed(this.deps.selfId(), page.changes)
         this.noteTime(client)
-        if (pushed.refused.length > 0) {
+        const again = this.askAgain(pushed.refused, 'does not take')
+        if (again.length > 0) {
           // The peer could not apply rows in this page: keep them and push them again instead of moving past them.
           const seqs = new Map(page.changes.map((change) => [change.id, change.seq ?? 0]))
-          const first = pushed.refused.map((row) => ({ row, seq: seqs.get(row.id) ?? 0 })).sort((a, b) => a.seq - b.seq)[0]!
+          const first = again.map((row) => ({ row, seq: seqs.get(row.id) ?? 0 })).sort((a, b) => a.seq - b.seq)[0]!
           this.deps.store.setLocalValue(this.key('push'), String(this.settleRefusals(`${first.row.entity}:${first.row.id}`, first.row.reason, first.seq, from, page.cursor)))
           return
         }
@@ -710,9 +712,10 @@ class PeerLink {
   private settle(pulled: { cursor: number; invalid: number; unreadable: Array<{ entity: string; id: string; seq: number; reason: string }>; changes: Change[] }, asked: number, refused: RefusedChange[]): number {
     const blocked: Array<{ key: string; seq: number; why: string }> = []
     for (const row of pulled.unreadable) blocked.push({ key: `${row.entity}:${row.id}`, seq: row.seq, why: row.reason })
-    if (refused.length > 0) {
+    const again = this.askAgain(refused, 'may not send')
+    if (again.length > 0) {
       const seqs = new Map(pulled.changes.map((change) => [change.id, change.seq ?? 0]))
-      for (const row of refused) blocked.push({ key: `${row.entity}:${row.id}`, seq: seqs.get(row.id) ?? 0, why: row.reason })
+      for (const row of again) blocked.push({ key: `${row.entity}:${row.id}`, seq: seqs.get(row.id) ?? 0, why: row.reason })
     }
     // An answer carrying items that are not changes at all names no seq: the whole page is read again.
     if (pulled.invalid > 0) blocked.push({ key: `page:${asked}`, seq: 0, why: `${pulled.invalid} item(s) in the page are not changes` })
@@ -720,6 +723,13 @@ class PeerLink {
     blocked.sort((a, b) => a.seq - b.seq)
     const first = blocked[0]!
     return this.settleRefusals(first.key, first.why, first.seq, asked, pulled.cursor)
+  }
+
+  /** The refusals worth another try. Ones the sender's role settles are said once, as a count, and passed over. */
+  private askAgain(refused: RefusedChange[], how: string): RefusedChange[] {
+    const final = refused.filter((row) => row.final === true)
+    if (final.length > 0) this.deps.log?.(`devices: ${this.peer.name} ${how} ${final.length} change(s) (${final[0]?.reason ?? ''})`)
+    return refused.filter((row) => row.final !== true)
   }
 
   /** Keep the cursor in front of `seq` for a few passes, then say so loudly and let it go. */

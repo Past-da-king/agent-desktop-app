@@ -22,7 +22,7 @@ export interface RelayToolDeps {
   secrets: Secrets
   selfId: () => string
   facts: () => DeviceFacts
-  /** Paired computers that may relay (brains and hands with an address), best first. */
+  /** Paired brains with an address, best first: the only devices this node's pass is shown to. */
   targets: () => Promise<RelayTarget[]>
 }
 

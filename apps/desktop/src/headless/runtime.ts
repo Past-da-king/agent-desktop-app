@@ -322,7 +322,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
       return headlessFacts(readConfig(dir).name, options.version, readConfig(dir).publicUrls, identity.fp)
     },
     targets: async () => {
-      const rows = (await store.list('device')).filter((row) => !row.revoked && (row.roles.includes('brain') || row.roles.includes('hands')))
+      const rows = (await store.list('device')).filter((row) => !row.revoked && row.roles.includes('brain'))
       const found: Array<RelayTarget & { priority: number }> = rows.map((row) => ({ id: row.id, name: row.name, urls: row.urls, fp: row.fp, priority: row.priority, pairedAt: row.pairedAt }))
       for (const brain of readConfig(dir).brains) if (!found.some((t) => t.id === brain.id)) found.push(brain)
       return found.sort((a, b) => compareDeviceOrder(a, b))

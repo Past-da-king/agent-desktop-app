@@ -1391,7 +1391,7 @@ export class DevicesService {
     host.addRoute({
       method: 'POST',
       path: '/v1/devices/:id/revoke',
-      auth: 'node',
+      auth: 'brain',
       handle: async (req) => {
         const id = req.params['id'] ?? ''
         if (!this.rows.has(id)) return { status: 404, json: { error: 'That device is not paired.' } }
