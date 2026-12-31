@@ -9,7 +9,8 @@
  *   answer says `choose`, and he picks.
  * - His default model and the order he last used them are `pref` rows, so every device of his agrees.
  */
-import { existsSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, sep } from 'node:path'
 
 import { accountById, attachmentKind, mainRosterOf, rosterName, type AiPick, type AiRosterEntry, type Attachment, type ChatItem, type GiveChoices, type GiveModel, type GiveResult, type Settings } from '@agent/core'
 
@@ -33,8 +34,7 @@ export interface GivenStart {
   /** His words, and his files the way a chat hands them to its agent. */
   brief: string
   images: string[]
-  /** His files are on this computer: the helper works here. */
-  here: boolean
+  hasFiles: boolean
   pick: AiPick
 }
 
@@ -48,9 +48,12 @@ export interface GiveHost {
 export interface GiveDeps extends GiveHost {
   store: DataStore
   brains(): BrainDeps
+  /** Refresh the accepting brain's job lease before replaying a tap on this one. */
+  seenJob?(messageId: string): Promise<boolean>
   /** The plan accounts that are signed in on this computer; null when that cannot be told. */
   signedIn(settings: Settings): Promise<ReadonlySet<string> | null>
   allowFiles?(paths: string[]): void
+  attachmentRoots?(source: ChatItem): string[] | undefined
   now(): number
   settleMs?: number
 }
@@ -116,6 +119,7 @@ export class GiveDesk {
     else {
       const model = (await this.choices(chat)).models.find((each) => samePick(each, pick))
       if (model === undefined) throw new Error('That is not one of your helper models.')
+      if (!model.ready) throw new Error(model.why)
       await this.keep(DEFAULT_PREF, { account: model.account, model: model.model, name: model.name })
     }
     return this.choices(chat)
@@ -167,34 +171,45 @@ export class GiveDesk {
 
   async give(call: GiveCall, source: string, pick: AiPick): Promise<GiveResult> {
     if (!GIVE_ID.test(call.id)) throw new Error('A bad give id.')
-    return this.once(call, async () => (await this.deps.store.get('chat_item', call.id)) !== null, () => this.start(call.id, source, pick))
+    return this.once(call, async () => {
+      if ((await this.deps.store.get('chat_item', call.id)) !== null) return true
+      if (await this.deps.seenJob?.(call.id)) return true
+      // Catch-up also brings cards whose helpers are queued and have not started their lease yet.
+      return (await this.deps.store.get('chat_item', call.id)) !== null
+    }, () => this.start(call, source, pick))
   }
 
-  private async start(id: string, source: string, pick: AiPick): Promise<GiveResult> {
+  private async start(call: GiveCall, source: string, pick: AiPick): Promise<GiveResult> {
     const row = await this.deps.store.get('chat_item', source)
     if (row === null) return { accepted: false, wait: true, message: 'That message has not reached this computer yet.' }
     const meta = parseMeta(row.meta)
     if (!isOwnMessage(row) && toHelperOf(meta) === null) throw new Error('Only a message you wrote can be given to a helper.')
-    const dictation = meta['dictation'] as { pending?: unknown } | undefined
+    const dictation = meta['dictation'] as { id?: unknown; pending?: unknown } | undefined
     if (dictation?.pending === true) return { accepted: false, wait: true, message: 'That message is still being written down.' }
     const chat = chatOf(row)
     const model = (await this.choices(chat)).models.find((each) => samePick(each, pick))
     if (model === undefined) return { accepted: false, choose: true, message: 'That model is no longer in your Settings. Pick another.' }
     if (!model.ready) return { accepted: false, choose: true, message: model.why }
     const files = Array.isArray(meta['attachments']) ? (meta['attachments'] as Attachment[]) : []
+    if (typeof dictation?.id === 'string' && !files.some((file) => file.name === `Recording ${dictation.id}.wav` && file.mime === 'audio/wav')) {
+      return { accepted: false, wait: true, message: 'The recording is still being attached to that message.' }
+    }
     if (row.text.trim() === '' && files.length === 0) throw new Error('That message is empty.')
     const paths = files.map((file) => file.path).filter((path) => typeof path === 'string' && path !== '')
-    const here = paths.filter((path) => existsSync(path))
-    if (here.length > 0) this.deps.allowFiles?.(here)
+    const roots = this.deps.attachmentRoots?.(row)
+    const here = paths.filter((path) => localAttachment(path, roots))
+    if (here.length !== files.length) return { accepted: false, wait: true, message: 'An attachment is not available on this computer yet.' }
     const prepared = await prepareMessage(row.text, files)
+    if (call.isOpen?.() === false) throw new Error('The caller has gone.')
+    if (here.length > 0) this.deps.allowFiles?.(here)
     await this.deps.startGiven({
-      id,
+      id: call.id,
       source: row,
       chat,
       // A message that is only files says nothing he did not say.
       brief: row.text.trim() === '' && prepared.text.startsWith(EMPTY_HEAD) ? prepared.text.slice(EMPTY_HEAD.length) : prepared.text,
       images: files.filter((file) => here.includes(file.path) && attachmentKind(file.name, file.mime) === 'image').map((file) => file.path),
-      here: here.length > 0,
+      hasFiles: files.length > 0,
       pick: { account: model.account, model: model.model },
     })
     const used = await this.recent()
@@ -215,13 +230,33 @@ export class GiveDesk {
       if (!isGiven(meta)) throw new Error('Only a helper you started yourself can be answered here.')
       // The helper's card keeps the message by its id before the chat shows it: cut off in between, a second try of the
       // same reply finds it there and only writes the row.
-      const told = Array.isArray(meta['steers']) && (meta['steers'] as Array<{ id?: unknown }>).some((each) => each.id === call.id)
-      const why = told ? '' : await this.deps.tellGiven(helper, words, call.id)
+      const previous = Array.isArray(meta['steers'])
+        ? (meta['steers'] as Array<{ id?: unknown; state?: unknown; reason?: unknown }>).find((each) => each.id === call.id)
+        : undefined
+      const why = previous === undefined
+        ? await this.deps.tellGiven(helper, words, call.id)
+        : previous.state === 'not_delivered'
+          ? typeof previous.reason === 'string' ? previous.reason : 'It could not be reached.'
+          : ''
       if (why !== '') throw new Error(why)
       const name = typeof meta['label'] === 'string' ? meta['label'] : 'Helper'
       const chat = typeof meta['chat'] === 'string' && meta['chat'] !== '' ? meta['chat'] : undefined
       await this.deps.store.upsert('chat_item', { id: call.id, kind: 'notice', text: words, meta: JSON.stringify({ ...(chat === undefined ? {} : chatTag(chat)), visibility: 'foreground', toHelper: { id: helper, name } }) })
       return { accepted: true }
     })
+  }
+}
+
+function localAttachment(path: string, roots: string[] | undefined): boolean {
+  if (!isAbsolute(path)) return false
+  try {
+    const target = realpathSync(path)
+    if (roots !== undefined && !roots.some((root) => {
+      const within = relative(root, target)
+      return within !== '' && within !== '..' && !within.startsWith(`..${sep}`) && !isAbsolute(within)
+    })) return false
+    return statSync(target).isFile()
+  } catch {
+    return false
   }
 }

@@ -1,5 +1,5 @@
 import { requestById, requestFor } from './request-source'
-import { GiveDesk, type GiveCall, type GivenStart } from './give'
+import { GiveDesk, type GiveCall, type GiveDeps, type GivenStart } from './give'
 import { isGiven, type HelperAnswer } from '../../shared/give'
 import { leftBehindLine } from './left-behind'
 import type { ApprovalOrigin } from '@agent/core'
@@ -291,6 +291,7 @@ export interface HelperManagerDeps {
   git?: RunGitHookLike | null
   /** The files on a message he gave to a helper may be opened without asking, as when he sent them. */
   allowFiles?: (paths: string[]) => void
+  givenAttachmentRoots?: GiveDeps['attachmentRoots']
   /** What a helper he started himself has on top of the worker tools: the ones that hand him a file (send_file). */
   hisTools?: () => Tool[]
   /** How long a give or a reply waits for a caller that is going away (tests shorten it). */
@@ -766,13 +767,16 @@ export class HelperManager implements HelperHost {
     this.sweepEveryMs = deps.sweepEveryMs ?? 0
     this.steerWaitMs = deps.steerWaitMs ?? STEER_WAIT_MS
     this.hisExtra = deps.hisTools ?? (() => [])
+    const seenJob = (id: string) => deps.leases?.seenJob?.(id) ?? Promise.resolve(false)
     this.his = new GiveDesk({
       store: this.store,
       brains: () => this.brainDeps(),
+      seenJob,
       signedIn: async (settings) => this.cli?.signedInAccounts(accountsOf(settings)) ?? null,
       startGiven: (start) => this.startGiven(start),
       tellGiven: (id, text, replyId) => this.tellGiven(id, text, replyId),
       now: () => this.now(),
+      ...(deps.givenAttachmentRoots === undefined ? {} : { attachmentRoots: deps.givenAttachmentRoots }),
       ...(deps.allowFiles === undefined ? {} : { allowFiles: deps.allowFiles }),
       ...(deps.giveSettleMs === undefined ? {} : { settleMs: deps.giveSettleMs }),
     })
@@ -931,11 +935,11 @@ export class HelperManager implements HelperHost {
     const { label, brief, use, profile, chat, given } = job
     const batch = job.batch ?? null
     const link = this.link()
-    // A helper of a project that works in a folder on this computer needs this computer, like the project chat itself.
+    // A personal tap only goes to a brain that understands its reply routing. Files and project folders stay local.
     const placed =
-      link === null
+      link === null || (given !== undefined && job.stay)
         ? null
-        : await link.place({ text: `${label}\n${brief}`, account: use.pick.account, ...(job.device === undefined ? {} : { device: job.device }), ...(job.stay ? { localFolder: true } : {}), busy: this.localBusy() })
+        : await link.place({ text: `${label}\n${brief}`, account: use.pick.account, ...(job.device === undefined ? {} : { device: job.device }), ...(job.stay ? { localFolder: true } : {}), ...(given === undefined ? {} : { givenHelper: true }), busy: this.localBusy() })
     // Placed on another brain: it carries this computer's choice for commands and files, which the person made here.
     const where =
       link === null
@@ -946,7 +950,7 @@ export class HelperManager implements HelperHost {
             ...(placed?.device ? { runsOnName: placed.name, placerShell: this.settings.get().shell } : {}),
             // A device named on purpose, or a project folder on this computer: it stays there for good, through
             // restarts and lease failover (runtime/turns.ts), and waits for that device rather than run elsewhere.
-            ...(pinnedDevice(job.device) || job.stay ? { pinned: true } : {}),
+            ...(given !== undefined || pinnedDevice(job.device) || job.stay ? { pinned: true } : {}),
           }
     const token = this.freshToken()
     const parent = job.parentHelper === undefined || job.parentHelper === '' ? {} : { parentHelper: job.parentHelper }
@@ -984,19 +988,24 @@ export class HelperManager implements HelperHost {
   private async startGiven(start: GivenStart): Promise<string> {
     const brain = brainFor(this.brainDeps(), start.pick)
     if (!isBrain(brain)) throw new Error(brain.message)
-    const projectProfile = start.chat === MAIN_CHAT ? '' : await this.projectProfileOf(start.chat)
-    const folder = start.chat === MAIN_CHAT ? '' : projectFolderOf(await this.store.list('project').catch(() => []), start.chat)
+    const projects = start.chat === MAIN_CHAT ? [] : await this.store.list('project')
+    const projectProfile = projects.find((project) => project.chats.includes(start.chat))?.profile ?? ''
+    const general = this.generalProfile()
+    const profile = projectProfile === '' || projectProfile === general.id ? general : this.profiles?.find(projectProfile)
+    if (profile == null) throw new Error('This computer does not have the project profile.')
+    const folder = projectFolderOf(projects, start.chat)
     const id = await this.launch({
       label: labelFromHisWords(start.source.text.trim() === '' ? start.brief : start.source.text),
       brief: start.brief,
       use: { pick: start.pick, model: brain.model, name: rosterName(this.settings.get(), start.pick) },
-      profile: (projectProfile === '' ? null : this.profiles?.find(projectProfile)) ?? this.generalProfile(),
+      profile,
       chat: start.chat,
-      stay: folder !== '' || start.here,
+      stay: folder !== '' || start.hasFiles || !profile.general,
       requestId: (await requestById(this.store, start.source.id))?.id ?? '',
       given: { id: start.id, source: start.source.id, images: start.images },
     })
     this.pump()
+    await this.leases?.settled?.()
     return id
   }
 
@@ -1299,6 +1308,7 @@ export class HelperManager implements HelperHost {
       typeof stored === 'object' && stored !== null && typeof (stored as AiPick).account === 'string' && accountById(this.settings.get(), (stored as AiPick).account) !== null
         ? { account: (stored as AiPick).account, model: typeof (stored as AiPick).model === 'string' ? (stored as AiPick).model : '' }
         : null
+    if (isGiven(meta) && own === null) return 'That model is no longer in your Settings.'
     const pick = own ?? (await pickFor(this.brainDeps(), chat, 'helpers'))
     const brain = brainFor(this.brainDeps(), pick)
     if (!isBrain(brain)) return brain.message
@@ -2088,6 +2098,11 @@ export class HelperManager implements HelperHost {
   }
 
   private async runHelper(run: HelperRun): Promise<void> {
+    if (run.his === true && run.profileId !== this.generalProfile().id && !this.profiles?.find(run.profileId)) {
+      await this.finish(run, 'failed', 'This computer does not have the project profile.')
+      return
+    }
+
     run.mark = await this.markFor(run.id)
     const brain = brainFor(this.brainDeps(), run.pick)
     if (!isBrain(brain)) {
@@ -2459,7 +2474,10 @@ export class HelperManager implements HelperHost {
     if (desk && input.restart === true) return true
     if (input.silent === true) return true
     // Cut off and going back by itself: its card says so. Nothing for the main chat until there is an outcome.
-    if (input.resuming === true) return true
+    if (input.resuming === true) {
+      if (his) await this.tellHim(input.id, 'working', 'The app restarted. This helper is going back to work.', `restart-${input.key}`)
+      return true
+    }
 
     // He started it himself: what it has to say is a message from it in the chat, never a turn for an agent.
     if (his) {
@@ -3500,6 +3518,7 @@ export class HelperManager implements HelperHost {
   /** A helper sent back keeps the profile it started in (General when that profile is gone). */
   private profileIdFrom(meta: Record<string, unknown>): string {
     const id = stringField(meta['profileId'])
+    if (isGiven(meta) && id !== '') return id
     return (id !== '' ? this.profiles?.find(id)?.id : undefined) ?? this.generalProfile().id
   }
 

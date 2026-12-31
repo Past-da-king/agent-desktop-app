@@ -3,7 +3,7 @@
  * that helper answers him in the same chat itself. The agent of that chat never gets a turn for it (`delivered` below
  * is everything any agent was told). Only his own tap does it; the same tap lands once.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,6 +17,7 @@ import { startReplyWake, REPLY_WAKE_EVENT, REPLY_WAKE_LIST } from '../src/main/d
 import { roleMayCall } from '../src/main/devices/rpc-policy'
 import { watchReplies } from '../src/main/runtime/reply-alerts'
 import { HelperManager, labelFromHisWords, type HelperManagerDeps } from '../src/main/runtime/helpers'
+import { TurnLeases } from '../src/main/runtime/turns'
 import { requestFor } from '../src/main/runtime/request-source'
 import { APP_ACTION_POLICY } from '../src/main/tools/app-actions'
 import { RPC_ALLOWED } from '../src/shared/rpc-methods'
@@ -130,14 +131,54 @@ describe('his message starts one helper, and it answers him in the same chat', (
     expect(allowed).toEqual([note, photo])
   })
 
+  it('waits when an attachment is missing and refuses files outside the upload directory', async () => {
+    const uploads = join(dir, 'uploads')
+    mkdirSync(uploads)
+    const file = join(uploads, 'note.txt')
+    const unrelated = join(dir, 'unrelated.txt')
+    writeFileSync(unrelated, 'Unrelated local content.')
+    symlinkSync(unrelated, file)
+    const h = harness(['Read it.'], twoAccounts(), new Store(':memory:'), { givenAttachmentRoots: () => [uploads] })
+    await h.his('Read the attachment.', { attachments: [{ path: file, name: 'note.txt', mime: 'text/plain' }] })
+    expect(await h.give()).toMatchObject({ accepted: false, wait: true })
+    rmSync(file)
+    expect(await h.give()).toMatchObject({ accepted: false, wait: true })
+    expect(h.asked).toHaveLength(0)
+    writeFileSync(file, 'Uploaded content.')
+    expect(await h.give()).toEqual({ accepted: true })
+    await waitFor(async () => (await h.answers()).length === 1, 8_000)
+    expect(h.asked[0]?.said).toContain('Uploaded content.')
+  })
+
+  it('keeps a personal tap pinned when no compatible peer can take the job', async () => {
+    const h = harness(['Here.'])
+    h.manager.setOffload({
+      selfId: () => 'here', isSelf: (id) => id === 'here', up: () => true,
+      place: async (request) => {
+        expect(request.givenHelper).toBe(true)
+        return { device: null, name: '', why: 'No compatible brain' }
+      },
+      send: async () => { throw new Error('Given helpers must stay local') },
+      leaseHolder: async () => ({ device: '', running: false }),
+      deviceName: async (id) => id,
+    })
+    await h.his('Do this here.')
+    expect(await h.give()).toEqual({ accepted: true })
+    await waitFor(async () => (await h.answers()).length === 1, 8_000)
+    expect(metaOf(await h.db.get('chat_item', 'give-00000001'))).toMatchObject({ pinned: true, runOn: 'here' })
+  })
+
   it('a voice message goes with its words and its sound; one with no words says nothing he did not', async () => {
     const wav = join(dir, 'voice.wav')
     writeFileSync(wav, Buffer.alloc(64))
     const h = harness(['Heard.'])
     const voice = [{ path: wav, name: 'voice.wav', mime: 'audio/wav', durationMs: 3200 }]
-    await h.his('Ngicela usize', { attachments: voice, dictation: { id: 'take1', pending: false, final: true } })
+    const dictation = { id: 'take1', pending: false, final: true }
+    await h.his('Ngicela usize', { dictation })
+    expect(await h.give()).toMatchObject({ accepted: false, wait: true })
+    await h.his('Ngicela usize', { attachments: [{ ...voice[0], name: 'Recording take1.wav' }], dictation })
     await h.give()
-    expect((await h.db.get('chat_item', 'give-00000001'))?.text).toMatch(/^Ngicela usize\n\nAttached files:\n- voice\.wav \(audio, 3\.20 s\)/)
+    expect((await h.db.get('chat_item', 'give-00000001'))?.text).toMatch(/^Ngicela usize\n\nAttached files:\n- Recording take1\.wav \(audio, 3\.20 s\)/)
     await h.his('', { attachments: voice }, 'send-two')
     await h.give('give-00000002', 'send-two')
     expect((await h.db.get('chat_item', 'give-00000002'))?.text).toMatch(/^Attached files:/)
@@ -158,6 +199,15 @@ describe('his message starts one helper, and it answers him in the same chat', (
     expect(metaOf(await h.db.get('chat_item', 'give-00000001'))['chat']).toBe('cproject0001')
     expect(metaOf((await h.answers())[0]!.row)['chat']).toBe('cproject0001')
     expect(h.delivered).toEqual([])
+  })
+
+  it('refuses to start in General when the source project profile is missing', async () => {
+    const h = harness(['Should not run.'])
+    await h.db.upsert('project', { id: 'project-private', name: 'Private project', chats: ['private-chat'], profile: 'private-profile' })
+    await h.his('Use the private project.', { chat: 'private-chat' })
+    await expect(h.give()).rejects.toThrow('does not have the project profile')
+    expect(await h.db.get('chat_item', 'give-00000001')).toBeNull()
+    expect(h.asked).toHaveLength(0)
   })
 
   it('a line it writes while it works comes to him, not to an agent', async () => {
@@ -233,6 +283,52 @@ describe('the same tap lands once', () => {
     expect((await after.rows()).filter((row) => row.kind === 'helper')).toHaveLength(2)
     expect((await after.answers()).filter((each) => each.id === 'give-00000002')).toHaveLength(1)
     expect(after.delivered).toEqual([])
+  })
+
+  it('catches up the job lease before replaying a lost acknowledgement on a second brain', async () => {
+    const first = new Store(join(dir, 'first.db'))
+    const second = new Store(join(dir, 'second.db'))
+    const makeLeases = (store: Store, id: string) => new TurnLeases({
+      store, selfId: () => id, resumeTurn: () => undefined, resumeJob: () => undefined,
+    })
+    const aLeases = makeLeases(first, 'brain-a')
+    const bLeases = makeLeases(second, 'brain-b')
+    const a = harness(['First answer.'], twoAccounts(), first, { leases: aLeases })
+    const b = harness(['Duplicate answer.'], twoAccounts(), second, { leases: bLeases })
+    await a.his('Send it once.')
+    await b.his('Send it once.')
+    await a.give()
+    await waitFor(async () => (await a.answers()).length === 1, 8_000)
+    expect(await second.get('chat_item', 'give-00000001')).toBeNull()
+    bLeases.setFailover({
+      health: async () => ({ up: true, ready: true }),
+      brains: async () => [],
+      catchUp: async () => {
+        const job = await first.get('turn_lease', 'job-give-00000001')
+        if (job !== null) await second.upsert('turn_lease', job)
+      },
+    })
+    expect(await b.give()).toEqual({ accepted: true, duplicate: true })
+    expect(await second.get('chat_item', 'give-00000001')).toBeNull()
+    expect(b.asked).toHaveLength(0)
+  })
+
+  it('reports the restart in the original chat while the job lease is being resumed', async () => {
+    const db = new Store(':memory:')
+    const leases = new TurnLeases({ store: db, selfId: () => 'here', resumeTurn: () => undefined, resumeJob: () => undefined })
+    leases.begin({ kind: 'job', chatId: 'project-chat', messageId: 'give-00000001', prompt: 'Question.' })
+    await leases.settled()
+    leases.stop()
+    await db.upsert('chat_item', {
+      id: 'give-00000001', kind: 'helper', text: 'Question.',
+      meta: JSON.stringify({ given: 'source', chat: 'project-chat', state: 'working', runToken: 'first-run', queued: false }),
+    })
+    const h = harness(['unused'], twoAccounts(), db, { leases })
+    await h.manager.restore()
+    expect(await h.answers()).toMatchObject([{ id: 'give-00000001', state: 'working', row: { text: 'The app restarted. This helper is going back to work.' } }])
+    const [answer] = await h.answers()
+    expect(metaOf(answer!.row)['chat']).toBe('project-chat')
+    expect(h.delivered).toEqual([])
   })
 
   it('a frame that waited in a socket too long is asked for again, not run', async () => {
@@ -314,6 +410,20 @@ describe('his reply', () => {
     expect(h.delivered).toEqual([])
   })
 
+  it('fails and stays failed on replay when its selected account has been removed', async () => {
+    const h = harness(['First answer.'])
+    await h.his('Do it.')
+    await h.give()
+    await waitFor(async () => (await h.answers()).length === 1, 8_000)
+    const current = h.current.settings
+    h.current.settings = { ...current, accounts: current.accounts.filter((account) => account.id !== 'b2') }
+    const send = () => h.manager.his.reply({ id: 'reply-00000001' }, 'give-00000001', 'Continue.')
+    await expect(send()).rejects.toThrow('That model is no longer')
+    await expect(send()).rejects.toThrow('That model is no longer')
+    expect(await h.db.get('chat_item', 'reply-00000001')).toBeNull()
+    expect(h.asked).toHaveLength(1)
+  })
+
   it('is refused for a helper he did not start', async () => {
     const h = harness(['Fixed.'])
     await h.manager.delegate([{ label: 'Job', brief: 'Do the job.' }])
@@ -382,6 +492,7 @@ describe('the models, and his default', () => {
     const choices = await h.manager.his.choices('main')
     expect(choices).toMatchObject({ default: null, lost: 'Account b2 · beta' })
     expect(choices.models.find((each) => each.model === 'beta')).toMatchObject({ ready: false })
+    await expect(h.manager.his.setDefault({ account: 'b2', model: 'beta' }, 'main')).rejects.toThrow('has no API key')
     await h.his('Do it')
     expect(await h.give()).toMatchObject({ accepted: false, choose: true })
     h.current.settings = now

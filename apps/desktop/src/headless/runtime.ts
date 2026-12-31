@@ -504,6 +504,7 @@ export async function startHeadlessRuntime(options: HeadlessOptions): Promise<He
     allowFiles: (paths) => {
       for (const path of paths) filePicks.add(path)
     },
+    givenAttachmentRoots: () => [join(dir, 'attachments'), join(dir, 'voice-notes', 'pending-takes')],
     hisTools: () => tools.filter((tool) => HAND_FILE_TOOLS.has(tool.spec.name)),
   })
   // Where he is, on every message he sends (presence/presence.ts). No window and no keyboard here: no focus or idle.

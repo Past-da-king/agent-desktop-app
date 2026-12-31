@@ -50,6 +50,13 @@ function candidate(patch: Partial<PlaceCandidate> & { accounts?: string[]; cap?:
 }
 
 describe('placement', () => {
+  it('only places personal taps with brains that advertise direct helper replies', () => {
+    const job = { text: 'Research desks', account: 'acct', givenHelper: true }
+    const peer = candidate()
+    expect(choosePlacement(job, [peer], 'desktop', 'best').device).toBeNull()
+    expect(choosePlacement(job, [{ ...peer, capacity: { ...peer.capacity, givenHelpers: true } }], 'desktop', 'best').device).toBe('dev_srv')
+  })
+
   const job = { text: 'Research standing desks and compare three', account: 'acct' }
 
   it('best sends a job that does not need this computer to a server that can run its AI', () => {
@@ -168,7 +175,7 @@ async function makeNode(id: string, kind: 'desktop' | 'server', mesh: Mesh, opti
     selfId: () => id,
     isSelf: (other) => other === id,
     reachable: (other) => mesh.up(other) && mesh.up(id),
-    capacity: () => ({ name: id, kind, accounts: [LEGACY_ACCOUNT], cap: 4, active: manager.activeCount(), browser: false }),
+    capacity: () => ({ name: id, kind, accounts: [LEGACY_ACCOUNT], cap: 4, active: manager.activeCount(), browser: false, givenHelpers: true }),
     mode: () => options.mode ?? 'best',
     handle: (msg) => manager.onRemote(msg),
     beatMs: 100,

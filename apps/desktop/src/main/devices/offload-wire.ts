@@ -563,6 +563,7 @@ export function startOffload(deps: OffloadWireDeps): OffloadWire {
       active: helpers.activeCount(),
       browser: deps.browser(),
       mainPost: true,
+      givenHelpers: true,
     }
   }
 

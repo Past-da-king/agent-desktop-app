@@ -93,6 +93,7 @@ import { registerDictationIpc } from './dictation/ipc'
 import { hostEnvironment } from './runtime/environment-host'
 import { HelperManager } from './runtime/helpers'
 import { clipboardAttachments } from './clipboard-files'
+import { originOfRow } from './devices/origin'
 import { savePastedFile } from './pasted'
 import { Runner } from './runtime/runner'
 import { TurnLeases } from './runtime/turns'
@@ -1432,6 +1433,11 @@ async function startServices(win: BrowserWindow): Promise<void> {
     git: gitHook,
     allowFiles: (paths) => {
       for (const path of paths) filePicks.add(path)
+    },
+    givenAttachmentRoots: (source) => {
+      const origin = originOfRow(source)
+      if (origin === null || origin.deviceId === devicesState.sync?.selfId()) return undefined
+      return [join(dir, 'attachments'), join(dir, 'voice-notes', 'pending-takes')]
     },
     hisTools: () => tools.filter((tool) => HAND_FILE_TOOLS.has(tool.spec.name)),
     resources: helperResources(settings),
