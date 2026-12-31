@@ -10,6 +10,7 @@ import { KEPT, maySend, payloadOf, placeOf, rememberTarget, settledTarget, type 
 
 export const SEND_TO_KEY = 'agent.sendTo'
 export const CHAT_GONE = 'That chat is gone.'
+const CLOSED = 'The app closed before it went.'
 /** A copy the window closed on is sent again when he sees it, but only while it is still what he just did. */
 const RESUME_MS = 10 * 60_000
 
@@ -34,7 +35,7 @@ function copyFrom(value: unknown, now: number): SentCopy | null {
   if (text('id') === '' || text('source') === '' || text('chat') === '') return null
   const at = typeof row['at'] === 'number' ? row['at'] : 0
   const kept = row['state'] === 'sent' ? 'sent' : row['state'] === 'waiting' && now - at < RESUME_MS ? 'waiting' : 'failed'
-  const why = row['state'] === 'waiting' && kept === 'failed' ? 'The app closed before it went.' : text('why')
+  const why = row['state'] === 'waiting' && kept === 'failed' ? CLOSED : text('why')
   return { id: text('id'), source: text('source'), chat: text('chat'), project: text('project'), name: text('name'), at, state: kept, why }
 }
 
@@ -120,7 +121,9 @@ export const useSendTo = create<SendToState>((set, get) => {
     },
     retry: async (item, id) => {
       const copy = get().copies.find((each) => each.id === id)
-      if (copy === undefined || copy.state === 'sent') return
+      if (copy === undefined || copy.state === 'sent' || going.has(id)) return
+      // Left waiting when the window closed, and only seen again long after: it is not sent by itself any more.
+      if (copy.state === 'waiting' && Date.now() - copy.at >= RESUME_MS) return change(id, { state: 'failed', why: CLOSED })
       if (copy.state === 'failed') change(id, { state: 'waiting', why: '' })
       await deliver(item, copy)
     },

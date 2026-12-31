@@ -130,16 +130,17 @@ describe('what it changes', () => {
     const leases = new TurnLeases({ store: own, selfId: () => 'dev_a', resumeTurn: () => undefined, resumeJob: () => undefined })
     const rang: string[] = []
     const phones: Array<{ name: string; payload: unknown }> = []
+    let missed: (after: number) => Promise<Array<{ chat: string; text: string }>> = async () => []
     const runner = new Runner({
       store: own, settings: settingsView({ ...DEFAULT_SETTINGS, hasKey: true, mode: 'api_key', provider: 'openai', model: 'fake-model', allowHttp: true, notifications: true, actsForMe: false }),
       secrets: secretsView('test-key'), tools: buildToolset({ store: own }), classifier: null, devices: { leases },
       providerFactory: (_current, key) => providerFor({ provider: 'openai', key, baseUrl: fake.url, allowHttp: true }),
       emit: () => undefined, notify: () => undefined, notifyReply: (chat, body) => void rang.push(`${chat}: ${body}`), isFocused: () => false, timeZone: 'UTC',
     })
-    const off = startReplyWake({ store: own as never, host: { emitToPhones: (name, payload) => void phones.push({ name, payload }), addRpc: () => undefined } })
+    const off = startReplyWake({ store: own as never, host: { emitToPhones: (name, payload) => void phones.push({ name, payload }), addRpc: (_name, handler) => void (missed = async (after) => ((await handler('dev_phone', [after])) as { replies: Array<{ chat: string; text: string }> }).replies) } })
     const once = makeSendOnce({ exists: async (id) => (await own.get('chat_item', id)) !== null, settleMs: 0 })
     const close = async (): Promise<void> => { off(); runner.dispose(); leases.stop(); own.close(); await fake.close() }
-    return { own, runner, once, rang, phones, close }
+    return { own, runner, once, rang, phones, close, missed: (after: number) => missed(after) }
   }
 
   it('he is told the chat answered, on this computer and on his phone, once; the main chat has nothing', async () => {
@@ -152,6 +153,9 @@ describe('what it changes', () => {
       expect(x.rang).toEqual(['pc123456: Looked into it.'])
       expect(x.phones).toEqual([{ name: REPLY_WAKE_EVENT, payload: { id: answer?.id, chat: 'pc123456', text: 'Looked into it.', at: answer?.createdAt } }])
       expect((await x.own.list('chat_item')).filter((row) => !row.meta.includes('pc123456'))).toEqual([])
+      // A phone whose channel was down just then hears it when it comes back, and not again after that.
+      expect((await x.missed(0)).map((each) => [each.chat, each.text])).toEqual([['pc123456', 'Looked into it.']])
+      expect(await x.missed(answer?.createdAt ?? 0)).toEqual([])
     } finally { await x.close() }
   })
 

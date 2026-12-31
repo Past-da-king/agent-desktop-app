@@ -98,6 +98,8 @@ export interface ReplyWakeDeps {
 export function startReplyWake(deps: ReplyWakeDeps): () => void {
   const now = deps.now ?? Date.now
   const sent = new Set<string>()
+  /** The last answers to messages he sent on: a wake channel that was down then still hears them. */
+  const copies: ReplyWake[] = []
   const remember = (id: string): void => {
     sent.add(id)
     if (sent.size > REMEMBERED) sent.delete(sent.values().next().value as string)
@@ -108,7 +110,12 @@ export function startReplyWake(deps: ReplyWakeDeps): () => void {
     deps.host.emitToPhones(REPLY_WAKE_EVENT, wake)
   }
   const consider = (change: DataChange): void => {
-    if (change.entity === 'turn_lease') void copyWakeOf(change, deps.store, now()).then(wakeWith, () => undefined)
+    if (change.entity === 'turn_lease') void copyWakeOf(change, deps.store, now()).then((wake) => {
+      if (wake === null || copies.some((each) => each.id === wake.id)) return
+      copies.push(wake)
+      if (copies.length > LIST_MAX) copies.shift()
+      wakeWith(wake)
+    }, () => undefined)
     if (change.entity !== 'chat_item' || change.row === undefined) return
     wakeWith(replyWakeOf(change.row as RowLike, now()))
   }
@@ -123,11 +130,10 @@ export function startReplyWake(deps: ReplyWakeDeps): () => void {
     if (deps.store.listWhere === undefined) return { replies: [] }
     const rows = await deps.store.listWhere('chat_item', { chat: 'main', kind: 'agent', newestFirst: true, limit: LIST_MAX * 2 })
     const at = now()
-    const replies = rows
-      .map((row) => replyWakeOf(row, at))
+    const replies = [...rows.map((row) => replyWakeOf(row, at)), ...copies.filter((wake) => at - wake.at <= REPLY_WAKE_MAX_AGE_MS)]
       .filter((wake): wake is ReplyWake => wake !== null && wake.at > after)
-      .slice(0, LIST_MAX)
-      .reverse()
+      .sort((a, b) => a.at - b.at)
+      .slice(-LIST_MAX)
     return { replies }
   })
   return off

@@ -206,6 +206,21 @@ describe('kept on this computer', () => {
   })
 })
 
+describe('left waiting when the window closed', () => {
+  const message = row('m1', 'user', 'Compare three plans')
+
+  it('goes out when he is soon back, and not by itself hours later', async () => {
+    const left = (at: number) => ({ id: 'copy-waiting1', source: 'm1', chat: 'pc2', project: 'p-random', name: 'RANDOM', at, state: 'waiting' as const, why: '' })
+    useSendTo.setState({ copies: [left(Date.now() - 3 * 3_600_000)] })
+    await useSendTo.getState().retry(message, 'copy-waiting1')
+    expect(sent).toHaveLength(0)
+    expect(useSendTo.getState().copies[0]).toMatchObject({ state: 'failed', why: 'The app closed before it went.' })
+    useSendTo.setState({ copies: [left(Date.now() - 60_000)] })
+    await useSendTo.getState().retry(message, 'copy-waiting1')
+    expect(sent.map((each) => each.sendId)).toEqual(['copy-waiting1'])
+  })
+})
+
 describe('only he sends', () => {
   it('no agent tool can use it', () => {
     expect(APP_ACTION_POLICY['chat.sendOnce']?.kind).toBe('no')
