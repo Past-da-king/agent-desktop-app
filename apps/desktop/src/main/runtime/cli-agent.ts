@@ -470,10 +470,16 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
           const errors = Array.isArray(m['errors']) ? (m['errors'] as unknown[]).map(String).join('\n') : ''
           failure = finalText || errors || String(m['subtype'] ?? 'error')
         }
-        // Successful results can identify the inputs even if Claude omitted their replay.
-        if (failure === undefined) {
+        // A streaming session can finish several turns. Settle this reply before replaying another input.
+        if (failure === undefined && !turn.signal.aborted) {
           const ids = Array.isArray(m['user_message_uuids']) ? m['user_message_uuids'] : [m['user_message_uuid']]
           await acknowledge(ids.filter((id): id is string => typeof id === 'string'))
+          const text = finalText.trim()
+          if (text !== '' && text !== lastSaid) {
+            lastSaid = text
+            await turn.onEvent({ type: 'said', text })
+          }
+          await turn.onTurnCompleted?.()
         }
         // A message the engine has not taken yet starts its next turn, in this same run. Nothing left: the input
         // closes and the engine ends. One that arrives after this is the helper manager's (its next run).
@@ -497,7 +503,6 @@ async function runClaude(turn: CliTurn): Promise<CliResult> {
 
   if (turn.signal.aborted) return { sessionId, text: lastSaid }
   if (failure !== undefined) return { sessionId, text: lastSaid, error: explainCliFailure('claude', failure) }
-  if (finalText.trim() !== '' && finalText.trim() !== lastSaid) await turn.onEvent({ type: 'said', text: finalText.trim() })
   return { sessionId, text: finalText || lastSaid }
 }
 

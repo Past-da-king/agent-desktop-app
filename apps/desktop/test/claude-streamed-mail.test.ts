@@ -8,6 +8,34 @@ const { query } = vi.hoisted(() => ({ query: vi.fn() }))
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query }))
 
 describe('Claude streamed mail', () => {
+  it.each(['Another helper finished', 'A new question from the person'])(
+    'settles a completed reply before Claude reads %s',
+    async (joined) => {
+      const notes = [{ id: 'joined', text: joined }]
+      const order: string[] = []
+      query.mockImplementation(({ prompt }: { prompt: AsyncGenerator<SDKUserMessage> }) => (async function* () {
+        await prompt.next()
+        const next = (await prompt.next()).value as SDKUserMessage
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'The build is ready.' }] } }
+        yield { type: 'result', subtype: 'success', result: 'The build is ready.' }
+        yield { type: 'user', isReplay: true, uuid: next.uuid, message: { content: joined } }
+        yield { type: 'result', subtype: 'success', result: 'QUIET' }
+      })())
+      await runCliTurn({
+        cli: 'claude', program: null, system: '', prompt: 'Build finished', images: [],
+        sessionId: null, mcp: { url: 'http://127.0.0.1:1', token: '' }, workDir: '.',
+        signal: new AbortController().signal,
+        onEvent: async (event) => { if (event.type === 'said') order.push(event.text) },
+        onTurnCompleted: async () => { order.push('completed') },
+        messages: {
+          take: () => notes.splice(0), waiting: () => notes.length > 0, hold: () => false,
+          read: async () => { order.push('joined') }, putBack: () => undefined, bell: new NoteBell(),
+        },
+      })
+      expect(order).toEqual(['The build is ready.', 'completed', 'joined', 'QUIET', 'completed'])
+    },
+  )
+
   it.each([
     { kind: 'combined replay', unread: false },
     { kind: 'result IDs', unread: false },

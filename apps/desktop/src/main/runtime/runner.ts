@@ -434,10 +434,19 @@ export class Runner {
     this.tools = [...deps.tools, {
       spec: {
         name: 'message_user',
-        description: 'Address the person in the main conversation explicitly. Use only for a finished result they asked for, a decision they must make, or a problem that changes their plans. Replies to other agents stay background. Do not repeat this text in your final reply.',
+        description: 'Address the person in the main conversation explicitly. Use only for a finished result they asked for, a decision they must make, or a problem that changes their plans. For a scheduled routine, pass the result to the main agent for delivery. Replies to other agents stay background. Do not repeat this text in your final reply.',
         schema: { type: 'object', properties: { text: { type: 'string', description: 'The exact user-facing message' } }, required: ['text'], additionalProperties: false },
       },
       run: async (input, ctx) => {
+        if (ctx.agentLabel === 'routine' && !ctx.signal?.aborted) {
+          const run = [...this.routineRuns.values()].find((run) => run.controller.signal === ctx.signal)
+          if (run !== undefined) {
+            const text = typeof input['text'] === 'string' ? input['text'].trim() : ''
+            if (text === '') return 'No message: text is empty.'
+            await this.deliver(text, MAIN_CHAT, { from: 'routine', name: 'Routine', chat: '', id: run.id })
+            return 'Passed to the main agent for delivery.'
+          }
+        }
         if ((ctx.chat ?? MAIN_CHAT) !== MAIN_CHAT || ctx.agentLabel !== 'main') return 'Only the main agent in the main chat can address the person here.'
         const text = typeof input['text'] === 'string' ? input['text'].trim() : ''
         if (text === '') return 'No message: text is empty.'
