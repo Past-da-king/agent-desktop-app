@@ -51,7 +51,7 @@ function storage(): Storage | null {
 }
 
 /** A project's own model runs his message, but the computer keeps only one of his general helper models as the default. */
-export const canBeDefault = (general: AiPick[] | null, model: AiPick): boolean => general === null || general.some((each) => each.account === model.account && each.model === model.model)
+export const canBeDefault = (general: AiPick[] | null, model: AiPick): boolean => general !== null && general.some((each) => each.account === model.account && each.model === model.model)
 
 /** Why a default was not kept: the computer's own words when it gave any. */
 export function notKept(cause: unknown): string {

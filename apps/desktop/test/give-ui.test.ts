@@ -100,6 +100,17 @@ describe("a project's own model", () => {
     expect(list?.models.map((each) => [each.model, canBeDefault(general, each)])).toEqual([['omega', false], ['alpha', true]])
   })
 
+  it('does not offer a default while the general roster is unknown', async () => {
+    choices = async (chat) => {
+      if (chat === 'main') throw new Error('Roster temporarily unavailable')
+      return { models: [own, one], default: null, lost: '' }
+    }
+    await useGive.getState().load('project-1')
+    const { choices: list, general } = useGive.getState()
+    expect(list?.models).toHaveLength(2)
+    expect(list?.models.every((entry) => !canBeDefault(general, entry))).toBe(true)
+  })
+
   it('stays in the open list when he sets a default', async () => {
     await useGive.getState().load('project-1')
     await useGive.getState().setDefault({ account: 'a1', model: 'alpha' })
