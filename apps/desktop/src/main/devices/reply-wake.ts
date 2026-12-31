@@ -12,7 +12,6 @@ import type { DataChange, ListWhere } from '@agent/core'
 
 import { chatOfRow, isHelperStep } from '../../shared/device-feed'
 import { rowVisibility } from '../../shared/sender'
-import { COPY_ID, sendLeaseId } from '../runtime/send-once'
 
 export const REPLY_WAKE_EVENT = 'wakeups.reply'
 export const REPLY_WAKE_LIST = 'wakeups.replies'
@@ -58,8 +57,8 @@ export function replyWakeOf(row: RowLike, now: number): ReplyWake | null {
 /** The wake for a turn that has just ended, when it answered a message he sent on to another chat; null for any other. */
 export async function copyWakeOf(change: DataChange, store: ReplyWakeDeps['store'], now: number): Promise<ReplyWake | null> {
   if (change.entity !== 'turn_lease' || change.row === undefined || store.listWhere === undefined) return null
-  const lease = change.row as { id?: unknown; status?: unknown; chatId?: unknown; startedAt?: unknown; heartbeatAt?: unknown }
-  if (typeof lease.id !== 'string' || !lease.id.startsWith(sendLeaseId(COPY_ID)) || lease.status !== 'done') return null
+  const lease = change.row as { id?: unknown; status?: unknown; tellHim?: unknown; chatId?: unknown; startedAt?: unknown; heartbeatAt?: unknown }
+  if (lease.tellHim !== true || (lease.status !== 'done' && lease.status !== 'failed')) return null
   const chat = typeof lease.chatId === 'string' ? lease.chatId : ''
   // The main chat's own replies wake him by themselves.
   if (chat === '' || chat === 'main' || typeof lease.startedAt !== 'number') return null

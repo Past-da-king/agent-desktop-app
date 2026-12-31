@@ -12,7 +12,7 @@ import { needsHim, isRoutedPending } from '../../shared/card-state'
  * left running becomes "Interrupted", and a card answered later starts a fresh turn with the answer.
  */
 import { rowVisibility, turnAudienceMeta } from '../../shared/sender'
-import { isCopyRow, sendScope } from './send-once'
+import { isCopyRow, onlyCopies, sendScope } from './send-once'
 import { createHash, randomUUID } from 'node:crypto'
 import { liveCallSection } from './live-calls'
 import { existsSync } from 'node:fs'
@@ -307,6 +307,8 @@ interface Steer {
   /** The person's chat row, for a typed message (helper results and card answers have none). */
   itemId?: string
   at: number
+  /** His answer to a card left by a turn that only answered messages he sent on (ChatLine.copiedCards). */
+  copied?: boolean
 }
 
 /**
@@ -344,6 +346,8 @@ interface ChatLine {
   replyVisibility?: ChatVisibility
   /** The turn answers only messages he sent on from another chat (send-once.ts): its end is not told to the main agent. */
   copied?: boolean
+  /** Cards a turn like that left waiting: the turn that goes on from his answer to one is like it too. */
+  copiedCards: Set<string>
   /**
    * A main-chat turn answering another agent: its newest words (row id and text). When the turn ends they are shown
    * to him and ring once (8 Dec 2026), unless the agent already told him with message_user.
@@ -551,6 +555,7 @@ export class Runner {
         steer: [],
         goal: '',
         waitingOn: new Set(),
+        copiedCards: new Set(),
         approving: new Set(),
         bell: new NoteBell(),
         taken: [],
@@ -993,7 +998,8 @@ export class Runner {
   }
 
   private async adoptAudience(line: ChatLine, entries: Steer[]): Promise<void> {
-    if (entries.some((entry) => !isCopyRow(entry.itemId))) line.copied = false
+    // Anything else that joins the turn (the main agent's task, a card answer, his typed words) makes it one it is told of.
+    if (!onlyCopies(entries)) line.copied = false
     if (line.chat !== MAIN_CHAT) return
     const rows = await Promise.all(entries.filter((entry) => entry.itemId !== undefined).map((entry) => this.store.get('chat_item', entry.itemId!)))
     const own = rows.find((row) => row !== null && rowVisibility(row) === 'foreground')
@@ -1110,7 +1116,7 @@ export class Runner {
       else if (forwarded) {
         this.waiting.delete(itemId)
         this.emitFor(chat, { type: 'chat_changed' })
-        await this.continueAfterCard(`The user answered your question "${row.text}" with: ${answer}`, chat)
+        await this.continueAfterCard(`The user answered your question "${row.text}" with: ${answer}`, chat, itemId)
       }
       return
     }
@@ -1123,7 +1129,7 @@ export class Runner {
     }
     // Its chat runs on another brain: the turn there goes on, never a second one here.
     if (!forwarded && (await this.cardElsewhere(chat, 'answer', itemId, answer, by))) return
-    await this.continueAfterCard(`The user answered your question "${row.text}" with: ${answer}`, chat)
+    await this.continueAfterCard(`The user answered your question "${row.text}" with: ${answer}`, chat, itemId)
   }
 
   /**
@@ -1179,7 +1185,7 @@ export class Runner {
       if (waiter === undefined && forwarded) {
         this.waiting.delete(itemId)
         this.emitFor(chat, { type: 'chat_changed' })
-        await this.continueAfterCard(`The user ${decision === 'approve' ? 'approved' : 'declined'} your request: ${summary}`, chat)
+        await this.continueAfterCard(`The user ${decision === 'approve' ? 'approved' : 'declined'} your request: ${summary}`, chat, itemId)
       }
       return
     }
@@ -1193,7 +1199,7 @@ export class Runner {
     // Its chat runs on another brain: the turn there goes on, never a second one here.
     if (!forwarded && (await this.cardElsewhere(chat, 'decide', itemId, decision, by))) return
     const verb = decision === 'approve' ? 'approved' : 'declined'
-    await this.continueAfterCard(`The user ${verb} your request: ${summary}`, chat)
+    await this.continueAfterCard(`The user ${verb} your request: ${summary}`, chat, itemId)
   }
 
   /**
@@ -1380,7 +1386,7 @@ export class Runner {
     }
     const last = sorted[sorted.length - 1]
     void this.markDelivered(entries)
-    void this.begin(line, entries.map((entry) => entry.text).join('\n\n'), [], null, undefined, last === undefined ? undefined : { id: last.id, createdAt: last.createdAt })
+    void this.begin(line, entries.map((entry) => entry.text).join('\n\n'), [], null, undefined, last === undefined ? undefined : { id: last.id, createdAt: last.createdAt }, onlyCopies(entries))
   }
 
   dispose(): void {
@@ -1623,6 +1629,8 @@ export class Runner {
     leaseId?: string,
     /** A message another brain stored; `accepted` is called once this turn's lease is stored (runPosted). */
     posted?: { id: string; createdAt: number; accepted?: () => void },
+    /** Known by the caller: this turn answers only messages he sent on from another chat (ChatLine.copied). */
+    copied?: boolean,
   ): Promise<void> {
     // Quitting: no new turn starts (his messages wait in their rows, undelivered, for the next start).
     if (this.disposing) return
@@ -1641,6 +1649,9 @@ export class Runner {
     let lease: string | null = null
     /** A project chat's turn ended with its task not reported done: one automatic check follows (task-check.ts). */
     let checkTask = false
+    /** It answered a message he sent on, so the main agent is not told: he is, on his phone (devices/reply-wake.ts). */
+    let tellHim = false
+    const cardsBefore = new Set(this.state(line.chat).waiting)
     try {
       const scope = user !== null ? sendScope.getStore() : undefined
       const once = scope !== undefined && !scope.rowUsed ? scope : undefined
@@ -1655,8 +1666,10 @@ export class Runner {
         line.replyVisibility = rowVisibility(origin)
         line.replyTo = origin.id
       }
-      // With no row of its own this turn answers what the last one left over, and that was looked at there.
-      if (origin !== null) line.copied = isCopyRow(origin.id) && isOwnMessage(origin)
+      // Looked at for every turn by itself, never carried on from the last one: unless it surely answers only messages
+      // he sent on, the main agent is told of its end.
+      const own = userRow ?? (posted === undefined ? null : origin)
+      line.copied = copied ?? (own !== null && isCopyRow(own.id) && isOwnMessage(own))
 
       // His message, typed here or sent from another device (posted): the request every send in this turn belongs to.
       // 9 Dec 2026: a message from his phone answered on another brain carried none, so every Slack and Outlook send
@@ -1695,6 +1708,12 @@ export class Runner {
           const reported = line.sentToMain.length > 0 || saved.length > 0
           // The task the main agent gave is not reported done: the agent is asked once more (task-check.ts), bounded.
           // A turn answering his own message is his, never checked (and costs no read).
+          if (line.copied === true) {
+            // A card this turn left tells him by itself; one that was there before says nothing about this turn.
+            const cards = this.state(line.chat).waiting.filter((card) => !cardsBefore.has(card))
+            for (const card of cards) line.copiedCards.add(card)
+            tellHim = !reported && !controller.signal.aborted && cards.length === 0 && line.lastSaid.trim() !== ''
+          }
           checkTask = !reported && state === 'finished' && line.replyVisibility === 'background' && taskCheckDue(await listWhere(this.store, 'chat_item', { chat: line.chat, kind: 'user', newestFirst: true, limit: TASK_CHECK_LOOKBACK }), { state, reported })
           if (!checkTask && !reported && line.copied !== true && line.lastSaid.trim() !== '') await forwardProjectTurnEnd({ store: this.store, chat: line.chat, turn, state, text: line.lastSaid, alreadySent: line.sentToMain, alreadySentHashes: saved, ...(lease !== null && this.devices?.leases?.claimProjectForward !== undefined ? { claimReplicated: () => this.devices!.leases!.claimProjectForward!(lease!, line.chat), releaseReplicated: () => this.devices!.leases!.releaseProjectForward?.(lease!, line.chat) ?? Promise.resolve() } : {}), deliver: (note, rowId) => new Promise<void>((resolve, reject) => {
             sendScope.run({ rowId, leaseId: 'lease-' + rowId, rowUsed: false, viaBegin: false, accepted: resolve }, () => {
@@ -1706,7 +1725,7 @@ export class Runner {
       } catch { /* A relay failure must not strand the project chat in the running state. */ }
       // Persist the final reply before listeners observe an idle chat or a completed lease.
       if (error === undefined && line.chat === MAIN_CHAT && !controller.signal.aborted) await this.surfaceBackgroundReply(line)
-      if (lease !== null && !this.disposing) this.devices?.leases?.end(lease, error === undefined ? 'done' : 'failed')
+      if (lease !== null && !this.disposing) this.devices?.leases?.end(lease, error === undefined ? 'done' : 'failed', tellHim)
       line.leaseId = null
       if (line.controller === controller) line.controller = null
       line.running = false
@@ -1723,12 +1742,14 @@ export class Runner {
       if (leftover.length > 0) {
         void this.markDelivered(leftover)
         await this.adoptAudience(line, leftover)
-        line.copied = leftover.every((entry) => isCopyRow(entry.itemId))
         void this.begin(
           line,
           leftover.map((entry) => entry.text).join('\n\n'),
           leftover.flatMap((entry) => entry.images),
           null,
+          undefined,
+          undefined,
+          onlyCopies(leftover),
         )
       } else if (checkTask && !this.disposing) {
         // Background, from the app: the project chat shows it under its quiet line, and it never rings him.
@@ -1765,7 +1786,9 @@ export class Runner {
     }
     const lease = await this.store.get('turn_lease', leaseId)
     const origin = lease?.messageId ? await this.store.get('chat_item', lease.messageId) : null
-    void this.begin(line, note, [], null, leaseId, origin === null ? undefined : { id: origin.id, createdAt: origin.createdAt })
+    // Other messages may have joined it before it was cut off: then it is one the main agent is told of.
+    const since = origin === null ? [] : (await listWhere(this.store, 'chat_item', { chat, kind: 'user', newestFirst: true, limit: 50 })).filter((row) => row.createdAt >= origin.createdAt)
+    void this.begin(line, note, [], null, leaseId, origin === null ? undefined : { id: origin.id, createdAt: origin.createdAt }, since.length > 0 && since.every((row) => isCopyRow(row.id)))
   }
 
   /**
@@ -1814,15 +1837,16 @@ export class Runner {
     }
   }
 
-  private async continueAfterCard(prompt: string, chat: string): Promise<void> {
+  private async continueAfterCard(prompt: string, chat: string, card: string): Promise<void> {
     const line = this.line(chat)
+    const copied = line.copiedCards.delete(card)
     if (line.running) {
       // His answer to a card the run is no longer waiting on: handed over at its next step, like a message.
-      this.pushSteer(line, { id: randomUUID(), text: prompt, images: [], at: this.now() })
+      this.pushSteer(line, { id: randomUUID(), text: prompt, images: [], at: this.now(), copied })
       this.emitFor(chat, { type: 'chat_changed' })
       return
     }
-    await this.begin(line, prompt, [], null)
+    await this.begin(line, prompt, [], null, undefined, undefined, copied)
   }
 
   private async drive(

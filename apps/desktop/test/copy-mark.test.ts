@@ -155,6 +155,97 @@ describe('what it changes', () => {
     } finally { await x.close() }
   })
 
+  /** What the main chat was told, and what his phone was. */
+  const told = async (x: Awaited<ReturnType<typeof world>>): Promise<{ main: number; phone: string[] }> => {
+    await waitFor(() => !x.runner.state('pc123456').running)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const rows = await x.own.list('chat_item')
+    return { main: rows.filter((row) => row.id.startsWith('project-end-')).length, phone: x.phones.map((each) => (each.payload as { chat: string }).chat).filter((chat) => chat !== 'main') }
+  }
+  const card = (own: Store, id: string) => own.upsert('chat_item', { id, kind: 'approval', text: 'Send the quote', meta: JSON.stringify({ chat: 'pc123456', details: 'R4 500' }) })
+  const inside = (runner: Runner) => runner as unknown as { redeliver(chat: string, rows: unknown[]): void }
+
+  it('his answer to a card that is not a copy\'s own is reported as before, though a copy went there in between', async () => {
+    const x = await world(script)
+    try {
+      await card(x.own, 'card-old')
+      await x.once({ sendId: 'copy-44444441' }, () => x.runner.send('Look into this', [], 'pc123456'))
+      expect(await told(x)).toEqual({ main: 0, phone: ['pc123456'] })
+      await x.runner.decide('card-old', 'approve')
+      expect((await told(x)).main).toBe(1)
+    } finally { await x.close() }
+  })
+
+  it('a copy that stopped on a card and went on after his answer tells his phone, not the main chat', async () => {
+    let own: Store | null = null
+    const x = await world((_body, index) => {
+      if (index === 0) void card(own!, 'card-copy')
+      return { text: index === 0 ? 'May I send it?' : 'Sent the quote.' }
+    })
+    own = x.own
+    try {
+      await x.once({ sendId: 'copy-44444442' }, () => x.runner.send('Send that quote', [], 'pc123456'))
+      expect(await told(x)).toEqual({ main: 0, phone: [] })
+      await x.runner.decide('card-copy', 'approve')
+      expect(await told(x)).toEqual({ main: 0, phone: ['pc123456'] })
+    } finally { await x.close() }
+  })
+
+  it('a copy that waited behind other work and got a turn of its own still tells his phone', async () => {
+    const x = await world(script)
+    try {
+      await x.own.upsert('chat_item', { id: 'send-copy-44444443', kind: 'user', text: 'Look into this', meta: JSON.stringify({ chat: 'pc123456' }) })
+      const row = await x.own.get('chat_item', 'send-copy-44444443')
+      inside(x.runner).redeliver('pc123456', [row])
+      expect(await told(x)).toEqual({ main: 0, phone: ['pc123456'] })
+    } finally { await x.close() }
+  })
+
+  it('a task of the main agent that is answered together with a copy is still reported to it', async () => {
+    const x = await world(script)
+    try {
+      await x.own.upsert('chat_item', { id: 'task-1', kind: 'user', text: 'Prepare the figures', meta: JSON.stringify({ chat: 'pc123456', sender: { from: 'main', name: 'Main', chat: 'main' } }) })
+      await x.own.upsert('chat_item', { id: 'send-copy-44444444', kind: 'user', text: 'Look into this', meta: JSON.stringify({ chat: 'pc123456' }) })
+      const rows = [await x.own.get('chat_item', 'task-1'), await x.own.get('chat_item', 'send-copy-44444444')]
+      inside(x.runner).redeliver('pc123456', rows)
+      expect(await told(x)).toEqual({ main: 1, phone: [] })
+    } finally { await x.close() }
+  })
+
+  it('a turn cut off by a restart is reported unless every message since was a copy', async () => {
+    for (const joined of [false, true]) {
+      const x = await world(script)
+      try {
+        await x.own.upsert('chat_item', { id: 'send-copy-44444445', kind: 'user', text: 'Look into this', meta: JSON.stringify({ chat: 'pc123456' }) })
+        if (joined) await x.own.upsert('chat_item', { id: 'task-2', kind: 'user', text: 'Prepare the figures', meta: JSON.stringify({ chat: 'pc123456', sender: { from: 'main', name: 'Main', chat: 'main' } }) })
+        await x.own.upsert('turn_lease', { id: 'lease-1', kind: 'turn', chatId: 'pc123456', messageId: 'send-copy-44444445', brainId: 'dev_a', status: 'interrupted', attempt: 1, heartbeatAt: Date.now(), startedAt: Date.now(), prompt: 'Look into this' })
+        await x.runner.resumeTurn('pc123456', 'lease-1', '[carry on]')
+        expect(await told(x)).toEqual(joined ? { main: 1, phone: [] } : { main: 0, phone: ['pc123456'] })
+      } finally { await x.close() }
+    }
+  })
+
+  it('words of his that join a copy\'s turn make it one that is reported, and his phone is not told twice', async () => {
+    let x: Awaited<ReturnType<typeof world>> | null = null
+    x = await world((_body, index) => {
+      if (index > 0) return { text: 'Both done.' }
+      void x!.runner.send('And the price', [], 'pc123456')
+      return { toolCalls: [{ name: 'now', input: {} }] }
+    })
+    try {
+      await x.once({ sendId: 'copy-44444446' }, () => x!.runner.send('Look into this', [], 'pc123456'))
+      expect(await told(x)).toEqual({ main: 1, phone: [] })
+    } finally { await x.close() }
+  })
+
+  it('a copy whose turn broke off after some words still tells his phone', async () => {
+    const x = await world((_body, index) => (index === 0 ? { text: 'I found the quote.', toolCalls: [{ name: 'now', input: {} }] } : { status: 400, text: 'bad request' }))
+    try {
+      await x.once({ sendId: 'copy-44444447' }, () => x.runner.send('Look into this', [], 'pc123456'))
+      expect(await told(x)).toEqual({ main: 0, phone: ['pc123456'] })
+    } finally { await x.close() }
+  })
+
   it('leaves the same rows, transcript and lease as the same words typed there', async () => {
     const shape = async (sendId: string): Promise<unknown> => {
       const x = await world(script)

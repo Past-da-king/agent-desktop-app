@@ -171,6 +171,28 @@ describe('sending', () => {
     expect(upserts).toEqual([{ id: 'p-new', chats: [picked.chat] }])
     expect(sent[0]?.chat).toBe(picked.chat)
   })
+
+  it('sends a second message to that same first chat while the list has not caught up', async () => {
+    projects = [project('p-new', 'Fresh', [])]
+    const first = to(sendTargets(projects, 'Hina', 'main', []), 'Fresh')
+    const second = to(sendTargets(projects, 'Hina', 'main', []), 'Fresh')
+    expect(second?.chat).not.toBe(first?.chat)
+    await useSendTo.getState().send(message, first)
+    await useSendTo.getState().send(row('m9', 'user', 'And this one'), second)
+    expect(sent.map((each) => each.chat)).toEqual([first?.chat, first?.chat])
+  })
+
+  it('sent again from the menu after it seemed to fail, it keeps its id, so one that did land is not doubled', async () => {
+    sendOnce = async (input) => {
+      sent.push(input)
+      throw new Error('Lost the connection to your computer.')
+    }
+    await useSendTo.getState().send(message, target())
+    await useSendTo.getState().send(message, target())
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.sendId).toBe(sent[0]?.sendId)
+    expect(useSendTo.getState().copies).toHaveLength(1)
+  })
 })
 
 describe('kept on this computer', () => {

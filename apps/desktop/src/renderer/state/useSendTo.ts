@@ -6,7 +6,7 @@ import type { ChatItem } from '@agent/core'
 import { create } from 'zustand'
 
 import { agent } from '../bridge'
-import { KEPT, maySend, payloadOf, placeOf, rememberTarget, type SendTarget, type SentCopy } from '../lib/send-to'
+import { KEPT, maySend, payloadOf, placeOf, rememberTarget, settledTarget, type SendTarget, type SentCopy } from '../lib/send-to'
 
 export const SEND_TO_KEY = 'agent.sendTo'
 export const CHAT_GONE = 'That chat is gone.'
@@ -96,8 +96,12 @@ export const useSendTo = create<SendToState>((set, get) => {
 
   return {
     ...readSendTo(storage(), Date.now()),
-    send: async (item, target) => {
+    send: async (item, picked) => {
+      const target = settledTarget(picked, get().copies, Date.now())
       if (payloadOf(item) === null || !maySend(get().copies, item.id, target.chat, Date.now())) return
+      // One that seems to have failed may have landed with its answer lost: it goes again under the id it had.
+      const failed = get().copies.find((each) => each.source === item.id && each.chat === target.chat && each.state === 'failed')
+      if (failed !== undefined) return get().retry(item, failed.id)
       const copy: SentCopy = {
         // 'copy-': the answer stays in that chat instead of being reported to the main agent (main/runtime/send-once.ts).
         id: `copy-${crypto.randomUUID()}`,
@@ -109,7 +113,7 @@ export const useSendTo = create<SendToState>((set, get) => {
         state: 'waiting',
         why: '',
       }
-      // One line per chat: a copy that failed there makes way for this one.
+      // One line per chat: a copy sent there before makes way for this one.
       const others = get().copies.filter((each) => !(each.source === item.id && each.chat === target.chat))
       keep({ copies: [...others, copy].slice(-KEPT), recent: rememberTarget(target, get().recent) })
       await deliver(item, copy)

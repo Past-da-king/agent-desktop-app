@@ -37,6 +37,8 @@ export interface PushItem {
   rowId: string
   /** Plain words for the lock screen. Only ever leaves this node encrypted (see sealPreview). */
   preview?: string
+  /** The chat the row is in; the main one when left out. */
+  chat?: string
 }
 
 interface RowLike {
@@ -107,7 +109,7 @@ export function payloadOf(item: PushItem, key?: Buffer | null): { body: string; 
     const title = item.kind === 'approval' ? 'Approval needed' : item.kind === 'question' ? 'Hina has a question' : 'Hina'
     extra.enc = sealPreview(key, title, item.preview)
   }
-  return { body: JSON.stringify({ aps, kind: item.kind, rowId: item.rowId, chat: 'main', ...extra }), collapseId: `bg.${item.kind}.${item.rowId}`.slice(0, 64) }
+  return { body: JSON.stringify({ aps, kind: item.kind, rowId: item.rowId, chat: item.chat ?? 'main', ...extra }), collapseId: `bg.${item.kind}.${item.rowId}`.slice(0, 64) }
 }
 
 /** ES256 provider token (Apple: valid up to an hour, never refreshed more often than every 20 minutes). */
@@ -350,7 +352,7 @@ export class Apns {
     // The answer to a message he sent on to another chat (reply-wake.ts): the main agent is not told, so he is.
     if (change.entity === 'turn_lease' && Object.keys(this.regs).length > 0) {
       void copyWakeOf(change, this.deps.store, this.now())
-        .then((wake) => (wake === null || this.now() - wake.at > 10 * 60_000 ? undefined : this.push({ kind: 'reply', rowId: wake.id, preview: wake.text })))
+        .then((wake) => (wake === null || this.now() - wake.at > 10 * 60_000 ? undefined : this.push({ kind: 'reply', rowId: wake.id, preview: wake.text, chat: wake.chat })))
         .catch(() => undefined)
       return
     }

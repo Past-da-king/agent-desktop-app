@@ -136,6 +136,19 @@ export function maySend(copies: readonly SentCopy[], source: string, chat: strin
   return !copies.some((copy) => copy.source === source && copy.chat === chat && (copy.state === 'waiting' || (copy.state === 'sent' && now - copy.at < DOUBLE_CLICK_MS)))
 }
 
+/** How long the project list may be behind a first chat that was just made for one. */
+const NEW_CHAT_MS = 60_000
+
+/**
+ * The chat to send to as he picks it. A project without chats gets its first one from the first message sent there: a
+ * second message sent before the list shows it goes to that same chat, not to another new one.
+ */
+export function settledTarget(target: SendTarget, copies: readonly SentCopy[], now: number): SendTarget {
+  if (!target.fresh) return target
+  const first = copies.filter((copy) => copy.project === target.project && (copy.state === 'waiting' || (copy.state === 'sent' && now - copy.at < NEW_CHAT_MS))).at(-1)
+  return first === undefined ? target : { ...target, chat: first.chat }
+}
+
 /** Looked up again as it goes: a chat can be deleted after he picked it. A hidden project still has its chats. */
 export function placeOf(copy: Pick<SentCopy, 'chat' | 'project'>, project: ProjectRow | null): 'ready' | 'create' | 'gone' {
   if (copy.chat === MAIN_CHAT) return 'ready'

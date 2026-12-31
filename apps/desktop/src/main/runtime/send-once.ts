@@ -51,6 +51,11 @@ export function isCopyRow(rowId: string | undefined): boolean {
   return rowId !== undefined && rowId.startsWith(sendRowId(COPY_ID))
 }
 
+/** Were these all messages he sent on (or his answer to a card such a turn left)? */
+export function onlyCopies(entries: ReadonlyArray<{ itemId?: string | undefined; copied?: boolean }>): boolean {
+  return entries.length > 0 && entries.every((entry) => entry.copied === true || isCopyRow(entry.itemId))
+}
+
 /**
  * Only he sends a message on, from a window or phone of his: an agent's own call and another computer's are refused.
  * (An agent, helper or routine has no tool that reaches chat.sendOnce at all: tools/app-actions.ts.)

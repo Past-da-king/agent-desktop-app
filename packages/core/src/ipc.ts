@@ -1127,6 +1127,8 @@ export interface TurnLeaseRow extends RowBase {
   startedAt: number
   /** What the turn was started with, so a resume can name the task. */
   prompt: string
+  /** Set as it ends: it answered a message he sent on from another chat, so his phone is told straight away. */
+  tellHim?: boolean
 }
 
 /**

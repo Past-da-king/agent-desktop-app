@@ -35,7 +35,8 @@ export const GAVE_UP_NOTE = 'This was interrupted 3 times, so I stopped trying. 
 export interface LeaseHook {
   /** A turn or job starts. Returns the lease id. `id` resumes a lease that already exists. */
   begin(info: { kind: 'turn' | 'job'; chatId: string; messageId: string; prompt: string; id?: string }): string
-  end(id: string, status: 'done' | 'failed'): void
+  /** `tellHim`: it answered a message he sent on from another chat, and nobody else is told (devices/reply-wake.ts). */
+  end(id: string, status: 'done' | 'failed', tellHim?: boolean): void
   /** Resolves once the lease writes queued so far are stored (so other brains can see a turn the moment it starts). */
   settled?(): Promise<void>
   /** Will crash recovery send this lease's run back to work (it is this brain's, still running, attempts left)? */
@@ -178,12 +179,12 @@ export class TurnLeases implements LeaseHook {
     return id
   }
 
-  end(id: string, status: 'done' | 'failed'): void {
+  end(id: string, status: 'done' | 'failed', tellHim = false): void {
     this.stopBeat(id)
     this.write(async () => {
       const row = await this.deps.store.get('turn_lease', id)
       if (row === null || !this.isOwn(row.brainId)) return
-      await this.deps.store.upsert('turn_lease', { id, status, heartbeatAt: this.now() })
+      await this.deps.store.upsert('turn_lease', { id, status, heartbeatAt: this.now(), ...(tellHim ? { tellHim } : {}) })
     })
   }
 
