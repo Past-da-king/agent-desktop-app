@@ -950,7 +950,7 @@ export class Runner {
       waiting: () => line.steer.length > 0,
       // A step already chosen is never held back for a message: it runs, and the message comes right after it.
       hold: () => false,
-      read: (ids) => {
+      read: async (ids) => {
         const read = line.taken.filter((entry) => ids.includes(entry.id))
         line.taken = line.taken.filter((entry) => !ids.includes(entry.id))
         // A message read mid-turn starts a new turn's count: the cap is per message, not per engine run.
@@ -959,7 +959,7 @@ export class Runner {
         const newest = read[read.length - 1]
         if (newest !== undefined) void requestFromMessage(this.store, newest.id).then((request) => { if (request !== null) line.requestId = request.id }).catch(() => undefined)
         line.audienceReady = this.adoptAudience(line, read)
-        void this.markDelivered(read)
+        await this.markDelivered(read)
       },
       putBack: (ids) => {
         const back = line.taken.filter((entry) => ids.includes(entry.id))

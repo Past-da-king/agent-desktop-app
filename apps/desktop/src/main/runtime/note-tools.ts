@@ -31,7 +31,7 @@ export interface TurnMessages {
   /** Is one not read yet (waiting, or with the engine)? A step does not start while this holds. */
   hold(): boolean
   /** The model has it: the engine put it in the conversation. */
-  read(ids: string[]): void
+  read(ids: string[]): void | Promise<void>
   /** The engine never got to it (the turn ended first): it waits again. */
   putBack(ids: string[]): void
   /** Rung when one arrives. */
