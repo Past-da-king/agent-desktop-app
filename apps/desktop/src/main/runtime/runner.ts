@@ -117,6 +117,7 @@ interface RoutineRunState {
   stopBy: string | null
   /** True when it posted a question or approval card and ended there. */
   waiting: boolean
+  relayed: Set<string>
   live: { step(line: string): void; end(): void } | null
   card: { step: string; stepAt: number; timer: ReturnType<typeof setTimeout> | null } | null
 }
@@ -443,7 +444,15 @@ export class Runner {
           if (run !== undefined) {
             const text = typeof input['text'] === 'string' ? input['text'].trim() : ''
             if (text === '') return 'No message: text is empty.'
-            await this.deliver(text, MAIN_CHAT, { from: 'routine', name: 'Routine', chat: '', id: run.id })
+            if (isQuietReply(text)) return 'No message: the result was QUIET.'
+            if (run.relayed.has(text)) return 'Already passed to the main agent.'
+            run.relayed.add(text)
+            try {
+              await this.deliver(text, MAIN_CHAT, { from: 'routine', name: 'Routine', chat: '', id: run.id }, 'background')
+            } catch (error) {
+              run.relayed.delete(text)
+              throw error
+            }
             return 'Passed to the main agent for delivery.'
           }
         }
@@ -1429,6 +1438,7 @@ export class Runner {
       controller,
       stopBy: null,
       waiting: false,
+      relayed: new Set(),
       live: null,
       card: null,
     }
@@ -2015,7 +2025,11 @@ export class Runner {
     try {
       // A message sent while it works is read between steps, after the step in flight: no bell, nothing cut off.
       await loop.run(system, history, context, {
-        onEvent: (event) => this.render(event, chat),
+        onEvent: (event) => {
+          // A new model step makes any previous tool-step text intermediate, even if the final step says nothing.
+          if (event.type === 'thinking') delete line.backgroundSaid
+          return this.render(event, chat)
+        },
         onAppend: (message) => this.appendTurn(message, chat, signal),
         onAmend: (message) => this.amendTurn(line, message, signal),
         incoming: () => this.takeSteer(line),

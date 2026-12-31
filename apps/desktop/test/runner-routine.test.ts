@@ -73,10 +73,14 @@ describe('Runner routines', () => {
   it('relays an explicitly requested result through the main agent and keeps routine summaries private', async () => {
     fake = await startFakeAi((body) => {
       const request = JSON.stringify(body)
-      if (request.includes('Ready for your review')) return { text: 'The report is ready for your review.' }
-      if (request.includes('Prepare a report')) return {
-        toolCalls: [{ name: 'message_user', input: { text: 'Ready for your review' } }],
+      if (request.includes('Prepare a report') && !request.includes('Passed to the main agent')) return {
+        toolCalls: [
+          { name: 'message_user', input: { text: 'QUIET' } },
+          { name: 'message_user', input: { text: 'Ready for your review' } },
+          { name: 'message_user', input: { text: 'Ready for your review' } },
+        ],
       }
+      if (!request.includes('Prepare a report') && request.includes('Ready for your review')) return { text: 'The report is ready for your review.' }
       return { text: 'Internal summary.' }
     })
     const { runner, store: database } = makeRunner()
