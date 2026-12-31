@@ -2,7 +2,7 @@
  * "Give to a helper" in this window: his helper models and his default, asked of the computer (main/runtime/give.ts),
  * and the gives that have not landed yet. Once one has, its helper's own card says so, on every device.
  */
-import type { AiPick, ChatItem, GiveChoices, GiveModel } from '@agent/core'
+import { MAIN_CHAT, type AiPick, type ChatItem, type GiveChoices, type GiveModel } from '@agent/core'
 import { create } from 'zustand'
 
 import { agent } from '../bridge'
@@ -50,7 +50,20 @@ function storage(): Storage | null {
   }
 }
 
+/** A project's own model runs his message, but the computer keeps only one of his general helper models as the default. */
+export const canBeDefault = (general: AiPick[] | null, model: AiPick): boolean => general === null || general.some((each) => each.account === model.account && each.model === model.model)
+
+/** Why a default was not kept: the computer's own words when it gave any. */
+export function notKept(cause: unknown): string {
+  const why = cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : ''
+  return why === '' ? 'That did not save. Try again.' : why
+}
+
 interface GiveState {
+  /** The chat the list is for. */
+  chat: string
+  /** What the computer takes as the default, or null while that is not known. */
+  general: AiPick[] | null
   /** Null: this computer cannot take one (an older version), so nothing about it shows. */
   choices: GiveChoices | null
   giving: Giving[]
@@ -104,13 +117,19 @@ export const useGive = create<GiveState>((set, get) => {
   }
 
   return {
+    chat: MAIN_CHAT,
+    general: null,
     choices: null,
     giving: readGiving(storage()?.getItem(KEY) ?? null, Date.now()),
     load: async (chat) => {
+      set({ chat })
       try {
-        set({ choices: await agent.helpers.choices(chat) })
+        const main = chat === MAIN_CHAT ? null : agent.helpers.choices(MAIN_CHAT).catch(() => null)
+        const choices = await agent.helpers.choices(chat)
+        const general = main === null ? choices : await main
+        if (get().chat === chat) set({ choices, general: general?.models ?? null })
       } catch {
-        set({ choices: null })
+        if (get().chat === chat) set({ choices: null, general: null })
       }
     },
     give: async (item, model) => {
@@ -126,6 +145,10 @@ export const useGive = create<GiveState>((set, get) => {
       if (one.state === 'failed') change(id, { state: 'waiting', why: '' })
       return deliver(one)
     },
-    setDefault: async (pick) => set({ choices: await agent.helpers.setDefault(pick) }),
+    setDefault: async (pick) => {
+      const next = await agent.helpers.setDefault(pick)
+      // It answers with the general list: a project's own models stay in the list he has open.
+      set(({ chat, choices }) => ({ general: next.models, choices: chat === MAIN_CHAT || choices === null ? next : { ...choices, default: next.default, lost: next.lost } }))
+    },
   }
 })

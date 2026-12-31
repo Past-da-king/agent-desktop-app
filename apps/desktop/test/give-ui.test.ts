@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 let given: GiveInput[] = []
 let answer: (input: GiveInput) => Promise<GiveResult>
-let choices: () => Promise<GiveChoices>
+let choices: (chat: string) => Promise<GiveChoices>
 let picks: Array<AiPick | null> = []
 
 vi.mock('../src/renderer/bridge', () => ({
@@ -14,7 +14,7 @@ vi.mock('../src/renderer/bridge', () => ({
         given.push(input)
         return answer(input)
       },
-      choices: () => choices(),
+      choices: (chat: string) => choices(chat),
       setDefault: async (pick: AiPick | null) => {
         picks.push(pick)
         return { models: [one], default: pick, lost: '' }
@@ -23,7 +23,7 @@ vi.mock('../src/renderer/bridge', () => ({
   },
 }))
 
-import { readGiving, useGive } from '../src/renderer/state/useGive'
+import { canBeDefault, notKept, readGiving, useGive } from '../src/renderer/state/useGive'
 
 const one = { account: 'a1', model: 'alpha', name: 'Account a1 · alpha', ready: true, why: '' }
 const message = { id: 'm1', kind: 'user', text: 'Look into this', createdAt: 1, meta: '{}' } as ChatItem
@@ -33,7 +33,7 @@ beforeEach(() => {
   picks = []
   answer = async () => ({ accepted: true })
   choices = async () => ({ models: [one], default: null, lost: '' })
-  useGive.setState({ choices: null, giving: [] })
+  useGive.setState({ chat: 'main', general: null, choices: null, giving: [] })
 })
 
 describe('giving', () => {
@@ -85,6 +85,30 @@ describe('the models and the default', () => {
     await useGive.getState().setDefault(null)
     expect(useGive.getState().choices?.default).toBeNull()
     expect(picks).toEqual([{ account: 'a1', model: 'alpha' }, null])
+  })
+})
+
+describe("a project's own model", () => {
+  const own = { account: 'p9', model: 'omega', name: 'Project account · omega', ready: true, why: '' }
+  beforeEach(() => {
+    choices = async (chat) => ({ models: chat === 'main' ? [one] : [own, one], default: null, lost: '' })
+  })
+
+  it('is in the list, but only a general model can be the default', async () => {
+    await useGive.getState().load('project-1')
+    const { choices: list, general } = useGive.getState()
+    expect(list?.models.map((each) => [each.model, canBeDefault(general, each)])).toEqual([['omega', false], ['alpha', true]])
+  })
+
+  it('stays in the open list when he sets a default', async () => {
+    await useGive.getState().load('project-1')
+    await useGive.getState().setDefault({ account: 'a1', model: 'alpha' })
+    expect(useGive.getState().choices).toEqual({ models: [own, one], default: { account: 'a1', model: 'alpha' }, lost: '' })
+  })
+
+  it('a refusal is said in the computer\'s own words', () => {
+    expect(notKept(new Error("Error invoking remote method 'agent:helpers.setDefault': Error: That is not one of your helper models."))).toBe('That is not one of your helper models.')
+    expect(notKept(new Error(''))).toBe('That did not save. Try again.')
   })
 })
 

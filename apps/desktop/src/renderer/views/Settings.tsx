@@ -25,7 +25,7 @@ import { ACCENTS, applyAccent } from '../state/theme'
 import { useAccountStatus } from '../state/useAccount'
 import { refreshDevicesSummary, useDevicesData } from '../state/useDevices'
 import { useEntity } from '../state/useData'
-import { useGive } from '../state/useGive'
+import { notKept, useGive } from '../state/useGive'
 import { useSettings } from '../state/useSettings'
 import { toast } from '../state/useToast'
 import { useUi } from '../state/useUi'
@@ -611,7 +611,7 @@ function GiveDefaultSelect(): JSX.Element {
   ]
   const change = (next: string): void => {
     const model = next === '' ? undefined : models[Number(next)]
-    void setDefault(model === undefined ? null : { account: model.account, model: model.model }).catch(() => toast('That did not save. Try again.'))
+    void setDefault(model === undefined ? null : { account: model.account, model: model.model }).catch((cause: unknown) => toast(notKept(cause)))
   }
   return <SelectControl label="Default model for Give to a helper" value={at < 0 ? '' : String(at)} options={options} onChange={change} />
 }

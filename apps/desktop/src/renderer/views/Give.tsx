@@ -12,7 +12,7 @@ import { attachmentsFromMeta } from '../lib/files'
 import { metaOf } from '../lib/meta'
 import { isSendable, isWritingDown, payloadOf } from '../lib/send-to'
 import { useData, useEntity } from '../state/useData'
-import { useGive, type Giving } from '../state/useGive'
+import { canBeDefault, notKept, useGive, type Giving } from '../state/useGive'
 import { useSettings } from '../state/useSettings'
 import { toast } from '../state/useToast'
 import { IconButton } from '../ui/bits'
@@ -198,6 +198,7 @@ function GiveDialog({ item, why, onPick, onClose }: { item: ChatItem; why: strin
 /** The rows of the list. Settings shows the same ones, where a click only sets the default. */
 function GiveModels({ onPick }: { onPick: (model: GiveModel) => void }): JSX.Element {
   const choices = useGive((state) => state.choices)
+  const general = useGive((state) => state.general)
   const setDefault = useGive((state) => state.setDefault)
   // The list keeps the order it opened with: a row must not move under his pointer.
   const [order] = useState(() => (choices?.models ?? []).map((each) => `${each.account} ${each.model}`))
@@ -216,17 +217,19 @@ function GiveModels({ onPick }: { onPick: (model: GiveModel) => void }): JSX.Ele
                 <span>{model.ready ? names.line : model.why}</span>
               </span>
             </button>
-            <button
-              type="button"
-              className={`give-default${chosen ? ' on' : ''}`}
-              aria-pressed={chosen}
-              disabled={!model.ready && !chosen}
-              aria-label={chosen ? `${model.name} is the default. Clear it` : `Make ${model.name} the default`}
-              onClick={() => void setDefault(chosen ? null : { account: model.account, model: model.model }).catch(() => toast('That did not save. Try again.'))}
-            >
-              {chosen ? <Icon name="check" size={14} /> : null}
-              {chosen ? 'Default' : 'Set default'}
-            </button>
+            {canBeDefault(general, model) || chosen ? (
+              <button
+                type="button"
+                className={`give-default${chosen ? ' on' : ''}`}
+                aria-pressed={chosen}
+                disabled={!model.ready && !chosen}
+                aria-label={chosen ? `${model.name} is the default. Clear it` : `Make ${model.name} the default`}
+                onClick={() => void setDefault(chosen ? null : { account: model.account, model: model.model }).catch((cause: unknown) => toast(notKept(cause)))}
+              >
+                {chosen ? <Icon name="check" size={14} /> : null}
+                {chosen ? 'Default' : 'Set default'}
+              </button>
+            ) : null}
           </div>
         )
       })}
